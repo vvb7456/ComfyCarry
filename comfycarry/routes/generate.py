@@ -416,7 +416,7 @@ _UPLOAD_MEDIA_TYPES = {
 }
 
 
-@bp.route("/api/generate/upload_image", methods=["POST"])
+@bp.route("/api/generate/upload-image", methods=["POST"])
 def api_generate_upload_image():
     """
     上传媒体文件到 ComfyUI input/ 目录。
@@ -496,7 +496,7 @@ def api_generate_upload_image():
     return jsonify(result)
 
 
-@bp.route("/api/generate/copy_output_image", methods=["POST"])
+@bp.route("/api/generate/copy-output-image", methods=["POST"])
 def api_generate_copy_output_image():
     import shutil
     import uuid
@@ -643,7 +643,7 @@ def api_generate_preprocess():
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov"}
 
-@bp.route("/api/generate/input_images")
+@bp.route("/api/generate/input-images")
 def api_generate_input_images():
     subfolder = request.args.get("subfolder", "").strip()
     input_dir = os.path.join(COMFYUI_DIR, "input")
@@ -669,7 +669,7 @@ def api_generate_input_images():
     return jsonify({"images": images})
 
 
-@bp.route("/api/generate/input_image_preview")
+@bp.route("/api/generate/input-image-preview")
 def api_generate_input_image_preview():
     from flask import send_from_directory, abort
     name = request.args.get("name", "")
@@ -813,7 +813,7 @@ def api_generate_background_dismiss():
     return jsonify(snapshot_status())
 
 
-@bp.route("/api/generate/tagger_models", methods=["GET"])
+@bp.route("/api/generate/tagger-models", methods=["GET"])
 def api_generate_tagger_models():
     models_dir = os.path.join(COMFYUI_DIR, "custom_nodes", "ComfyUI-WD14-Tagger", "models")
     if not os.path.isdir(models_dir):
@@ -915,7 +915,7 @@ def api_generate_interrogate():
     return jsonify({"prompt_id": prompt_id})
 
 
-@bp.route("/api/generate/interrogate_result")
+@bp.route("/api/generate/interrogate-result")
 def api_generate_interrogate_result():
     """
     从 ComfyUI history 获取 WD14 反推结果。
@@ -979,7 +979,7 @@ def api_generate_wildcards_list():
     return jsonify({"wildcards": expander.list_wildcards(), "folders": expander.list_folders()})
 
 
-@bp.route("/api/generate/wildcard/<path:name>")
+@bp.route("/api/generate/wildcards/<path:name>")
 def api_generate_wildcard_get(name):
     try:
         expander = get_expander()
@@ -991,7 +991,7 @@ def api_generate_wildcard_get(name):
         return _err("invalid_wildcard_name", detail=str(e))
 
 
-@bp.route("/api/generate/wildcard/<path:name>", methods=["PUT"])
+@bp.route("/api/generate/wildcards/<path:name>", methods=["PUT"])
 def api_generate_wildcard_save(name):
     data = request.get_json(silent=True) or {}
     content = data.get("content", "")
@@ -1003,7 +1003,7 @@ def api_generate_wildcard_save(name):
         return _err("invalid_wildcard_name", detail=str(e))
 
 
-@bp.route("/api/generate/wildcard/<path:name>", methods=["DELETE"])
+@bp.route("/api/generate/wildcards/<path:name>", methods=["DELETE"])
 def api_generate_wildcard_delete(name):
     try:
         expander = get_expander()
@@ -1015,7 +1015,7 @@ def api_generate_wildcard_delete(name):
         return _err("invalid_wildcard_name", detail=str(e))
 
 
-@bp.route("/api/generate/wildcard-folder/<path:name>", methods=["POST"])
+@bp.route("/api/generate/wildcard-folders/<path:name>", methods=["POST"])
 def api_generate_wildcard_folder_create(name):
     try:
         expander = get_expander()
@@ -1025,7 +1025,7 @@ def api_generate_wildcard_folder_create(name):
         return _err("invalid_wildcard_name", detail=str(e))
 
 
-@bp.route("/api/generate/wildcard/<path:name>/rename", methods=["POST"])
+@bp.route("/api/generate/wildcards/<path:name>/rename", methods=["POST"])
 def api_generate_wildcard_rename(name):
     data = request.get_json(silent=True) or {}
     new_name = data.get("new_name", "").strip()

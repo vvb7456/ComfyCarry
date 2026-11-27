@@ -573,8 +573,7 @@ def ssh_keys_add():
 
 @bp.route("/api/ssh/keys", methods=["DELETE"])
 def ssh_keys_delete():
-    data = request.get_json(silent=True) or {}
-    fingerprint = data.get("fingerprint", "").strip()
+    fingerprint = request.args.get("fingerprint", "").strip()
     if not fingerprint:
         return _err("no_fingerprint")
 
@@ -598,7 +597,7 @@ def ssh_keys_delete():
     return jsonify({"ok": True, "keys": safe_keys, "deleted": True})
 
 
-@bp.route("/api/ssh/password-follow", methods=["POST"])
+@bp.route("/api/ssh/password-follow", methods=["PUT"])
 def ssh_pw_follow_toggle():
     """SSH 密码跟随面板密码 开关 (spec §5.1)。
 

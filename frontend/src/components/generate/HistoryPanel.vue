@@ -155,7 +155,7 @@ function thumbUrl(img: { filename: string; subfolder: string; type: string }) {
 
 /** 视频首帧缩略图 URL — 走首帧端点 (?preview=webp;80 对 mp4 无效) */
 function videoThumbUrl(img: { filename: string; subfolder: string; type: string }) {
-  return `/api/comfyui/video_thumb?filename=${encodeURIComponent(img.filename)}&subfolder=${encodeURIComponent(img.subfolder)}&type=${img.type}`
+  return `/api/comfyui/video-thumb?filename=${encodeURIComponent(img.filename)}&subfolder=${encodeURIComponent(img.subfolder)}&type=${img.type}`
 }
 
 function fullUrl(img: { filename: string; subfolder: string; type: string }) {

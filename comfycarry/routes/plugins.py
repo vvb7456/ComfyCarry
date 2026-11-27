@@ -95,7 +95,7 @@ def api_plugins_versions(node_name):
         return _err("parse_failed", 500)
 
 
-@bp.route("/api/plugins/fetch_updates")
+@bp.route("/api/plugins/fetch-updates")
 def api_plugins_fetch_updates():
     r = _cm_get("/customnode/fetch_updates",
                 params={"mode": "remote"}, timeout=120)
@@ -105,7 +105,7 @@ def api_plugins_fetch_updates():
                     "status_code": r.status_code})
 
 
-@bp.route("/api/plugins/pending_restart")
+@bp.route("/api/plugins/pending-restart")
 def api_plugins_pending_restart():
     """待重启变更集: diff ComfyUI 启动快照与当前磁盘状态。
 
@@ -301,7 +301,7 @@ def api_plugins_enable():
     return _ok()
 
 
-@bp.route("/api/plugins/install_git", methods=["POST"])
+@bp.route("/api/plugins/install-git", methods=["POST"])
 def api_plugins_install_git():
     """通过 Git URL 安装插件。
 
@@ -333,7 +333,7 @@ def api_plugins_install_git():
     return _ok()
 
 
-@bp.route("/api/plugins/queue_status")
+@bp.route("/api/plugins/queue-status")
 def api_plugins_queue_status():
     r = _cm_get("/manager/queue/status")
     if r is None:
@@ -345,7 +345,7 @@ def api_plugins_queue_status():
                         "in_progress_count": 0, "is_processing": False})
 
 
-@bp.route("/api/plugins/manager_version")
+@bp.route("/api/plugins/manager-version")
 def api_plugins_manager_version():
     r = _cm_get("/manager/version")
     if r is None:

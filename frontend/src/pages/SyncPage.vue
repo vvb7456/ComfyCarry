@@ -66,7 +66,7 @@ defineOptions({ name: 'SyncPage' })
 
 const { t, te } = useI18n({ useScope: 'global' })
 const router = useRouter()
-const { get, post } = useApiFetch()
+const { get, post, put, del } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 const { copy } = useClipboard()
@@ -276,7 +276,7 @@ async function onHeroStart() {
     })
     if (!ok) return
     const updated = rules.value.map(r => r.trigger === 'watch' ? { ...r, enabled: true } : r)
-    const d = await post<RulesSaveResponse>('/api/sync/rules/save', { rules: updated })
+    const d = await put<RulesSaveResponse>('/api/sync/rules', { rules: updated })
     if (d?.ok || d?.rules) {
       rules.value = d.rules || updated
       toast(t('sync.worker.start_ok'), 'success')
@@ -364,7 +364,7 @@ function storagePct(info: StorageInfo | undefined) {
 }
 
 async function openAddRemote() {
-  const d = await get<RemoteTypesResponse>('/api/sync/remote/types')
+  const d = await get<RemoteTypesResponse>('/api/sync/remote-types')
   if (d?.types) remoteTypes.value = d.types
   addStorageModalOpen.value = true
 }
@@ -399,7 +399,7 @@ async function deleteRemote(name: string) {
     message: t(`sync.confirm.${scene}.message`, { name, count: affectedRules.length }),
     confirmText: t(`sync.confirm.${scene}.button`),
   })) return
-  const d = await post<RemoteDeleteResponse>('/api/sync/remote/delete', { name })
+  const d = await del<RemoteDeleteResponse>(`/api/sync/remotes/${encodeURIComponent(name)}`)
   if (d?.ok) {
     const removed = d.rules_removed ?? 0
     if (removed > 0) {
@@ -457,7 +457,7 @@ async function saveRule() {
       formData.filters = formData.filters.split('\n').filter(Boolean)
     }
     const updated = rules.value.map(r => r.id === editingRuleId.value ? { ...r, ...formData } as SyncRule : r)
-    const d = await post<RulesSaveResponse>('/api/sync/rules/save', { rules: updated })
+    const d = await put<RulesSaveResponse>('/api/sync/rules', { rules: updated })
     if (d?.ok || d?.rules) {
       rules.value = d.rules || updated
       toast(t('sync.rule.saved'), 'success')
@@ -473,7 +473,7 @@ async function saveRule() {
 
 async function toggleRule(rule: SyncRule) {
   const updated = rules.value.map(r => r.id === rule.id ? { ...r, enabled: !r.enabled } : r)
-  const d = await post<RulesSaveResponse>('/api/sync/rules/save', { rules: updated })
+  const d = await put<RulesSaveResponse>('/api/sync/rules', { rules: updated })
   if (d?.ok || d?.rules) {
     rules.value = d.rules || updated
     await loadSyncStatus()
@@ -487,7 +487,7 @@ async function deleteRule(rule: SyncRule) {
     confirmText: t('common.btn.delete'),
   })) return
   const updated = rules.value.filter(r => r.id !== rule.id)
-  const d = await post<RulesSaveResponse>('/api/sync/rules/save', { rules: updated })
+  const d = await put<RulesSaveResponse>('/api/sync/rules', { rules: updated })
   if (d?.ok || d?.rules) {
     rules.value = d.rules || updated
     toast(t('sync.rule.deleted'), 'success')

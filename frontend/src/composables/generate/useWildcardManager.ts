@@ -74,7 +74,7 @@ export function useWildcardManager(): UseWildcardManagerReturn {
     const cleaned = name.trim().replace(/[\\/]/g, '')
     if (!cleaned) return false
     const resp = await post<{ ok?: boolean; error?: string }>(
-      `/api/generate/wildcard-folder/${encodeURIComponent(cleaned)}`,
+      `/api/generate/wildcard-folders/${encodeURIComponent(cleaned)}`,
     )
     if (!resp?.ok) return false
     if (!folders.value.includes(cleaned)) {
@@ -95,7 +95,7 @@ export function useWildcardManager(): UseWildcardManagerReturn {
       fullName = folder ? `${folder}/${baseName}` : baseName
     }
     const resp = await put<{ ok?: boolean; error?: string }>(
-      `/api/generate/wildcard/${encodeURIComponent(fullName)}`,
+      `/api/generate/wildcards/${encodeURIComponent(fullName)}`,
       { content: '' },
     )
     if (!resp?.ok) return null
@@ -105,7 +105,7 @@ export function useWildcardManager(): UseWildcardManagerReturn {
 
   async function rename(oldName: string, newName: string): Promise<boolean> {
     const resp = await post<{ ok?: boolean; error?: string }>(
-      `/api/generate/wildcard/${encodeURIComponent(oldName)}/rename`,
+      `/api/generate/wildcards/${encodeURIComponent(oldName)}/rename`,
       { new_name: newName },
     )
     if (!resp?.ok) return false
@@ -116,13 +116,13 @@ export function useWildcardManager(): UseWildcardManagerReturn {
   }
 
   async function editContent(name: string): Promise<string | null> {
-    const resp = await get<{ content?: string }>(`/api/generate/wildcard/${encodeURIComponent(name)}`)
+    const resp = await get<{ content?: string }>(`/api/generate/wildcards/${encodeURIComponent(name)}`)
     return resp?.content ?? null
   }
 
   async function saveContent(name: string, content: string): Promise<boolean> {
     const resp = await put<{ ok?: boolean }>(
-      `/api/generate/wildcard/${encodeURIComponent(name)}`,
+      `/api/generate/wildcards/${encodeURIComponent(name)}`,
       { content },
     )
     if (!resp?.ok) return false
@@ -134,7 +134,7 @@ export function useWildcardManager(): UseWildcardManagerReturn {
   }
 
   async function remove(name: string): Promise<boolean> {
-    const resp = await del<{ ok?: boolean }>(`/api/generate/wildcard/${encodeURIComponent(name)}`)
+    const resp = await del<{ ok?: boolean }>(`/api/generate/wildcards/${encodeURIComponent(name)}`)
     if (!resp?.ok) return false
     wildcards.value = wildcards.value.filter(w => w.name !== name)
     return true

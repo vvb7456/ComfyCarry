@@ -80,23 +80,25 @@ def register_auth_middleware(app):
         "/api/sync/remote/mkdir",         # 远程目录新建 (同上)
     }
 
-    # 部署完成后**不再**免鉴权的 setup 路由 —— deploy/wizard_remote 会改写
-    # 向导状态、拉起部署或代面板发外部请求; state/log_stream 虽只读, 但 state
-    # 响应含部署计划里的密码与各项 API 凭据, log_stream 会流出部署日志, 而
+    # 部署完成后**不再**免鉴权的 setup 路由 —— deploy/remotes 会改写
+    # 向导状态、拉起部署或代面板发外部请求; state/logs/stream 虽只读, 但 state
+    # 响应含部署计划里的密码与各项 API 凭据, logs/stream 会流出部署日志, 而
     # wizard 前端只在 setup 未完成时才会加载 (frontend.index 那之后不再下发
     # wizard.html), 部署完成后没有合法消费方。
-    # 部署完成的瞬间已建立的 log_stream SSE 不受影响 (中间件只在请求建立时
+    # 部署完成的瞬间已建立的 logs/stream SSE 不受影响 (中间件只在请求建立时
     # 校验), done 事件送达后前端即 close()。
     # 正常的重新部署路径是先调 /api/settings/reinitialize (需鉴权) 删掉
     # setup state 和 ComfyUI 目录, 那之后 _is_setup_complete() 为假, 这里
     # 自然重新放行。
     _SETUP_PRIVILEGED_ROUTES = {
         "/api/setup/state",
-        "/api/setup/wizard_remote",
-        "/api/setup/wizard_remote/delete",
+        "/api/setup/remotes",
         "/api/setup/deploy",
-        "/api/setup/log_stream",
+        "/api/setup/logs/stream",
     }
+    _SETUP_PRIVILEGED_PREFIXES = (
+        "/api/setup/remotes/",
+    )
 
     @app.before_request
     def check_auth():
@@ -108,8 +110,10 @@ def register_auth_middleware(app):
         # Setup 相关路由: 部署未完成时全部放行 (此时还没有密码);
         # 已完成则把写/触发类路由交回正常鉴权, 只读的继续放行。
         if request.path.startswith("/api/setup/") or request.path == "/setup":
-            if not (config._is_setup_complete()
-                    and request.path in _SETUP_PRIVILEGED_ROUTES):
+            if not (config._is_setup_complete() and (
+                request.path in _SETUP_PRIVILEGED_ROUTES
+                or request.path.startswith(_SETUP_PRIVILEGED_PREFIXES)
+            )):
                 return
         # Setup 阶段额外放行的路由
         if not config._is_setup_complete() and (

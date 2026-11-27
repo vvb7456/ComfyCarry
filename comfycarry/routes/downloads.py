@@ -203,6 +203,13 @@ def api_downloads_submit():
 
     _publish_task(task)
 
+    if task.status == DownloadStatus.FAILED:
+        return jsonify({
+            **task.to_dict(),
+            "error_key": "models.err.dl_submit_failed",
+            "error_params": {"name": filename, "detail": task.error or ""},
+        }), 502
+
     resp = task.to_dict()
     if task.meta.get("existed"):
         resp["existed"] = True
@@ -314,7 +321,7 @@ def api_downloads_retry(download_id: str):
             "error_key": "models.err.dl_retry_failed",
             # aria2 原文进 {detail} —— 之前只回通用文案, 用户看不到真实原因
             "error_params": {"detail": new_task.error or ""},
-        }), 200  # 200 而非 4xx: 响应体带 task 快照, stores/downloads.ts 要用
+        }), 502
 
     status = 201 if new_task.status == DownloadStatus.ACTIVE else 200
     return jsonify({**new_task.to_dict(), "message_key": "models.msg.dl_resubmitted"}), status
@@ -465,14 +472,14 @@ def _handle_civitai_source(data: dict):
 
     existed = task.meta.get("existed", False)
 
-    # 提交失败 (aria2 RPC error) — 返回 200 + error 字段 (兼容 useApiFetch)
+    # 提交失败 (aria2 RPC error) — 502 + 保留 task 快照与 error_key 供 stores/downloads.ts 同步
     if task.status == DownloadStatus.FAILED:
         return jsonify({
             **task.to_dict(),
             "error_key": "models.err.dl_submit_failed",
             "error_params": {"name": resolved['display_name'],
                              "detail": task.error or ""},
-        }), 200
+        }), 502
 
     if existed:
         msg_key = "models.msg.dl_model_exists"
@@ -537,6 +544,14 @@ def _handle_whitelist_source(data: dict):
     )
 
     _publish_task(task)
+
+    if task.status == DownloadStatus.FAILED:
+        display_name = task_meta.get("model_name") or filename
+        return jsonify({
+            **task.to_dict(),
+            "error_key": "models.err.dl_submit_failed",
+            "error_params": {"name": display_name, "detail": task.error or ""},
+        }), 502
 
     existed = task.meta.get("existed", False)
 

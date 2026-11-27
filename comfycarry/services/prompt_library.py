@@ -244,7 +244,7 @@ def add_history(positive: str, negative: str = "", is_favorite: int = 0) -> int:
 def list_history(
     history_type: str = "all",
     page: int = 1,
-    size: int = 20,
+    limit: int = 20,
 ) -> dict:
     where = "WHERE is_deleted=0"
     params: list = []
@@ -256,19 +256,19 @@ def list_history(
     count_row = db.fetch_one(f"SELECT COUNT(*) FROM {T_HISTORY} {where}", tuple(params))
     total = count_row[0] if count_row else 0
 
-    offset = (max(1, page) - 1) * size
+    offset = (max(1, page) - 1) * limit
     rows = db.fetch_all(
         f"SELECT id, positive, negative, name, is_favorite, created_at "
         f"FROM {T_HISTORY} {where} "
         f"ORDER BY created_at DESC LIMIT ? OFFSET ?",
-        (*params, size, offset),
+        (*params, limit, offset),
     )
 
     return {
         "items": [dict(r) for r in rows],
         "total": total,
         "page": page,
-        "size": size,
+        "limit": limit,
     }
 
 

@@ -121,7 +121,7 @@ export function useLocalModels() {
     loading.value = true
     error.value = ''
     try {
-      const data = await get<{ models: LocalModel[] }>('/api/local_models?category=all')
+      const data = await get<{ models: LocalModel[] }>('/api/local-models?category=all')
       if (!data) {
         error.value = 'Failed to load models'
       } else {

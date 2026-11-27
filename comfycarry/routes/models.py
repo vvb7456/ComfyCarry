@@ -168,7 +168,7 @@ _dl_flags_cache: dict[int, tuple[float, dict]] = {}
 _dl_flags_lock = threading.Lock()
 
 
-@bp.route("/api/civitai/model/<int:model_id>/download_flags", methods=["GET"])
+@bp.route("/api/civitai/model/<int:model_id>/download-flags", methods=["GET"])
 def civitai_download_flags(model_id: int):
     """返回 {version_id: 是否可下载}。
 
@@ -284,7 +284,7 @@ def _get_internal_model(local_model_id: int) -> dict | None:
     return _get_model_meta_store().get_model_detail(local_model_id, include_path=True)
 
 
-@bp.route("/api/local_models")
+@bp.route("/api/local-models")
 def api_local_models():
     category = request.args.get("category", "all").strip()
     category_arg = None if not category or category == "all" else category
@@ -297,7 +297,7 @@ def api_local_models():
         return _err("internal", 500, detail=str(exc))
 
 
-@bp.route("/api/local_models/<int:local_model_id>", methods=["GET"])
+@bp.route("/api/local-models/<int:local_model_id>", methods=["GET"])
 def api_local_model_detail(local_model_id: int):
     try:
         model = _get_model_meta_store().get_model_detail(local_model_id)
@@ -309,7 +309,7 @@ def api_local_model_detail(local_model_id: int):
     return jsonify(model)
 
 
-@bp.route("/api/local_models/<int:local_model_id>/preview", methods=["GET"])
+@bp.route("/api/local-models/<int:local_model_id>/preview", methods=["GET"])
 def api_local_model_preview(local_model_id: int):
     try:
         model = _get_internal_model(local_model_id)
@@ -342,7 +342,7 @@ def api_local_model_preview(local_model_id: int):
     return send_file(preview_file)
 
 
-@bp.route("/api/local_models/<int:local_model_id>/enrich", methods=["POST"])
+@bp.route("/api/local-models/<int:local_model_id>/enrich", methods=["POST"])
 def api_local_model_enrich(local_model_id: int):
     try:
         model = _get_internal_model(local_model_id)
@@ -377,7 +377,7 @@ def api_local_model_enrich(local_model_id: int):
     return jsonify({**result, "ok": True})
 
 
-@bp.route("/api/local_models/<int:local_model_id>", methods=["DELETE"])
+@bp.route("/api/local-models/<int:local_model_id>", methods=["DELETE"])
 def api_local_model_delete(local_model_id: int):
     try:
         model = _get_internal_model(local_model_id)

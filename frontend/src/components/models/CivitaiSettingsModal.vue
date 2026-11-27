@@ -26,7 +26,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { get, post } = useApiFetch()
+const { get, put } = useApiFetch()
 const { toast } = useToast()
 
 const civitaiKey = ref('')
@@ -99,8 +99,8 @@ async function onSave(): Promise<void> {
       nsfwBaseline.value = { level: nsfwLevelDraft.value, blur: nsfwBlurDraft.value }
     }
     if (keyDirty.value) {
-      // 空 key = 清除 (后端 POST 空 api_key 即清除)
-      const data = await post<{ ok?: boolean; civitai_key_set?: boolean; error?: string }>(
+      // 空 key = 清除 (后端 PUT 空 api_key 即清除)
+      const data = await put<{ ok?: boolean; civitai_key_set?: boolean; error?: string }>(
         '/api/settings/civitai-key',
         { api_key: civitaiKey.value.trim() },
       )

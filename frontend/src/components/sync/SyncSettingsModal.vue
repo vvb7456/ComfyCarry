@@ -20,7 +20,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { get, post } = useApiFetch()
+const { get, put } = useApiFetch()
 const { toast } = useToast()
 
 const minAge = ref(60)
@@ -65,7 +65,7 @@ watch(() => props.modelValue, (open) => {
 async function onSave(): Promise<void> {
   saving.value = true
   try {
-    const d = await post<{ ok?: boolean; error_key?: string; error?: string }>('/api/sync/settings', {
+    const d = await put<{ ok?: boolean; error_key?: string; error?: string }>('/api/sync/settings', {
       min_age: minAge.value,
       watch_interval: watchInterval.value,
     })

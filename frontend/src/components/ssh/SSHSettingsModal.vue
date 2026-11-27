@@ -60,7 +60,7 @@ type PwFollowResponse = ApiErrorBody & { ok?: boolean; password_auth_enabled?: b
 async function pwFollowFetch(body: { enabled: boolean; force?: boolean }) {
   try {
     const res = await fetch('/api/ssh/password-follow', {
-      method: 'POST',
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })

@@ -61,7 +61,7 @@ function onPickInput() {
 function onPickSelect(name: string) {
   sourceFile.value = null
   sourceInputName.value = name
-  sourcePreviewUrl.value = `/api/generate/input_image_preview?name=${encodeURIComponent(name)}`
+  sourcePreviewUrl.value = `/api/generate/input-image-preview?name=${encodeURIComponent(name)}`
   ppPicker.close()
 }
 

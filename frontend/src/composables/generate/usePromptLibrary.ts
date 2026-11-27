@@ -23,7 +23,7 @@ export interface UsePromptLibraryReturn {
   autocomplete(query: string, limit?: number): Promise<AutocompleteItem[]>
   resolveTags(texts: string[]): Promise<Record<string, { color: string; translate: string }>>
 
-  fetchHistory(type?: string, page?: number, size?: number): Promise<PromptHistoryPage | null>
+  fetchHistory(type?: string, page?: number, limit?: number): Promise<PromptHistoryPage | null>
   updateHistory(id: number, fields: Record<string, unknown>): Promise<boolean>
   deleteHistory(id: number): Promise<boolean>
   deleteHistoryBatch(ids: number[]): Promise<number>
@@ -31,7 +31,7 @@ export interface UsePromptLibraryReturn {
 }
 
 export function usePromptLibrary(): UsePromptLibraryReturn {
-  const { get, post, put, del } = useApiFetch()
+  const { get, post, patch, del } = useApiFetch()
 
   const status = ref<PromptLibraryStatus | null>(null)
   const groups = ref<PromptGroup[]>([])
@@ -96,25 +96,25 @@ export function usePromptLibrary(): UsePromptLibraryReturn {
   async function fetchHistory(
     type = 'all',
     page = 1,
-    size = 20,
+    limit = 20,
   ): Promise<PromptHistoryPage | null> {
     return get<PromptHistoryPage>(
-      `/api/prompt-library/history?type=${type}&page=${page}&size=${size}`,
+      `/api/prompt-library/history?type=${type}&page=${page}&limit=${limit}`,
     )
   }
 
   async function updateHistory(id: number, fields: Record<string, unknown>): Promise<boolean> {
-    const resp = await put<{ success: boolean }>(`/api/prompt-library/history/${id}`, fields)
-    return resp?.success ?? false
+    const resp = await patch<{ ok: boolean }>(`/api/prompt-library/history/${id}`, fields)
+    return resp?.ok ?? false
   }
 
   async function deleteHistory(id: number): Promise<boolean> {
-    const resp = await del<{ success: boolean }>(`/api/prompt-library/history/${id}`)
-    return resp?.success ?? false
+    const resp = await del<{ ok: boolean }>(`/api/prompt-library/history/${id}`)
+    return resp?.ok ?? false
   }
 
   async function deleteHistoryBatch(ids: number[]): Promise<number> {
-    const resp = await del<{ success: boolean; deleted: number }>(
+    const resp = await del<{ ok: boolean; deleted: number }>(
       '/api/prompt-library/history/batch',
       { ids },
     )

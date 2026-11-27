@@ -132,7 +132,7 @@ export function useLlmAssist(): UseLlmAssistReturn {
         base64 = await fileToBase64(file)
       } else if (name) {
         try {
-          const resp = await fetch(`/api/generate/input_image_preview?name=${encodeURIComponent(name)}`)
+          const resp = await fetch(`/api/generate/input-image-preview?name=${encodeURIComponent(name)}`)
           const blob = await resp.blob()
           base64 = await blobToBase64(blob)
         } catch {

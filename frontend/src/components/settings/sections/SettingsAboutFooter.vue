@@ -13,7 +13,7 @@ import StatusDot from '@/components/ui/StatusDot.vue'
 defineOptions({ name: 'SettingsAboutFooter' })
 
 const { t, te } = useI18n({ useScope: 'global' })
-const { get, post } = useApiFetch()
+const { get, postResult } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 const app = useAppStore()
@@ -154,16 +154,24 @@ async function reinitialize() {
   })) return
   reinitLoading.value = true
   toast(t('settings.reinit.in_progress'), 'info')
-  const data = await post<{ ok?: boolean; errors?: ApiErrorBody[] }>('/api/settings/reinitialize', { keep_models: reinitKeepModels.value })
+  const res = await postResult<
+    { ok?: boolean },
+    { ok?: boolean; errors?: ApiErrorBody[] } & ApiErrorBody
+  >('/api/settings/reinitialize', { keep_models: reinitKeepModels.value }, { silent: true })
   reinitLoading.value = false
-  if (!data) return
-  if (data.ok) {
+  if (res.ok && res.data?.ok) {
     toast(t('settings.reinit.success'), 'success')
     setTimeout(() => location.reload(), 1500)
-  } else {
+  } else if (res.status === 401) {
+    return
+  } else if (res.errorData?.errors?.length) {
     // 每步各自成败 → errors 是内嵌的 key + params 数组 (settings.py _err_item)
-    const detail = (data.errors || []).map(e => apiErrorText(e)).join('; ')
+    const detail = res.errorData.errors.map(e => apiErrorText(e)).join('; ')
     toast(`${t('settings.reinit.partial_fail')}: ${detail}`, 'error')
+  } else if (res.error) {
+    toast(res.error, 'error')
+  } else {
+    toast(t('settings.reinit.partial_fail'), 'error')
   }
 }
 </script>

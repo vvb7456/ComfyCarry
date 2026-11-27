@@ -30,7 +30,7 @@ import type { SettingsResponse } from '@/types/settings'
 defineOptions({ name: 'SettingsSectionPanel' })
 
 const { t } = useI18n({ useScope: 'global' })
-const { get, post } = useApiFetch()
+const { get, post, put, del } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 const app = useAppStore()
@@ -70,7 +70,7 @@ async function changePassword() {
   if (pwNew.value.length < 4) { toast(t('settings.password.err_min_length'), 'error'); return }
   if (pwNew.value !== pwConfirm.value) { toast(t('settings.password.err_mismatch'), 'error'); return }
   pwSubmitting.value = true
-  const data = await post<ApiErrorBody & { message?: string; error?: string }>('/api/settings/password', {
+  const data = await put<ApiErrorBody & { message?: string; error?: string }>('/api/settings/password', {
     current: pwCurrent.value,
     new: pwNew.value,
   })
@@ -152,7 +152,7 @@ async function applyConfigImport(config: ExportedConfig, isRecovery = false) {
     // interrupt 端点内部对后台会话会走完整的 stop_session (置 idle +
     // interrupt + 清队列); 非后台模式下原生 interrupt 不清队列, 故显式补一次。
     await post('/api/comfyui/interrupt', {}, { silent: true })
-    await post('/api/comfyui/queue/clear', {}, { silent: true })
+    await del('/api/comfyui/queue', undefined, { silent: true })
   }
 
   const body: Record<string, unknown> = {

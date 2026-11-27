@@ -627,9 +627,9 @@ export const useDownloadsStore = defineStore('downloads', () => {
       }
       const res = await fetch('/api/downloads', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: file.url, save_dir: path.slice(0, path.lastIndexOf('/')), filename: path.split('/').pop(), meta: file.meta }) })
-      const result = await res.json()
+      const result = await res.json().catch(() => null)
       acceptSubmission(result)
-      if (!res.ok || result.error || result.error_key) throw new Error(apiErrorText(result, `HTTP ${res.status}`))
+      if (!res.ok || result?.error || result?.error_key) throw new Error(apiErrorText(result, `HTTP ${res.status}`))
       await checkFiles([path])
       return true
     } catch (error) {
@@ -702,7 +702,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
         window.location.href = '/login'
         return
       }
-      result = await res.json()
+      result = await res.json().catch(() => null)
       acceptSubmission(result)
       // 403 + probe_auth: 探针收到 401 —— 文件需付费或无权限下载。
       // 不创建下载任务, 不弹目录选择 modal, 仅 toast 错误。
@@ -805,7 +805,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
         window.location.href = '/login'
         return false
       }
-      result = await res.json()
+      result = await res.json().catch(() => null)
       acceptSubmission(result)
       // 403 + probe_auth: 与 civitai 路径一致 —— 文件需付费或无权限下载
       if (res.status === 403 && result?.probe_auth) {
@@ -901,9 +901,10 @@ export const useDownloadsStore = defineStore('downloads', () => {
             ...(item.versionId && { version_id: item.versionId }),
           }),
         })
-        const data = await res.json()
+        const data = await res.json().catch(() => null)
+        acceptSubmission(data)
         clearSubmitting(vid)
-        if (res.ok && !data.error_key && !data.error) ok++
+        if (res.ok && !data?.error_key && !data?.error) ok++
         else fail++
       } catch {
         clearSubmitting(vid)
@@ -945,10 +946,14 @@ export const useDownloadsStore = defineStore('downloads', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       })
-      const data = await res.json()
+      if (res.status === 401) {
+        window.location.href = '/login'
+        return
+      }
+      const data = await res.json().catch(() => null)
       acceptSubmission(data)
-      if (data?.error_key || data?.error) {
-        toast(apiErrorText(data), 'error')
+      if (!res.ok || data?.error_key || data?.error) {
+        toast(apiErrorText(data, `HTTP ${res.status}`), 'error')
       } else {
         toast(apiMessageText(data, t('models.downloads.started')), 'success')
         startPolling()

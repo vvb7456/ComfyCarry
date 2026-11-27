@@ -106,10 +106,10 @@ def api_pl_history_list():
     if history_type not in ("all", "history", "favorite"):
         return _err("invalid_history_type")
     page = request.args.get("page", 1, type=int)
-    size = request.args.get("size", 20, type=int)
-    size = max(1, min(size, 100))
+    limit = request.args.get("limit", 20, type=int)
+    limit = max(1, min(limit, 100))
     try:
-        return jsonify(pl.list_history(history_type, page, size)), 200
+        return jsonify(pl.list_history(history_type, page, limit)), 200
     except Exception as e:
         logger.error("prompt-library history list error: %s", e)
         return _err("internal", 500, detail=str(e))
@@ -127,13 +127,13 @@ def api_pl_history_add():
     is_favorite = 1 if data.get("is_favorite") else 0
     try:
         hid = pl.add_history(positive, negative, is_favorite)
-        return jsonify({"success": True, "id": hid}), 201
+        return jsonify({"ok": True, "id": hid}), 201
     except Exception as e:
         logger.error("prompt-library history add error: %s", e)
         return _err("internal", 500, detail=str(e))
 
 
-@bp.route("/api/prompt-library/history/<int:history_id>", methods=["PUT"])
+@bp.route("/api/prompt-library/history/<int:history_id>", methods=["PATCH"])
 def api_pl_history_update(history_id):
     data = request.get_json(force=True, silent=True)
     if not data:
@@ -142,7 +142,7 @@ def api_pl_history_update(history_id):
         ok = pl.update_history(history_id, **data)
         if not ok:
             return _err("no_valid_fields")
-        return jsonify({"success": True}), 200
+        return jsonify({"ok": True}), 200
     except Exception as e:
         logger.error("prompt-library history update error: %s", e)
         return _err("internal", 500, detail=str(e))
@@ -152,7 +152,7 @@ def api_pl_history_update(history_id):
 def api_pl_history_delete(history_id):
     try:
         pl.delete_history(history_id)
-        return jsonify({"success": True}), 200
+        return jsonify({"ok": True}), 200
     except Exception as e:
         logger.error("prompt-library history delete error: %s", e)
         return _err("internal", 500, detail=str(e))
@@ -168,7 +168,7 @@ def api_pl_history_batch_delete():
         return _err("ids_must_be_int_array")
     try:
         count = pl.delete_history_batch(ids)
-        return jsonify({"success": True, "deleted": count}), 200
+        return jsonify({"ok": True, "deleted": count}), 200
     except Exception as e:
         logger.error("prompt-library history batch delete error: %s", e)
         return _err("internal", 500, detail=str(e))

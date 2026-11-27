@@ -33,7 +33,7 @@ const config = computed(() => props.cn.config.value)
 const previewUrl = computed(() => {
   const img = config.value.image
   if (!img) return undefined
-  return `/api/generate/input_image_preview?name=${encodeURIComponent(img)}`
+  return `/api/generate/input-image-preview?name=${encodeURIComponent(img)}`
 })
 
 const displayName = computed(() => {

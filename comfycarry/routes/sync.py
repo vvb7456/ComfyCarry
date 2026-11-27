@@ -47,10 +47,11 @@ bp = Blueprint("sync", __name__)
 _err = partial(api_err, "sync")
 
 
-def _soft_err(key: str, /, **params):
-    """browse 类端点的错误: HTTP 200 + ok:false, 由弹窗就地呈现 (见 browse docstring)。"""
-    return jsonify({"ok": False, "error_key": f"sync.err.{key}",
-                    "error_params": params})
+def _browse_err(key: str, status: int = 400, /, **params):
+    """browse / mkdir 端点的错误响应: 保留 ok:false 字段, 返回带真实状态码的 Response。"""
+    resp, code = _err(key, status, _extra={"ok": False}, **params)
+    resp.status_code = code
+    return resp
 
 
 def _ok(key: str, /, **extra):
@@ -126,7 +127,7 @@ def _resolve_staged_creds(remote, data):
         for r in wizard_draft.get_remotes():
             if isinstance(r, dict) and r.get("name") == remote:
                 return r.get("type", ""), dict(r.get("params") or {}), None
-        return None, None, _soft_err("browse_no_remote")
+        return None, None, _browse_err("browse_no_remote", 400)
     if staged.get("oauth"):
         # token 从 authorize 会话取 (前端只有 URL/状态)。请求体里随 staged
         # 传来的非敏感参数 (drive_id / team_drive 等) 需要合并进来, 否则
@@ -135,7 +136,7 @@ def _resolve_staged_creds(remote, data):
         with _oauth_lock:
             sess = _oauth_session
             if sess.get("phase") != "done" or not sess.get("token"):
-                return None, None, _soft_err("oauth_not_ready")
+                return None, None, _browse_err("oauth_not_ready", 409)
             params = {"token": sess["token"]}
             if sess.get("client_id"):
                 params["client_id"] = sess["client_id"]
@@ -635,7 +636,7 @@ def api_sync_remotes():
     return jsonify({"remotes": out})
 
 
-@bp.route("/api/sync/remote/create", methods=["POST"])
+@bp.route("/api/sync/remotes", methods=["POST"])
 def api_sync_remote_create():
     global _oauth_session
     data = request.get_json(force=True)
@@ -733,10 +734,9 @@ def api_sync_remote_create():
     return _ok("remote_created", params={"name": name})
 
 
-@bp.route("/api/sync/remote/delete", methods=["POST"])
-def api_sync_remote_delete():
-    data = request.get_json(force=True)
-    name = data.get("name", "").strip()
+@bp.route("/api/sync/remotes/<name>", methods=["DELETE"])
+def api_sync_remote_delete(name: str):
+    name = (name or "").strip()
     if not name:
         return _err("remote_name_required")
     if not _RCLONE_TOKEN_RE.match(name):
@@ -776,17 +776,14 @@ def api_sync_remote_browse():
     path 原样交给 rclone —— 前导 "/" 的含义由后端类型决定 (s3 / webdav /
     drive / dropbox / onedrive 都会 Trim 掉; sftp 则区分 home 相对与
     服务器绝对), 面板不做规范化以免改变用户意图。
-
-    失败一律 HTTP 200 + {ok: false, error} —— 浏览器组件要在弹窗内就地
-    呈现错误 (可重试), 不走 useApiFetch 的全局 toast。
     """
     data = request.get_json(force=True)
     remote = (data.get("remote") or "").strip()
     path = data.get("path") or ""
     if not remote:
-        return _soft_err("browse_no_remote")
+        return _browse_err("browse_no_remote", 400)
     if not _RCLONE_TOKEN_RE.match(remote):
-        return _soft_err("remote_name_invalid")
+        return _browse_err("remote_name_invalid", 400)
 
     staged_env = None
     if data.get("staged"):
@@ -794,7 +791,7 @@ def api_sync_remote_browse():
         if err:
             return err
         if not rtype:
-            return _soft_err("remote_type_invalid")
+            return _browse_err("remote_type_invalid", 400)
         staged_env = (rtype, params)
 
     try:
@@ -810,15 +807,15 @@ def api_sync_remote_browse():
         if r.returncode != 0:
             err = (r.stderr or "").strip().splitlines()
             if err:
-                return _soft_err("browse_rclone_failed", detail=err[-1])
-            return _soft_err("browse_rclone_failed_plain")
+                return _browse_err("browse_rclone_failed", 502, detail=err[-1])
+            return _browse_err("browse_rclone_failed_plain", 502)
         items = json.loads(r.stdout or "[]")
         dirs = sorted(i["Path"] for i in items if i.get("IsDir"))
         return jsonify({"ok": True, "dirs": dirs})
     except subprocess.TimeoutExpired:
-        return _soft_err("browse_timeout")
+        return _browse_err("browse_timeout", 504)
     except Exception as e:
-        return _soft_err("browse_rclone_failed", detail=str(e))
+        return _browse_err("browse_rclone_failed", 502, detail=str(e))
 
 
 @bp.route("/api/sync/remote/mkdir", methods=["POST"])
@@ -832,11 +829,11 @@ def api_sync_remote_mkdir():
     remote = (data.get("remote") or "").strip()
     path = (data.get("path") or "").strip()
     if not remote:
-        return _soft_err("browse_no_remote")
+        return _browse_err("browse_no_remote", 400)
     if not _RCLONE_TOKEN_RE.match(remote):
-        return _soft_err("remote_name_invalid")
+        return _browse_err("remote_name_invalid", 400)
     if not path:
-        return _soft_err("mkdir_path_required")
+        return _browse_err("mkdir_path_required", 400)
 
     staged_env = None
     if data.get("staged"):
@@ -844,7 +841,7 @@ def api_sync_remote_mkdir():
         if err:
             return err
         if not rtype:
-            return _soft_err("remote_type_invalid")
+            return _browse_err("remote_type_invalid", 400)
         staged_env = (rtype, params)
 
     try:
@@ -857,28 +854,25 @@ def api_sync_remote_mkdir():
         if r.returncode != 0:
             err = (r.stderr or "").strip().splitlines()
             if err:
-                return _soft_err("mkdir_rclone_failed", detail=err[-1])
-            return _soft_err("mkdir_rclone_failed_plain")
+                return _browse_err("mkdir_rclone_failed", 502, detail=err[-1])
+            return _browse_err("mkdir_rclone_failed_plain", 502)
         return jsonify({"ok": True})
     except subprocess.TimeoutExpired:
-        return _soft_err("mkdir_timeout")
+        return _browse_err("mkdir_timeout", 504)
     except Exception as e:
-        return _soft_err("mkdir_rclone_failed", detail=str(e))
+        return _browse_err("mkdir_rclone_failed", 502, detail=str(e))
 
 
 @bp.route("/api/sync/local/browse", methods=["POST"])
 def api_sync_local_browse():
-    """列出本地目录。path 使用显式根目录标记或绝对路径。
-
-    失败一律 HTTP 200 + {ok: false, error}, 理由同 remote/browse。
-    """
+    """列出本地目录。path 使用显式根目录标记或绝对路径。"""
     data = request.get_json(force=True)
     path = data.get("path") or "{workspace}"
     target, err = resolve_workspace_path(path)
     if err:
-        return _soft_err(err[0], **err[1])
+        return _browse_err(err[0], 400, **err[1])
     if not target.is_dir():
-        return _soft_err("dir_missing", path=normalize_file_path(path))
+        return _browse_err("dir_missing", 404, path=normalize_file_path(path))
     try:
         dirs = sorted(
             d.name for d in target.iterdir()
@@ -886,12 +880,12 @@ def api_sync_local_browse():
         )
         return jsonify({"ok": True, "dirs": dirs})
     except PermissionError:
-        return _soft_err("dir_denied")
+        return _browse_err("dir_denied", 403)
     except Exception as e:
-        return _soft_err("dir_failed", detail=str(e))
+        return _browse_err("dir_failed", 500, detail=str(e))
 
 
-@bp.route("/api/sync/remote/types")
+@bp.route("/api/sync/remote-types")
 def api_sync_remote_types():
     return jsonify({"types": REMOTE_TYPE_DEFS})
 
@@ -1001,7 +995,7 @@ def _normalize_rule(r: dict) -> tuple[dict | None, tuple[str, dict] | None]:
     return r, None
 
 
-@bp.route("/api/sync/rules/save", methods=["POST"])
+@bp.route("/api/sync/rules", methods=["PUT"])
 def api_sync_rules_save():
     data = request.get_json(force=True)
     rules = data.get("rules", [])
@@ -1080,7 +1074,7 @@ def api_sync_settings_get():
     return jsonify(_load_sync_settings())
 
 
-@bp.route("/api/sync/settings", methods=["POST"])
+@bp.route("/api/sync/settings", methods=["PUT"])
 def api_sync_settings_save():
     data = request.get_json(force=True)
     settings = _load_sync_settings()

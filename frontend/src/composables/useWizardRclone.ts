@@ -15,7 +15,7 @@ import {
 export function useWizardRclone() {
   const { t, te } = useI18n({ useScope: 'global' })
   const { config, syncTemplates, remoteTypeDefs } = useWizardState()
-  const { post } = useApiFetch()
+  const { post, del } = useApiFetch()
   const { confirm } = useConfirm()
 
   const storageType = computed({
@@ -88,7 +88,7 @@ export function useWizardRclone() {
     return true
   }
 
-  /** 组装 /api/setup/wizard_remote 的 params (OAuth 会话 token 由服务端并入;
+  /** 组装 /api/setup/remotes 的 params (OAuth 会话 token 由服务端并入;
    *  OAuth 的 drive_id/scope 已含在 oauthParams (CloudAuthHero getParams)) */
   function buildCreateParams(): Record<string, string> {
     const params: Record<string, string> = { ...storageOauthParamsRef.value, ...storageFieldsRef.value }
@@ -141,7 +141,7 @@ export function useWizardRclone() {
     // 恢复态编辑 OAuth/凭据字段时，服务端用 source_name 从同类型旧草稿
     // 补回 token 等不可由前端持有的参数。新授权/换账号不带此字段。
     if (sourceName?.trim()) request.source_name = sourceName.trim()
-    const d = await post<WizardRemotesResponse>('/api/setup/wizard_remote', request)
+    const d = await post<WizardRemotesResponse>('/api/setup/remotes', request)
     if (!d) { storageErrorRef.value = t('sync.remote.create_failed'); return false }
     if (d.ok) {
       createdRemoteRef.value = { name: target, type: storageTypeRef.value, paramsKey, fresh: !overwrite }
@@ -151,7 +151,7 @@ export function useWizardRclone() {
       // 单存储收敛: 清掉服务端计划里的其他条目 (旧存储被本次新存储替换)
       const others = (d.wizard_remotes || []).filter(r => r.name !== target)
       for (const o of others) {
-        await post('/api/setup/wizard_remote/delete', { name: o.name })
+        await del(`/api/setup/remotes/${encodeURIComponent(o.name)}`)
       }
       config.wizard_remotes = (d.wizard_remotes || []).filter(r => r.name === target)
 

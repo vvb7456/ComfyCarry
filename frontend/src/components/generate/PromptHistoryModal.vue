@@ -25,7 +25,7 @@ const { t } = useI18n({ useScope: 'global' })
 const { confirm } = useConfirm()
 const lib = usePromptLibrary()
 
-const SIZE = 10
+const LIMIT = 10
 
 const activeTab = ref<'history' | 'favorites'>('history')
 const page = ref(1)
@@ -38,7 +38,7 @@ const loadingId = ref<number | null>(null)
 const tabSwitcher = ref<InstanceType<typeof TabSwitcher> | null>(null)
 const tabId = (key: string) => tabSwitcher.value?.tabIdFor(key)
 
-const totalPages = computed(() => Math.max(1, Math.ceil(total.value / SIZE)))
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / LIMIT)))
 
 const tabs = computed(() => [
   { key: 'history', label: t('prompt-library.history_modal.tab_history') },
@@ -59,7 +59,7 @@ async function loadData() {
   loading.value = true
   try {
     const apiType = activeTab.value === 'favorites' ? 'favorite' : activeTab.value
-    const resp = await lib.fetchHistory(apiType, page.value, SIZE)
+    const resp = await lib.fetchHistory(apiType, page.value, LIMIT)
     if (resp) {
       items.value = resp.items ?? []
       total.value = resp.total ?? 0

@@ -43,7 +43,7 @@ export function useRefImagePicker(usageType: string, subfolder = '', mediaType: 
     loading.value = true
     try {
       const qs = new URLSearchParams({ subfolder, media_type: mediaType })
-      const res = await fetch(`/api/generate/input_images?${qs}`)
+      const res = await fetch(`/api/generate/input-images?${qs}`)
       if (res.ok) {
         const data = await res.json()
         images.value = data.images || []
@@ -66,7 +66,7 @@ export function useRefImagePicker(usageType: string, subfolder = '', mediaType: 
       form.append('type', usageType)
       if (subfolder) form.append('subfolder', subfolder)
 
-      const res = await fetch('/api/generate/upload_image', {
+      const res = await fetch('/api/generate/upload-image', {
         method: 'POST',
         body: form,
       })
@@ -96,7 +96,7 @@ export function useRefImagePicker(usageType: string, subfolder = '', mediaType: 
   }
 
   function previewUrl(name: string): string {
-    return `/api/generate/input_image_preview?name=${encodeURIComponent(name)}`
+    return `/api/generate/input-image-preview?name=${encodeURIComponent(name)}`
   }
 
   return {

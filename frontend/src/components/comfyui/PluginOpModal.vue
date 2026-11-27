@@ -120,7 +120,7 @@ function startWaiting(): void {
 }
 
 async function pollOnce(): Promise<void> {
-  const data = await get<QueueStatusResponse>('/api/plugins/queue_status', { silent: true })
+  const data = await get<QueueStatusResponse>('/api/plugins/queue-status', { silent: true })
   if (!data) return
   if (data.is_processing && data.total_count) {
     queueLabel.value = t('plugins.op.queue_progress', {
@@ -159,7 +159,7 @@ async function finish(): Promise<void> {
 }
 
 async function checkRestart(): Promise<void> {
-  const pr = await get<{ needs_restart?: boolean }>('/api/plugins/pending_restart', { silent: true })
+  const pr = await get<{ needs_restart?: boolean }>('/api/plugins/pending-restart', { silent: true })
   restartReady.value = !!pr?.needs_restart
 }
 

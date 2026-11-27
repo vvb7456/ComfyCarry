@@ -82,7 +82,7 @@ async function loadData(force = false) {
     const [installedData, availableData, prData] = await Promise.all([
       get<Record<string, InstalledRaw>>('/api/plugins/installed', { silent: true }),
       get<AvailablePluginsResponse>('/api/plugins/available', { silent: true }),
-      get<PendingRestartResponse>('/api/plugins/pending_restart', { silent: true }),
+      get<PendingRestartResponse>('/api/plugins/pending-restart', { silent: true }),
     ])
     pendingRestart.value = prData?.packs ?? []
 
@@ -183,7 +183,7 @@ function submitGitInstall() {
     return
   }
   gitModalOpen.value = false
-  submitOp('git', url, '/api/plugins/install_git', { url })
+  submitOp('git', url, '/api/plugins/install-git', { url })
 }
 </script>
 

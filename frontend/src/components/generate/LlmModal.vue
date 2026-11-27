@@ -46,7 +46,7 @@ function updatePreview() {
   if (props.llm.imageFile.value) {
     previewUrl.value = URL.createObjectURL(props.llm.imageFile.value)
   } else if (props.llm.inputImageName.value) {
-    previewUrl.value = `/api/generate/input_image_preview?name=${encodeURIComponent(props.llm.inputImageName.value)}`
+    previewUrl.value = `/api/generate/input-image-preview?name=${encodeURIComponent(props.llm.inputImageName.value)}`
   } else {
     previewUrl.value = ''
   }

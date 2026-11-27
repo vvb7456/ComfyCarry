@@ -26,7 +26,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { get, put, post } = useApiFetch()
+const { get, put, post, postResult } = useApiFetch()
 const { toast } = useToast()
 
 const llmProvider = ref('')
@@ -246,19 +246,29 @@ async function testLlmConnection() {
   if (!llmModel.value) { toast(t('llm.settings.err_no_model'), 'error'); return }
   llmTesting.value = true
   llmTestResult.value = null
-  const data = await post<{ ok?: boolean; latency_ms?: number; response?: string; error?: string }>('/api/llm/test', {
+  type LlmTestPayload = {
+    ok?: boolean
+    latency_ms?: number
+    response?: string
+    error?: string
+    error_key?: string
+    error_params?: Record<string, unknown>
+  }
+  const res = await postResult<LlmTestPayload, LlmTestPayload>('/api/llm/test', {
     provider: llmProvider.value,
     api_key: llmApiKey.value,
     model: llmModel.value,
     base_url: llmBaseUrl.value,
-  })
+  }, { silent: true })
   llmTesting.value = false
-  if (!data) return
-  if (data.ok) {
-    const extra = [data.latency_ms ? `${data.latency_ms}ms` : '', data.response ? `— ${data.response}` : ''].filter(Boolean).join(' ')
+  if (res.status === 401) return
+  if (res.ok && res.data?.ok) {
+    const extra = [res.data.latency_ms ? `${res.data.latency_ms}ms` : '', res.data.response ? `— ${res.data.response}` : ''].filter(Boolean).join(' ')
     llmTestResult.value = { ok: true, message: `${t('llm.settings.test_success')}${extra ? ' ' + extra : ''}` }
   } else {
-    llmTestResult.value = { ok: false, message: `${t('llm.settings.test_failed')}: ${apiErrorText(data, t('llm.settings.unknown_error'))}` }
+    const body = res.errorData ?? res.data
+    const detail = apiErrorText(body, res.error || t('llm.settings.unknown_error'))
+    llmTestResult.value = { ok: false, message: `${t('llm.settings.test_failed')}: ${detail}` }
   }
 }
 

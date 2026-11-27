@@ -184,7 +184,7 @@ async function deleteKey(fingerprint: string) {
     confirmText: t('common.btn.delete'),
   })) return
   deletingFp.value = fingerprint
-  const data = await del<ApiErrorBody & { ok?: boolean; keys?: SSHKey[] }>('/api/ssh/keys', { fingerprint })
+  const data = await del<ApiErrorBody & { ok?: boolean; keys?: SSHKey[] }>(`/api/ssh/keys?fingerprint=${encodeURIComponent(fingerprint)}`)
   deletingFp.value = null
   if (!data) return
   if (!data?.ok) {

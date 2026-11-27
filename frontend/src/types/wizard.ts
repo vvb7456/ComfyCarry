@@ -38,7 +38,7 @@ export interface WizardSyncRule {
 export interface WizardRemote {
   name: string
   type: string
-  /** 凭据只存服务端 (/api/setup/wizard_remote), 前端镜像不含 params */
+  /** 凭据只存服务端 (/api/setup/remotes), 前端镜像不含 params */
   params?: Record<string, unknown>
   /** 与这份存储绑定的同步文件夹 (预设规则路径的锚点; 非敏感) */
   root_dir?: string
@@ -49,7 +49,7 @@ export interface WizardRemote {
   team_drive?: string
 }
 
-/** POST /api/setup/wizard_remote(/delete) 响应: 剥离 params 的安全投影 */
+/** POST /api/setup/remotes & DELETE /api/setup/remotes/<name> 响应: 剥离 params 的安全投影 */
 export interface WizardRemotesResponse extends ApiOkResponse {
   wizard_remotes?: WizardRemote[]
 }

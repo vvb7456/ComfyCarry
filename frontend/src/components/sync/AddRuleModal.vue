@@ -35,7 +35,7 @@ const emit = defineEmits<{
 }>()
 
 const { t, te } = useI18n({ useScope: 'global' })
-const { post } = useApiFetch()
+const { post, put } = useApiFetch()
 const { toast } = useToast()
 
 function tr(key: string | undefined, fallback: string): string {
@@ -215,7 +215,7 @@ async function saveCustom(runAfter = false) {
 async function saveRules(newRules: SyncRule[], runAfter = false) {
   saving.value = true
   try {
-    const d = await post<RulesSaveResponse>('/api/sync/rules/save', {
+    const d = await put<RulesSaveResponse>('/api/sync/rules', {
       rules: [...props.existingRules, ...newRules],
     })
     if (d?.ok || d?.rules) {

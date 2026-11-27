@@ -90,7 +90,8 @@
     "suffix_empty": "New suffix cannot be empty",
     "suffix_in_use": "Suffix '{suffix}' is already used by service '{name}'",
     "switch_failed": "Tunnel switch failed",
-    "switch_in_progress": "A switch is already in progress"
+    "switch_in_progress": "A switch is already in progress",
+    "teardown_failed": "Failed to tear down the tunnel"
   },
   "toast": {
     "remove_failed": "Remove failed",

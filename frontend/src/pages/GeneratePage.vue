@@ -412,7 +412,7 @@ async function handleMakeVideo(payload: MakeVideoPayload) {
   const TARGET = 'wan22_i2v'
   store.switchModelType(TARGET)
 
-  const copied = await post<{ filename: string }>('/api/generate/copy_output_image', {
+  const copied = await post<{ filename: string }>('/api/generate/copy-output-image', {
     filename: payload.filename,
     subfolder: payload.subfolder || '',
     type: payload.type || 'output',

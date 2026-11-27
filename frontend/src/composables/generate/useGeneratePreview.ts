@@ -153,7 +153,7 @@ export function buildVideoThumbUrl(img: { filename: string; subfolder: string; t
     subfolder: img.subfolder || '',
     type: img.type || 'output',
   })
-  return `/api/comfyui/video_thumb?${params}`
+  return `/api/comfyui/video-thumb?${params}`
 }
 
 export function useGeneratePreview() {

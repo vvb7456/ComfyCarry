@@ -55,7 +55,7 @@ export function useCivitaiSettings() {
   async function save(next: { level?: number; blur?: boolean }): Promise<boolean> {
     try {
       const res = await fetch('/api/settings/civitai-nsfw', {
-        method: 'POST',
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           browsing_level: next.level ?? browsingLevel.value,

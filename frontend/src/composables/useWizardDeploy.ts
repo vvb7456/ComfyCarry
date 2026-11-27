@@ -56,7 +56,7 @@ export function useWizardDeploy() {
     steps.value = []
     logLines.value = []
 
-    const evtSource = new EventSource('/api/setup/log_stream')
+    const evtSource = new EventSource('/api/setup/logs/stream')
     _evtSource = evtSource
 
     evtSource.onmessage = (event) => {

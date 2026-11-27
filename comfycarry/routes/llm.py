@@ -193,7 +193,7 @@ def api_llm_test():
     if provider not in PROVIDER_REGISTRY:
         return _err("unsupported_provider", provider=provider)
     result = test_connection(provider, api_key, model, base_url)
-    return jsonify(**result)
+    return jsonify(**result), (200 if result.get("ok") else 502)
 
 
 @bp.route("/api/llm/models", methods=["POST"])
@@ -208,4 +208,4 @@ def api_llm_models():
     if provider not in PROVIDER_REGISTRY:
         return _err("unsupported_provider", provider=provider)
     result = list_models(provider, api_key, base_url)
-    return jsonify(**result)
+    return jsonify(**result), (200 if result.get("ok") else 502)

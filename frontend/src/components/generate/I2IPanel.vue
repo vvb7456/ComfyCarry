@@ -44,13 +44,13 @@ watch(() => state.value.i2i.mode, (mode) => {
 const previewUrl = computed(() => {
   const img = state.value.i2i.image
   if (!img) return undefined
-  return `/api/generate/input_image_preview?name=${encodeURIComponent(img)}`
+  return `/api/generate/input-image-preview?name=${encodeURIComponent(img)}`
 })
 
 const maskPreviewUrl = computed(() => {
   const mask = state.value.i2i.mask
   if (!mask) return undefined
-  return `/api/generate/input_image_preview?name=${encodeURIComponent(mask)}`
+  return `/api/generate/input-image-preview?name=${encodeURIComponent(mask)}`
 })
 
 const displayName = computed(() => {

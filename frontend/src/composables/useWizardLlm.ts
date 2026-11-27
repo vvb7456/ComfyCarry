@@ -82,8 +82,8 @@ export function useWizardLlm() {
           base_url: config.llm_base_url,
         }),
       })
-      const d = await res.json()
-      if (d.ok && d.models) {
+      const d = await res.json().catch(() => null)
+      if (res.ok && d?.ok && d.models) {
         models.value = (d.models as LlmModel[]).sort((a, b) =>
           (a.name || a.id).localeCompare(b.name || b.id),
         )

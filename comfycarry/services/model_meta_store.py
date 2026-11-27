@@ -418,7 +418,7 @@ def _row_base(
     preview = local_preview_path(path) if d.get("real_path") else None
     has_preview = bool(preview)
     d["has_preview"] = has_preview
-    d["preview_url"] = f"/api/local_models/{d['id']}/preview" if d["has_preview"] else None
+    d["preview_url"] = f"/api/local-models/{d['id']}/preview" if d["has_preview"] else None
     d["can_fetch_info"] = _is_in_primary_model_dir(path, primary_roots)
     d["can_delete"] = _can_delete_model(path, primary_roots=primary_roots, workspace_root=workspace_root)
     d["capabilities"] = {
@@ -654,7 +654,7 @@ def get_generation_metadata(categories: list[str]) -> dict[tuple[str, str], dict
             "source_model_id": row["source_model_id"] or "",
             "source_version_id": row["source_version_id"] or "",
             "source_version_name": row["source_version_name"] or "",
-            "preview_url": f"/api/local_models/{row['id']}/preview" if has_preview else None,
+            "preview_url": f"/api/local-models/{row['id']}/preview" if has_preview else None,
             "has_preview": has_preview,
             "images": images,
         }

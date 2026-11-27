@@ -90,7 +90,8 @@
     "suffix_empty": "新后缀不能为空",
     "suffix_in_use": "后缀 '{suffix}' 已被服务 '{name}' 使用",
     "switch_failed": "隧道切换失败",
-    "switch_in_progress": "已有切换正在进行"
+    "switch_in_progress": "已有切换正在进行",
+    "teardown_failed": "隧道卸载失败"
   },
   "toast": {
     "remove_failed": "移除失败",

@@ -7,7 +7,7 @@ import { ref, watch, type Ref } from 'vue'
  * 把只含训练数据、没有权重文件的 version 一并标为不可下载。这两类都不该出现在
  * 下载列表里 —— 用户点了只会拿到一个错误。
  *
- * 判据由后端 /api/civitai/model/<id>/download_flags 提供 (canDownload)。
+ * 判据由后端 /api/civitai/model/<id>/download-flags 提供 (canDownload)。
  * 前端列表用的 Meilisearch 索引里没有任何相关字段, 所以必须在打开列表时按
  * 模型单独取一次; 后端有 10 分钟缓存, 同一模型反复打开不会重复请求上游。
  *
@@ -27,7 +27,7 @@ export function useDownloadableVersions<T extends { id: number }>(
     loading.value = true
     flags.value = null
     try {
-      const res = await fetch(`/api/civitai/model/${id}/download_flags`)
+      const res = await fetch(`/api/civitai/model/${id}/download-flags`)
       if (!res.ok) return
       const data = await res.json()
       if (data?.resolved) flags.value = data.flags || {}

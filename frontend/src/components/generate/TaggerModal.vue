@@ -45,7 +45,7 @@ function updatePreview() {
   if (props.tagger.sourceFile.value) {
     previewUrl.value = URL.createObjectURL(props.tagger.sourceFile.value)
   } else if (props.tagger.sourceInputName.value) {
-    previewUrl.value = `/api/generate/input_image_preview?name=${encodeURIComponent(props.tagger.sourceInputName.value)}`
+    previewUrl.value = `/api/generate/input-image-preview?name=${encodeURIComponent(props.tagger.sourceInputName.value)}`
   } else {
     previewUrl.value = ''
   }

@@ -15,7 +15,7 @@
  * 添加两路:
  *  - 图片: 开 RefImageModal「从输入目录选择」(useRefImagePicker('h3_ref'), 含上传)
  *  - 视频 / 音频: 仅本地上传 (隐藏 file input, accept 按类型)
- * 上传统一 POST /api/generate/upload_image (FormData file + type='h3_ref'),
+ * 上传统一 POST /api/generate/upload-image (FormData file + type='h3_ref'),
  * 成功后把返回 filename 追加到对应 type 组; 失败走 toast(apiErrorText)。
  * 配额: 图片 ≤9 / 视频 ≤3 / 音频 ≤3 / 总数 ≤12, 组满或总数满时禁用对应添加按钮。
  */
@@ -114,7 +114,7 @@ async function uploadRef(type: RefItem['type'], file: File) {
   form.append('type', 'h3_ref')
   let body: (ApiErrorBody & { filename?: string }) | null = null
   try {
-    const res = await fetch('/api/generate/upload_image', { method: 'POST', body: form })
+    const res = await fetch('/api/generate/upload-image', { method: 'POST', body: form })
     body = await res.json().catch(() => null)
     if (!res.ok || !body?.filename) {
       toast(apiErrorText(body, `Upload failed (${res.status})`), 'error')
@@ -165,7 +165,7 @@ function basename(n: string): string {
 }
 
 function imagePreviewUrl(name: string): string {
-  return `/api/generate/input_image_preview?name=${encodeURIComponent(name)}`
+  return `/api/generate/input-image-preview?name=${encodeURIComponent(name)}`
 }
 
 function refIndex(type: RefItem['type'], i: number): number {

@@ -36,7 +36,7 @@ const emit = defineEmits<{
 }>()
 
 const { t, te } = useI18n({ useScope: 'global' })
-const { get, post } = useApiFetch()
+const { get, put } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 
@@ -191,7 +191,7 @@ async function save() {
     confirmText: t('comfyui.confirm.save_params.button'),
   })) return
   saving.value = true
-  const d = await post<ComfyParamsSaveResponse>('/api/comfyui/params', {
+  const d = await put<ComfyParamsSaveResponse>('/api/comfyui/params', {
     params: collectParams(paramsSchema.value, paramsCurrent.value),
     extra_args: extraArgs.value.trim(),
   })

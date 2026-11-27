@@ -72,7 +72,7 @@ export interface PromptHistoryPage {
   items: PromptHistoryItem[]
   total: number
   page: number
-  size: number
+  limit: number
 }
 
 export interface TranslateResult {
@@ -111,7 +111,6 @@ export interface InitSourceStatus {
 }
 
 export interface ImportResult {
-  success: boolean
   prompt_groups: number
   prompt_subgroups: number
   prompt_tags: number

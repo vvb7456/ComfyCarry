@@ -35,7 +35,7 @@ _err = partial(api_err, "settings")
 
 
 def _err_item(key: str, /, **params) -> dict:
-    """内嵌在 200 响应里的单条错误 (每步各自成败, 请求本身没失败)。
+    """内嵌在响应里的单条错误 (每步各自成败)。
     形状与 _err 的响应体一致, 前端同样用 apiErrorText 渲染。"""
     return {"error_key": f"settings.err.{key}", "error_params": params}
 
@@ -72,7 +72,7 @@ def api_settings_get():
     })
 
 
-@bp.route("/api/settings/password", methods=["POST"])
+@bp.route("/api/settings/password", methods=["PUT"])
 def api_settings_password():
     data = request.get_json(force=True) or {}
     current = data.get("current", "")
@@ -123,7 +123,7 @@ def api_settings_api_key():
     return jsonify({"ok": True, "api_key": new_key})
 
 
-@bp.route("/api/settings/civitai-key", methods=["POST"])
+@bp.route("/api/settings/civitai-key", methods=["PUT"])
 def api_settings_civitai_key():
     data = request.get_json(force=True) or {}
     key = data.get("api_key", "").strip()
@@ -131,7 +131,7 @@ def api_settings_civitai_key():
     return jsonify({"ok": True, "civitai_key_set": bool(key)})
 
 
-@bp.route("/api/settings/civitai-nsfw", methods=["POST"])
+@bp.route("/api/settings/civitai-nsfw", methods=["PATCH"])
 def api_settings_civitai_nsfw():
     """CivitAI NSFW 浏览设置 (两级, 对齐 civitai.com 语义):
     - browsing_level: 浏览级别 bitmask (1=PG, 2=PG13, 4=R, 8=X, 16=XXX),
@@ -728,8 +728,6 @@ def api_settings_reinitialize():
     subprocess.run("pm2 save 2>/dev/null || true", shell=True, timeout=15)
 
     if errors:
-        # 200 而非 500 —— useApiFetch 对非 2xx 直接返回 null, 回 500 的话前端
-        # 拿不到 errors, 只能显示 "HTTP 500", 部分失败的明细全丢。
-        return jsonify({"ok": False, "errors": errors}), 200
+        return jsonify({"ok": False, "errors": errors}), 500
 
     return _ok("reinitialized")

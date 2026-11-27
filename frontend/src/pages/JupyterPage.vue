@@ -335,7 +335,7 @@ async function closeSession(sessionId: string) {
 
 async function newTerminal() {
   terminalPending.value = 'new'
-  const data = await post<ApiErrorBody & { name?: string }>('/api/jupyter/terminals/new', {})
+  const data = await post<ApiErrorBody & { name?: string }>('/api/jupyter/terminals', {})
   terminalPending.value = null
   if (!data) return
   toast(t('jupyter.terminals.created', { name: data.name || '' }), 'success')

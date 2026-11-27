@@ -53,7 +53,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { get, post } = useApiFetch()
+const { get, post, put } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 
@@ -238,7 +238,7 @@ async function applyConfig(): Promise<boolean> {
     }
 
     // 协议变更先落盘; 生效由后续 restart (仅协议变) 或切换时的新进程完成
-    if (protocolChanged && !await post('/api/tunnel/protocol', { protocol: cfgProtocol.value })) return false
+    if (protocolChanged && !await put('/api/tunnel/protocol', { protocol: cfgProtocol.value })) return false
 
     // ── 模式未变 ──
     if (!modeChanged) {
@@ -332,7 +332,7 @@ function validateCustom(): boolean {
   return true
 }
 
-/** 销毁自定义隧道: 后端 teardown 失败时仍回 200 + {ok:false}, 必须按响应体判断 */
+/** 销毁自定义隧道: 非 2xx 已由 useApiFetch 弹 toast, actionFailed 仅在 200+ok:false 时补弹 */
 async function teardownCustom(): Promise<boolean> {
   const d = await post<TunnelActionResponse>('/api/tunnel/teardown')
   if (actionFailed(d, 'tunnel.settings.save_failed')) return false

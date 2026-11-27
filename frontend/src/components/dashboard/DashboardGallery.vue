@@ -63,7 +63,7 @@ const recentOutputs = computed<RecentOutput[]>(() => {
     const fn = firstImg.filename
 
     const thumb = isVid
-      ? `/api/comfyui/video_thumb?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sub)}&type=${type}`
+      ? `/api/comfyui/video-thumb?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sub)}&type=${type}`
       : `/api/comfyui/view?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sub)}&type=${type}&preview=webp;80`
     const full = `/api/comfyui/view?filename=${encodeURIComponent(fn)}&subfolder=${encodeURIComponent(sub)}&type=${type}`
 

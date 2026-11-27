@@ -247,7 +247,7 @@ def get_jupyter_status():
     return result
 
 
-@bp.route("/api/jupyter/terminals/new", methods=["POST"])
+@bp.route("/api/jupyter/terminals", methods=["POST"])
 def jupyter_new_terminal():
     try:
         base = _jupyter_url()

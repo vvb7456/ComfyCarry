@@ -12,7 +12,7 @@
  *     登录后进入等待态, 粘贴回调后由底部「下一步」验证并自动进入 done 屏
  *   - 非 OAuth: 填完凭据点底部「下一步」= 连接 (校验+进 done 屏)
  *   - done 屏 (最后一步): 名称 + 挂载根 + 同步文件夹; 底部 上一步/保存并创建规则
- * - 提交: 点「保存并创建规则」才 POST /api/sync/remote/create 落盘 (此前凭据
+ * - 提交: 点「保存并创建规则」才 POST /api/sync/remotes 落盘 (此前凭据
  *   零落盘, 关闭弹窗即丢弃); 成功后经 created 通知父组件关闭弹窗
  * - 错误一律就地展示 (AlertBanner); 底部动作条由本组件渲染
  */
@@ -222,7 +222,7 @@ async function submitCreate() {
   }
   if (type.value === 's3' && bucket.value.trim()) params.bucket = bucket.value.trim()
 
-  const d = await post<ApiOkResponse>('/api/sync/remote/create', {
+  const d = await post<ApiOkResponse>('/api/sync/remotes', {
     name: target, type: type.value, root_dir: rootDir.value.trim(),
     oauth: isOAuthType.value, params, overwrite,
   })

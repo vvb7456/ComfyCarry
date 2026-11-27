@@ -24,7 +24,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { post } = useApiFetch()
+const { post, del } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 
@@ -59,7 +59,7 @@ async function deleteItem(promptId: string) {
   })) return
   acting.value = promptId
   try {
-    if (!await post('/api/comfyui/queue/delete', { delete: [promptId] })) return
+    if (!await del(`/api/comfyui/queue/${encodeURIComponent(promptId)}`)) return
     toast(t('comfyui.msg.deleted'), 'success')
     queueStore.loadQueue()
   } finally {
@@ -71,7 +71,7 @@ async function clearQueue() {
   if (acting.value) return
   acting.value = 'clear'
   try {
-    if (!await post('/api/comfyui/queue/clear')) return
+    if (!await del('/api/comfyui/queue')) return
     toast(t('comfyui.queue.cleared'), 'success')
     queueStore.loadQueue()
   } finally {

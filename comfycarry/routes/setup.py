@@ -143,7 +143,7 @@ def _draft_safe() -> list[dict]:
     return out
 
 
-@bp.route("/api/setup/wizard_remote", methods=["POST"])
+@bp.route("/api/setup/remotes", methods=["POST"])
 def api_setup_wizard_remote():
     data = request.get_json(force=True) or {}
     name = (data.get("name") or "").strip()
@@ -213,10 +213,9 @@ def api_setup_wizard_remote():
     return jsonify({"ok": True, "wizard_remotes": _draft_safe()})
 
 
-@bp.route("/api/setup/wizard_remote/delete", methods=["POST"])
-def api_setup_wizard_remote_delete():
-    data = request.get_json(force=True) or {}
-    name = (data.get("name") or "").strip()
+@bp.route("/api/setup/remotes/<name>", methods=["DELETE"])
+def api_setup_wizard_remote_delete(name: str):
+    name = (name or "").strip()
     if not name:
         return _err("name_type_required", 400)
 
@@ -269,7 +268,7 @@ def api_setup_deploy():
         return jsonify({"ok": True, "message": msg})
 
 
-@bp.route("/api/setup/log_stream")
+@bp.route("/api/setup/logs/stream")
 def api_setup_log_stream():
     def generate():
         idx = 0

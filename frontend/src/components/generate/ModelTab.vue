@@ -119,7 +119,7 @@ const startFrameName = computed(() => {
 const startFramePreview = computed(() => {
   const n = state.value.video?.refImage
   if (!n) return undefined
-  return `/api/generate/input_image_preview?name=${encodeURIComponent(n)}`
+  return `/api/generate/input-image-preview?name=${encodeURIComponent(n)}`
 })
 
 /** 起始画面原始像素尺寸 —— 「贴合起始画面」分辨率项的推导输入。
@@ -134,7 +134,7 @@ function loadRefSize(name: string) {
     refSize.value = { width: img.naturalWidth || 0, height: img.naturalHeight || 0 }
   }
   img.onerror = () => { refSize.value = { width: 0, height: 0 } }
-  img.src = `/api/generate/input_image_preview?name=${encodeURIComponent(name)}`
+  img.src = `/api/generate/input-image-preview?name=${encodeURIComponent(name)}`
 }
 
 // refImage 任何来源的变化 (手动上传 / picker 选择 / 「生成视频」带入 / t2v 切回) 都要刷新尺寸
@@ -177,7 +177,7 @@ const lastFrameName = computed(() => {
 const lastFramePreview = computed(() => {
   const n = state.value.video?.lastImage
   if (!n) return undefined
-  return `/api/generate/input_image_preview?name=${encodeURIComponent(n)}`
+  return `/api/generate/input-image-preview?name=${encodeURIComponent(n)}`
 })
 
 function onLastFramePick(name: string) {
@@ -614,12 +614,12 @@ function onRunBlocked(reason: string) {
 const maskEditorImageUrl = computed(() => {
   const img = state.value.i2i.image
   if (!img) return ''
-  return `/api/generate/input_image_preview?name=${encodeURIComponent(img)}`
+  return `/api/generate/input-image-preview?name=${encodeURIComponent(img)}`
 })
 const maskEditorMaskUrl = computed(() => {
   const mask = state.value.i2i.mask
   if (!mask) return null
-  return `/api/generate/input_image_preview?name=${encodeURIComponent(mask)}`
+  return `/api/generate/input-image-preview?name=${encodeURIComponent(mask)}`
 })
 async function onMaskApply(blob: Blob) {
   await i2i.uploadMask(blob)

@@ -41,7 +41,7 @@ const twOverflows = ref(false)
 const previewUrl = computed(() => {
   const model = detail.value || props.model
   if (!model?.has_preview) return ''
-  return model.preview_url || `/api/local_models/${model.id}/preview`
+  return model.preview_url || `/api/local-models/${model.id}/preview`
 })
 
 const images = computed<LocalModelImage[]>(() => detail.value?.images || [])
@@ -121,7 +121,7 @@ async function loadDetail(model: LocalModel | null, modelId?: number | null) {
   error.value = ''
   resetTriggerWords()
   try {
-    const data = await get<unknown>(`/api/local_models/${id}`)
+    const data = await get<unknown>(`/api/local-models/${id}`)
     detail.value = asDetail(data) || (model ? rowAsDetail(model) : null)
     resetTriggerWords()
     if (!data) error.value = t('models.local.detail_failed')
@@ -135,7 +135,7 @@ async function enrich() {
   if (!model || !model.can_fetch_info || enriching.value) return
   enriching.value = true
   try {
-    const data = await post<unknown>(`/api/local_models/${model.id}/enrich`)
+    const data = await post<unknown>(`/api/local-models/${model.id}/enrich`)
     const updated = asDetail(data)
     if (updated) {
       detail.value = updated

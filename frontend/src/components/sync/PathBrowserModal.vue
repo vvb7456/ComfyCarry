@@ -23,8 +23,8 @@
  * 新建目录 (仅 remote): footer 按钮 → 小弹窗输入名称 (无默认名),
  * 回车/点按钮即在当前位置创建 (无二次确认), 建完即进入。
  *
- * 后端 browse 端点失败时返回 200 + {ok:false,error}, 错误就地显示在列表位置
- * 并可重试, 不弹全局 toast (弹窗还开着, toast 是错的落点)。
+ * 后端 browse / mkdir 端点失败时返回真实 HTTP 4xx/5xx + {ok:false,error_key},
+ * 这里以 silent:true 调用并把错误就地显示在弹窗内 (可重试), 不弹全局 toast。
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -59,7 +59,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { post } = useApiFetch()
+const { postResult } = useApiFetch()
 
 /** 锁定根的段 (rootPath 解析; S3 = ['my-bucket']); 空数组 = 端点根/本地根 */
 const rootSegments = ref<string[]>([])
@@ -137,20 +137,16 @@ async function load() {
   }
   loading.value = true
   error.value = ''
-  let d: BrowseResponse | null
-  if (props.mode === 'remote') {
-    d = await post<BrowseResponse>('/api/sync/remote/browse', remoteBody(currentPath.value))
-  } else {
-    d = await post<BrowseResponse>('/api/sync/local/browse', { path: currentPath.value })
-  }
+  const res = props.mode === 'remote'
+    ? await postResult<BrowseResponse, BrowseResponse>('/api/sync/remote/browse', remoteBody(currentPath.value), { silent: true })
+    : await postResult<BrowseResponse, BrowseResponse>('/api/sync/local/browse', { path: currentPath.value }, { silent: true })
   if (mySeq !== seq) return  // 已被更晚的导航或关闭取代
   loading.value = false
-  if (d?.ok) {
-    dirs.value = d.dirs || []
+  if (res.ok && res.data?.ok) {
+    dirs.value = res.data.dirs || []
   } else {
     dirs.value = []
-    // d === null: HTTP 层出错, useApiFetch 已 toast
-    error.value = apiErrorText(d, t('sync.browse.failed'))
+    error.value = apiErrorText(res.errorData ?? res.data, res.error || t('sync.browse.failed'))
   }
 }
 
@@ -251,14 +247,14 @@ async function createDir() {
   const base = currentPath.value
   const target = base ? `${base.replace(/\/+$/, '')}/${name}` : name
   creating.value = true
-  const d = await post<BrowseResponse>('/api/sync/remote/mkdir', remoteBody(target))
+  const res = await postResult<BrowseResponse, BrowseResponse>('/api/sync/remote/mkdir', remoteBody(target), { silent: true })
   creating.value = false
-  if (d?.ok) {
+  if (res.ok && res.data?.ok) {
     mkdirOpen.value = false
     enterDir(name)
   } else {
-    // 失败留在小弹窗内就地重试 (useApiFetch 已 toast HTTP 层错误)
-    mkdirError.value = apiErrorText(d, t('sync.browse.mkdir_failed'))
+    // 失败留在小弹窗内就地重试, 不弹全局 toast
+    mkdirError.value = apiErrorText(res.errorData ?? res.data, res.error || t('sync.browse.mkdir_failed'))
   }
 }
 

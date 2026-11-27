@@ -147,7 +147,7 @@ export function useMissingModels() {
 
     let flags: Record<string, boolean> | null = null
     try {
-      const res = await fetchWithTimeout(`/api/civitai/model/${encodeURIComponent(modelId)}/download_flags`)
+      const res = await fetchWithTimeout(`/api/civitai/model/${encodeURIComponent(modelId)}/download-flags`)
       if (res.ok) {
         const data = await res.json() as { flags?: Record<string, boolean>; resolved?: boolean }
         if (data?.resolved) flags = data.flags ?? {}

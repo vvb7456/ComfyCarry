@@ -61,7 +61,7 @@ def _delete_companions(file_path: Path) -> list[str]:
     return deleted
 
 
-@bp.route("/api/files/delete", methods=["POST"])
+@bp.route("/api/files", methods=["DELETE"])
 def api_delete_files():
     data = request.get_json(force=True) or {}
 
@@ -146,7 +146,7 @@ def api_files_stat():
     })
 
 
-@bp.route("/api/files/read", methods=["GET"])
+@bp.route("/api/files", methods=["GET"])
 def api_files_read():
     raw = request.args.get("path", "")
     target, err = _validate_path(raw)
@@ -184,7 +184,7 @@ def api_files_read():
         return _err("internal", 500, detail=str(e))
 
 
-@bp.route("/api/files/write", methods=["POST"])
+@bp.route("/api/files", methods=["PUT"])
 def api_files_write():
     data = request.get_json(force=True) or {}
 

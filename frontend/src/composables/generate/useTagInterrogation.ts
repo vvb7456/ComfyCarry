@@ -133,7 +133,7 @@ export function useTagInterrogation() {
 
   async function loadModels() {
     try {
-      const res = await fetch('/api/generate/tagger_models')
+      const res = await fetch('/api/generate/tagger-models')
       if (res.ok) {
         const data = await res.json()
         models.value = data.models || []
@@ -216,7 +216,7 @@ export function useTagInterrogation() {
 
     if (success && promptId.value) {
       try {
-        const res = await fetch(`/api/generate/interrogate_result?prompt_id=${encodeURIComponent(promptId.value)}`)
+        const res = await fetch(`/api/generate/interrogate-result?prompt_id=${encodeURIComponent(promptId.value)}`)
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const data = await res.json()
         resultText.value = data.tags || ''

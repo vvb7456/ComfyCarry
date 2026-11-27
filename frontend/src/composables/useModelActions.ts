@@ -25,7 +25,7 @@ export function useModelActions(
 
     fetchingSet.add(key)
     try {
-      const result = await post<{ ok?: boolean; model?: unknown }>(`/api/local_models/${model.id}/enrich`)
+      const result = await post<{ ok?: boolean; model?: unknown }>(`/api/local-models/${model.id}/enrich`)
       if (result && result.ok !== false) {
         toast(`${model.filename} ${t('models.local.fetch_success')}`, 'success')
         await loadModels()
@@ -44,7 +44,7 @@ export function useModelActions(
     })
     if (!ok) return
 
-    const result = await del<{ ok?: boolean }>(`/api/local_models/${model.id}`)
+    const result = await del<{ ok?: boolean }>(`/api/local-models/${model.id}`)
     if (result && result.ok !== false) {
       toast(`${t('models.local.deleted')} ${model.filename}`, 'success')
       await loadModels()

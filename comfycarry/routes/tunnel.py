@@ -282,7 +282,9 @@ def api_tunnel_teardown():
         set_config("cf_suffix_overrides", "")
 
     _invalidate_tunnel_cache()
-    return jsonify({"ok": ok})
+    if not ok:
+        return _err("teardown_failed", 500, _extra={"ok": False})
+    return jsonify({"ok": True})
 
 
 @bp.route("/api/tunnel/restart", methods=["POST"])
@@ -499,7 +501,7 @@ def api_tunnel_public_disable():
     return jsonify(result)
 
 
-@bp.route("/api/tunnel/protocol", methods=["POST"])
+@bp.route("/api/tunnel/protocol", methods=["PUT"])
 def api_tunnel_set_protocol():
     """
     设置 cloudflared 传输协议。需要重启 cloudflared 生效。
@@ -538,29 +540,30 @@ def api_tunnel_public_status():
     return jsonify(status)
 
 
-@bp.route("/api/tunnel/public/subdomain", methods=["GET", "POST"])
+@bp.route("/api/tunnel/public/subdomain", methods=["GET", "PUT"])
 def api_tunnel_subdomain():
     """
     GET: 获取当前自定义子域名配置。
-    POST: 设置自定义子域名 (下次 register 时生效)。
+    PUT: 设置自定义子域名 (下次 register 时生效)。
 
-    POST Body: { "subdomain": "myname" }  (空字符串清除)
+    PUT Body: { "subdomain": "myname" }  (空字符串清除)
     Response: { "ok": true, "subdomain": "myname" }
     """
-    if request.method == "GET":
+    if request.method in ("GET", "HEAD"):
         subdomain = get_config("public_tunnel_subdomain", "")
         return jsonify({"ok": True, "subdomain": subdomain})
 
-    data = request.get_json(silent=True) or {}
-    subdomain = data.get("subdomain", "").strip().lower()
+    if request.method == "PUT":
+        data = request.get_json(silent=True) or {}
+        subdomain = data.get("subdomain", "").strip().lower()
 
-    if subdomain:
-        import re
-        if not re.match(r"^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$", subdomain):
-            return _err("invalid_subdomain", 400)
+        if subdomain:
+            import re
+            if not re.match(r"^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$", subdomain):
+                return _err("invalid_subdomain", 400)
 
-    set_config("public_tunnel_subdomain", subdomain)
-    return jsonify({"ok": True, "subdomain": subdomain})
+        set_config("public_tunnel_subdomain", subdomain)
+        return jsonify({"ok": True, "subdomain": subdomain})
 
 
 def _get_custom_services():

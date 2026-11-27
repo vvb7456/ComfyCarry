@@ -165,7 +165,7 @@ def restart_comfyui(args_str: str = "") -> tuple[bool, dict | None]:
                        "error_params": {"detail": str(e)}}
 
 
-@bp.route("/api/comfyui/params", methods=["POST"])
+@bp.route("/api/comfyui/params", methods=["PUT"])
 def api_comfyui_params_update():
     data = request.get_json()
     params = data.get("params", {})
@@ -232,21 +232,20 @@ def api_comfyui_interrupt():
         return _err("unreachable", 503)
 
 
-@bp.route("/api/comfyui/queue/delete", methods=["POST"])
-def api_comfyui_queue_delete():
-    data = request.get_json(force=True)
-    prompt_ids = data.get("delete", [])
-    if not prompt_ids:
+@bp.route("/api/comfyui/queue/<prompt_id>", methods=["DELETE"])
+def api_comfyui_queue_delete(prompt_id):
+    prompt_id = (prompt_id or "").strip()
+    if not prompt_id:
         return _err("missing_delete_param")
     try:
         requests.post(f"{COMFYUI_URL}/queue",
-                      json={"delete": prompt_ids}, timeout=5)
+                      json={"delete": [prompt_id]}, timeout=5)
         return jsonify({"ok": True})
     except Exception:
         return _err("unreachable", 503)
 
 
-@bp.route("/api/comfyui/queue/clear", methods=["POST"])
+@bp.route("/api/comfyui/queue", methods=["DELETE"])
 def api_comfyui_queue_clear():
     try:
         requests.post(f"{COMFYUI_URL}/queue",
@@ -377,14 +376,14 @@ def api_comfyui_view():
     return Response(stream(), status=resp.status_code, headers=out_headers)
 
 
-# 端点最终 URL: GET /api/comfyui/video_thumb
+# 端点最终 URL: GET /api/comfyui/video-thumb
 # 参数签名 (与 /api/comfyui/view 对齐):
 #   filename  (必填) — ComfyUI output 下的文件名 (如 ComfyUI_00001_.mp4)
 #   subfolder (可选) — 子目录 (如 video/Wan2.2_i2v)
 #   type      (可选) — output (默认) / temp / input
 # 返回: image/webp (首帧缩略图), 命中缓存直接返回
 # 失败: 400 缺参 / 404 文件不可达 / 415 非视频或损坏 / 500 缓存目录问题 / 502 ffmpeg 失败
-@bp.route("/api/comfyui/video_thumb")
+@bp.route("/api/comfyui/video-thumb")
 def api_comfyui_video_thumb():
     filename = request.args.get("filename", "")
     subfolder = request.args.get("subfolder", "")
