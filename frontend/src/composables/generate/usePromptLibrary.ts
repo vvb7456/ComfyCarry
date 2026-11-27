@@ -114,8 +114,8 @@ export function usePromptLibrary(): UsePromptLibraryReturn {
   }
 
   async function deleteHistoryBatch(ids: number[]): Promise<number> {
-    const resp = await del<{ ok: boolean; deleted: number }>(
-      '/api/prompt-library/history/batch',
+    const resp = await post<{ ok: boolean; deleted: number }>(
+      '/api/prompt-library/history/batch-delete',
       { ids },
     )
     return resp?.deleted ?? 0

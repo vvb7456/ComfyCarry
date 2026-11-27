@@ -26,7 +26,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { get, put, post, postResult } = useApiFetch()
+const { get, patch, post, postResult } = useApiFetch()
 const { toast } = useToast()
 
 const llmProvider = ref('')
@@ -223,7 +223,7 @@ async function saveLlmConfig(): Promise<boolean> {
     stream: llmStream.value,
     base_url: llmBaseUrl.value,
   }
-  const data = await put<{ ok?: boolean; error?: string }>('/api/llm/config', body)
+  const data = await patch<{ ok?: boolean; error?: string }>('/api/llm/config', body)
   llmSaving.value = false
   if (!data) return false
   if (data.ok) {

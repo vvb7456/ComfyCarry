@@ -53,7 +53,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { get, post, put } = useApiFetch()
+const { get, post, put, postResult } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 
@@ -353,10 +353,28 @@ async function validateToken() {
   }
   cfgValidating.value = true
   cfgValidResult.value = { ok: true, message: t('tunnel.settings.validating') + '...' }
-  const d = await post<{ ok?: boolean; account_name?: string; zone_status?: string; error?: string }>('/api/tunnel/validate', { api_token: cfgToken.value, domain: cfgDomain.value })
+  type ValidatePayload = {
+    ok?: boolean
+    account_name?: string
+    zone_status?: string
+    error_key?: string
+    error_params?: Record<string, unknown>
+    error?: string
+  }
+  const res = await postResult<ValidatePayload, ValidatePayload>(
+    '/api/tunnel/validate',
+    { api_token: cfgToken.value, domain: cfgDomain.value },
+    { silent: true },
+  )
   cfgValidating.value = false
-  if (d?.ok) cfgValidResult.value = { ok: true, message: `${d.account_name} · ${d.zone_status}` }
-  else cfgValidResult.value = { ok: false, message: apiErrorText(d, t('tunnel.settings.validate_failed')) }
+  if (res.ok && res.data?.ok) {
+    cfgValidResult.value = { ok: true, message: `${res.data.account_name} · ${res.data.zone_status}` }
+  } else {
+    cfgValidResult.value = {
+      ok: false,
+      message: apiErrorText(res.errorData ?? res.data, res.error || t('tunnel.settings.validate_failed')),
+    }
+  }
 }
 
 // ── 保存并关闭: 成功后通知页面刷新 ──

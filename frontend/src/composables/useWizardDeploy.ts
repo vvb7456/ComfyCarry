@@ -82,10 +82,10 @@ export function useWizardDeploy() {
 
         const lastActive = steps.value.find(s => s.status === 'active')
         if (lastActive) {
-          lastActive.status = data.success ? 'done' : 'error'
+          lastActive.status = data.ok ? 'done' : 'error'
         }
 
-        if (data.success) {
+        if (data.ok) {
           status.value = 'success'
           deployState.value = 'done'
 

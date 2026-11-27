@@ -257,7 +257,7 @@ def api_comfyui_queue_clear():
 
 @bp.route("/api/comfyui/history")
 def api_comfyui_history():
-    max_items = request.args.get("max_items", 5, type=int)
+    limit = request.args.get("limit", 5, type=int)
     filter_prompt_id = request.args.get("prompt_id", "").strip()
     try:
         if filter_prompt_id:
@@ -265,7 +265,7 @@ def api_comfyui_history():
             raw = resp.json()
         else:
             resp = requests.get(f"{COMFYUI_URL}/history",
-                                params={"max_items": max_items}, timeout=10)
+                                params={"max_items": limit}, timeout=10)
             raw = resp.json()
         items = []
         for pid, entry in raw.items():
@@ -319,7 +319,7 @@ def api_comfyui_history():
                 "timestamp": timestamp,
             })
         items.sort(key=lambda x: x.get("timestamp", 0), reverse=True)
-        return jsonify({"history": items[:max_items]})
+        return jsonify({"history": items[:limit]})
     except Exception:
         return jsonify({"history": [],
                         "error_key": "comfyui.err.unreachable",

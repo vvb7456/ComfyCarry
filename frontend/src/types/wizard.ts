@@ -142,7 +142,7 @@ export type DeployStatus = 'idle' | 'deploying' | 'success' | 'error'
 
 export interface DeployDoneEvent {
   type: 'done'
-  success: boolean
+  ok: boolean
   msg?: string
 }
 

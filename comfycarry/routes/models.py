@@ -36,7 +36,7 @@ _err = partial(api_err, "models")
 
 # CivitAI 功能 (搜索/下载) 强制要求 API Key — 前端 gate 之外的后端兜底,
 # 与前端引导空态同一语义: 无 key 一律拒绝, 不做匿名降级。
-@bp.route("/api/search", methods=["POST"])
+@bp.route("/api/civitai/search", methods=["POST"])
 def proxy_search():
     if not _get_api_key():
         return _err("civitai_key_required", 403)
@@ -65,7 +65,7 @@ def proxy_search():
 
 
 # CivitAI Model API Proxy (统一前端对 civitai.com 的请求)
-@bp.route("/api/civitai/model/<int:model_id>", methods=["GET"])
+@bp.route("/api/civitai/models/<int:model_id>", methods=["GET"])
 def proxy_civitai_model(model_id: int):
     """代理 CivitAI v1 models/{id} API, 避免前端直接跨域请求."""
     api_key = _get_api_key()
@@ -168,7 +168,7 @@ _dl_flags_cache: dict[int, tuple[float, dict]] = {}
 _dl_flags_lock = threading.Lock()
 
 
-@bp.route("/api/civitai/model/<int:model_id>/download-flags", methods=["GET"])
+@bp.route("/api/civitai/models/<int:model_id>/download-flags", methods=["GET"])
 def civitai_download_flags(model_id: int):
     """返回 {version_id: 是否可下载}。
 

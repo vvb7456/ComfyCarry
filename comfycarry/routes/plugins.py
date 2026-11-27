@@ -101,6 +101,8 @@ def api_plugins_fetch_updates():
                 params={"mode": "remote"}, timeout=120)
     if r is None:
         return _err("no_comfyui", 502)
+    if r.status_code >= 400:
+        return _err("upstream_error", _safe_upstream_code(r.status_code), code=r.status_code)
     return jsonify({"has_updates": r.status_code == 201,
                     "status_code": r.status_code})
 
@@ -350,4 +352,6 @@ def api_plugins_manager_version():
     r = _cm_get("/manager/version")
     if r is None:
         return _err("no_comfyui", 502)
+    if r.status_code >= 400:
+        return _err("upstream_error", _safe_upstream_code(r.status_code), code=r.status_code)
     return jsonify({"version": r.text.strip()})

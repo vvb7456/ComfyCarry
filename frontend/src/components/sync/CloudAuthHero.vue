@@ -183,7 +183,7 @@ async function fetchDrives() {
   drivesFetched.value = true
   drivesLoading.value = true
   drivesError.value = ''
-  const { status, data } = await oauthFetch<DrivesResponse>('/api/sync/remote/oauth/drives')
+  const { status, data } = await oauthFetch<DrivesResponse>('/api/sync/remotes/oauth/drives')
   if (generation !== drivesGeneration) return
   drivesLoading.value = false
   if (status === 200 && data?.drives?.length) {
@@ -256,7 +256,7 @@ async function fetchBuckets() {
   bucketsFetched.value = true
   bucketsLoading.value = true
   bucketsError.value = ''
-  const { status, data } = await oauthFetch<BrowseResponse>('/api/sync/remote/browse', {
+  const { status, data } = await oauthFetch<BrowseResponse>('/api/sync/remotes/browse', {
     remote: name.value.trim(), path: '', staged: stagedCreds(),
   })
   if (generation !== bucketsGeneration) return
@@ -554,7 +554,7 @@ function stopPolling() {
 
 async function pollTick(gen: number) {
   if (gen !== pollGen) return
-  const { status, data } = await oauthFetch<OAuthStatusResponse>('/api/sync/remote/oauth/status')
+  const { status, data } = await oauthFetch<OAuthStatusResponse>('/api/sync/remotes/oauth/status')
   if (gen !== pollGen) return
   if (status === 200 && data) {
     pollFailures = 0
@@ -575,7 +575,7 @@ async function pollTick(gen: number) {
 }
 
 function cancelSession() {
-  void oauthFetch('/api/sync/remote/oauth/cancel', {})
+  void oauthFetch('/api/sync/remotes/oauth/cancel', {})
   stopPolling()
   cancelRedirect()
   phase.value = 'idle'
@@ -601,7 +601,7 @@ onUnmounted(() => {
   // done 会话持有待 remote/create 消费的 token (create 发生在卸载后的目录态),
   // 不能 cancel; 只清理 pending 态 (starting/url_ready/exchanging)。
   if (phase.value !== 'idle' && phase.value !== 'done') {
-    void oauthFetch('/api/sync/remote/oauth/cancel', {})
+    void oauthFetch('/api/sync/remotes/oauth/cancel', {})
   }
   stopPolling()
   cancelRedirect()
@@ -632,11 +632,11 @@ async function startAuth() {
   if (clientId) body.client_id = clientId
   if (clientSecret) body.client_secret = clientSecret
 
-  const { status, data } = await oauthFetch<OAuthSessionResponse>('/api/sync/remote/oauth/start', body)
+  const { status, data } = await oauthFetch<OAuthSessionResponse>('/api/sync/remotes/oauth/start', body)
   starting.value = false
 
   if (status === 409) {
-    const st = await oauthFetch<OAuthStatusResponse>('/api/sync/remote/oauth/status')
+    const st = await oauthFetch<OAuthStatusResponse>('/api/sync/remotes/oauth/status')
     const d = st.data
     if (st.status === 200 && d?.phase && !['idle', 'error'].includes(d.phase)) {
       if (d.remote_type && d.remote_type !== props.type) {
@@ -725,7 +725,7 @@ async function validatePaste(): Promise<boolean> {
   // 输入框保持内容且禁用, 成功后才清空 —— 中途不跳空态
   pasting.value = true
   try {
-    const { status, data } = await oauthFetch<OAuthSessionResponse>('/api/sync/remote/oauth/paste', { url })
+    const { status, data } = await oauthFetch<OAuthSessionResponse>('/api/sync/remotes/oauth/paste', { url })
 
     if (status === 200 && data?.ok) {
       applyPhase({ phase: data.phase || 'exchanging' })
@@ -747,7 +747,7 @@ async function validatePaste(): Promise<boolean> {
     }
 
     if (status === 409) {
-      const st = await oauthFetch<OAuthStatusResponse>('/api/sync/remote/oauth/status')
+      const st = await oauthFetch<OAuthStatusResponse>('/api/sync/remotes/oauth/status')
       if (st.status === 200 && st.data) {
         applyPhase(st.data)
         if ((phase.value as OAuthPhase) === 'done') {
@@ -773,7 +773,7 @@ async function waitForDone(timeoutMs: number): Promise<boolean> {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
     await new Promise(r => setTimeout(r, 600))
-    const { status, data } = await oauthFetch<OAuthStatusResponse>('/api/sync/remote/oauth/status')
+    const { status, data } = await oauthFetch<OAuthStatusResponse>('/api/sync/remotes/oauth/status')
     if (status === 200 && data) {
       applyPhase(data)
       if (data.phase === 'done') {

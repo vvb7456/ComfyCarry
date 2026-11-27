@@ -69,7 +69,7 @@ async function submit() {
     for (const { modelId, versionId } of parsedIds.value) {
       // Fetch model info via backend proxy (avoids CORS + auth issues)
       // 逐条探测静默失败: 由末尾的汇总 toast 统一汇报, 否则 N 个无效 ID 会弹 N 条错误
-      const data = await get<CivitaiApiModel>(`/api/civitai/model/${modelId}`, { silent: true })
+      const data = await get<CivitaiApiModel>(`/api/civitai/models/${modelId}`, { silent: true })
       if (!data) { failed++; continue }
       const versions = data.modelVersions || []
       const ver = versionId

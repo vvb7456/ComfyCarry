@@ -102,8 +102,13 @@ def api_favorites_delete_one(fav_key: str):
 @bp.route("/api/favorites", methods=["DELETE"])
 def api_favorites_delete():
     model_id = (request.args.get("model_id") or "").strip()
-    if model_id:
-        n = store.remove_by_model(model_id)
-        return jsonify({"ok": True, "removed": n})
+    if not model_id:
+        return _err("fav_model_id_required")
+    n = store.remove_by_model(model_id)
+    return jsonify({"ok": True, "removed": n})
+
+
+@bp.route("/api/favorites/clear", methods=["POST"])
+def api_favorites_clear():
     n = store.clear_favorites()
     return jsonify({"ok": True, "cleared": n})

@@ -322,7 +322,7 @@ export const useDownloadsStore = defineStore('downloads', () => {
     const prev = new Map(favorites.value)
     favorites.value = new Map()
     try {
-      const res = await fetch('/api/favorites', { method: 'DELETE' })
+      const res = await fetch('/api/favorites/clear', { method: 'POST' })
       if (!res.ok) {
         const d = await res.json().catch(() => ({}))
         toast(apiErrorText(d, `HTTP ${res.status}`), 'error')

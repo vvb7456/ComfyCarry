@@ -381,7 +381,7 @@ def _oauth_spawn(remote_type: str, client_id: str, client_secret: str) -> dict:
     return sess
 
 
-@bp.route("/api/sync/remote/oauth/start", methods=["POST"])
+@bp.route("/api/sync/remotes/oauth/start", methods=["POST"])
 def api_sync_oauth_start():
     data = request.get_json(force=True)
     rtype = (data.get("type") or "").strip()
@@ -411,7 +411,7 @@ def api_sync_oauth_start():
     return jsonify({"ok": True, "phase": "starting"})
 
 
-@bp.route("/api/sync/remote/oauth/status")
+@bp.route("/api/sync/remotes/oauth/status")
 def api_sync_oauth_status():
     """轮询授权进度。phase:
     idle → starting → url_ready → (paste) exchanging → done / error"""
@@ -425,7 +425,7 @@ def api_sync_oauth_status():
     return jsonify(out)
 
 
-@bp.route("/api/sync/remote/oauth/paste", methods=["POST"])
+@bp.route("/api/sync/remotes/oauth/paste", methods=["POST"])
 def api_sync_oauth_paste():
     """用户把回调 URL (浏览器打不开的那条) 粘回面板, 后端替浏览器 GET 一次。
     转发成功只是进入 exchanging, 最终成败由 status 轮询 (退出码 + token)。"""
@@ -461,7 +461,7 @@ def api_sync_oauth_paste():
     return _err("oauth_paste_not_ready", 409)
 
 
-@bp.route("/api/sync/remote/oauth/cancel", methods=["POST"])
+@bp.route("/api/sync/remotes/oauth/cancel", methods=["POST"])
 def api_sync_oauth_cancel():
     global _oauth_session
     with _oauth_lock:
@@ -472,7 +472,7 @@ def api_sync_oauth_cancel():
     return jsonify({"ok": True, "phase": "idle"})
 
 
-@bp.route("/api/sync/remote/oauth/drives")
+@bp.route("/api/sync/remotes/oauth/drives")
 def api_sync_oauth_drives():
     """驱动器发现 (OneDrive / Google Drive)。
 
@@ -769,7 +769,7 @@ def api_sync_remote_delete(name: str):
                rules_removed=rules_removed)
 
 
-@bp.route("/api/sync/remote/browse", methods=["POST"])
+@bp.route("/api/sync/remotes/browse", methods=["POST"])
 def api_sync_remote_browse():
     """列出 remote 上某层目录 (staged 可选: 凭据经 env 临时注入, 不落盘)。
 
@@ -818,7 +818,7 @@ def api_sync_remote_browse():
         return _browse_err("browse_rclone_failed", 502, detail=str(e))
 
 
-@bp.route("/api/sync/remote/mkdir", methods=["POST"])
+@bp.route("/api/sync/remotes/mkdir", methods=["POST"])
 def api_sync_remote_mkdir():
     """在 remote 上创建目录 (staged 可选, 语义同 browse)。
 
@@ -1074,7 +1074,7 @@ def api_sync_settings_get():
     return jsonify(_load_sync_settings())
 
 
-@bp.route("/api/sync/settings", methods=["PUT"])
+@bp.route("/api/sync/settings", methods=["PATCH"])
 def api_sync_settings_save():
     data = request.get_json(force=True)
     settings = _load_sync_settings()

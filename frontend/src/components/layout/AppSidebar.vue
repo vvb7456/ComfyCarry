@@ -111,6 +111,19 @@ function setLang(lng: string) {
 function toggleLang() {
   switchLanguage(locale.value === 'zh-CN' ? 'en' : 'zh-CN')
 }
+
+let loggingOut = false
+async function logout() {
+  if (loggingOut) return
+  loggingOut = true
+  try {
+    await fetch('/logout', { method: 'POST' })
+  } catch {
+    // 即使请求异常也兜底跳转登录页
+  } finally {
+    window.location.href = '/login'
+  }
+}
 </script>
 
 <template>
@@ -176,7 +189,7 @@ function toggleLang() {
             @click="toggleLang()"
           >{{ locale === 'zh-CN' ? 'EN' : '中' }}</button>
           <ThemeToggle class="tool-btn" />
-          <a class="tool-btn" href="/logout" :title="t('common.btn.logout')">
+          <a class="tool-btn" href="/logout" :title="t('common.btn.logout')" @click.prevent="logout()">
             <MsIcon name="logout" />
           </a>
           <a
@@ -208,7 +221,7 @@ function toggleLang() {
           >EN</button>
         </div>
         <div class="footer-theme-collapsed"><ThemeToggle /></div>
-        <a href="/logout" :title="t('common.btn.logout')" style="color:var(--t3);font-size:.9rem">
+        <a href="/logout" :title="t('common.btn.logout')" style="color:var(--t3);font-size:.9rem" @click.prevent="logout()">
           <MsIcon name="logout" />
         </a>
       </div>

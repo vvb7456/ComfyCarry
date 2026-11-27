@@ -382,8 +382,8 @@ def api_generate_import_check():
     })
 
 
-@bp.route("/api/generate/state", methods=["PUT"])
-def api_generate_state_put():
+@bp.route("/api/generate/state", methods=["PATCH"])
+def api_generate_state_patch():
     """按架构合并保存生成设置。"""
     payload = request.get_json(silent=True)
     stored, err = generate_state_store.save_state(payload)
@@ -671,18 +671,20 @@ def api_generate_input_images():
 
 @bp.route("/api/generate/input-image-preview")
 def api_generate_input_image_preview():
-    from flask import send_from_directory, abort
+    from flask import send_from_directory
     name = request.args.get("name", "")
-    if not name or ".." in name:
-        abort(400)
+    if not name:
+        return _err("missing_param", 400, param="name")
+    if ".." in name:
+        return _err("invalid_file", 400)
     input_dir = os.path.join(COMFYUI_DIR, "input")
     fpath = os.path.join(input_dir, name)
     real_input = os.path.realpath(input_dir)
     real_fpath = os.path.realpath(fpath)
     if not real_fpath.startswith(real_input + os.sep):
-        abort(403)
+        return _err("invalid_file", 403)
     if not os.path.isfile(fpath):
-        abort(404)
+        return _err("file_not_found", 404, name=name)
     sub_dir = os.path.dirname(name)
     base_name = os.path.basename(name)
     serve_dir = os.path.join(input_dir, sub_dir) if sub_dir else input_dir

@@ -144,8 +144,8 @@ def api_llm_config_get():
     return jsonify(ok=True, data=cfg)
 
 
-@bp.route("/api/llm/config", methods=["PUT"])
-def api_llm_config_put():
+@bp.route("/api/llm/config", methods=["PATCH"])
+def api_llm_config_patch():
     data = request.get_json(silent=True) or {}
 
     provider = data.get("provider", "")

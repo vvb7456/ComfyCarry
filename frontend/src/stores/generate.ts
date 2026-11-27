@@ -463,7 +463,7 @@ export const useGenerateStore = defineStore('generate', () => {
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let saveFailures = 0
   let autoSaveEnabled = false
-  // 串行化写入: 并发 PUT 可能乱序到达, 后者覆盖前者就与「后写入覆盖」语义相悖
+  // 串行化写入: 并发 PATCH 可能乱序到达, 后者覆盖前者就与「后写入覆盖」语义相悖
   let saving = false
   let pending = false
   const savedStates = ref<Record<string, ModelState>>({})
@@ -554,7 +554,7 @@ export const useGenerateStore = defineStore('generate', () => {
     saving = true
     try {
       const res = await fetch(STATE_ENDPOINT, {
-        method: 'PUT',
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body,
       })

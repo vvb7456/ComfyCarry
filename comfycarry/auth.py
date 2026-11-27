@@ -58,26 +58,26 @@ def login():
     return _err("invalid_password", 401)
 
 
-@auth_bp.route("/logout")
+@auth_bp.route("/logout", methods=["POST"])
 def logout():
     session.clear()
-    return redirect("/login")
+    return jsonify(ok=True)
 
 
 def register_auth_middleware(app):
     # Setup 阶段额外放行的精确路由 (集中维护)
     _SETUP_OPEN_ROUTES = {
-        "/api/settings/import-config",    # 配置导入
-        "/api/tunnel/validate",           # Tunnel 验证 (Wizard Step 2)
-        "/api/tunnel/public/status",      # 公共节点容量 (Wizard Step 2)
-        "/api/llm/models",                # LLM 模型列表 (Wizard Step 6)
-        "/api/sync/remote/oauth/start",   # OAuth authorize 启动 (Wizard Step 4)
-        "/api/sync/remote/oauth/status",  # OAuth 状态轮询
-        "/api/sync/remote/oauth/paste",   # OAuth 回调 URL 提交
-        "/api/sync/remote/oauth/cancel",  # OAuth 取消
-        "/api/sync/remote/oauth/drives",  # OAuth 驱动器发现
-        "/api/sync/remote/browse",        # 远程目录浏览 (Wizard Step 4 目录选择器, staged)
-        "/api/sync/remote/mkdir",         # 远程目录新建 (同上)
+        "/api/settings/import-config",     # 配置导入
+        "/api/tunnel/validate",            # Tunnel 验证 (Wizard Step 2)
+        "/api/tunnel/public/status",       # 公共节点容量 (Wizard Step 2)
+        "/api/llm/models",                 # LLM 模型列表 (Wizard Step 6)
+        "/api/sync/remotes/oauth/start",   # OAuth authorize 启动 (Wizard Step 4)
+        "/api/sync/remotes/oauth/status",  # OAuth 状态轮询
+        "/api/sync/remotes/oauth/paste",   # OAuth 回调 URL 提交
+        "/api/sync/remotes/oauth/cancel",  # OAuth 取消
+        "/api/sync/remotes/oauth/drives",  # OAuth 驱动器发现
+        "/api/sync/remotes/browse",        # 远程目录浏览 (Wizard Step 4 目录选择器, staged)
+        "/api/sync/remotes/mkdir",         # 远程目录新建 (同上)
     }
 
     # 部署完成后**不再**免鉴权的 setup 路由 —— deploy/remotes 会改写

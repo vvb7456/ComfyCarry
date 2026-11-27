@@ -138,7 +138,7 @@ async function load() {
   loading.value = true
   error.value = ''
   const res = props.mode === 'remote'
-    ? await postResult<BrowseResponse, BrowseResponse>('/api/sync/remote/browse', remoteBody(currentPath.value), { silent: true })
+    ? await postResult<BrowseResponse, BrowseResponse>('/api/sync/remotes/browse', remoteBody(currentPath.value), { silent: true })
     : await postResult<BrowseResponse, BrowseResponse>('/api/sync/local/browse', { path: currentPath.value }, { silent: true })
   if (mySeq !== seq) return  // 已被更晚的导航或关闭取代
   loading.value = false
@@ -247,7 +247,7 @@ async function createDir() {
   const base = currentPath.value
   const target = base ? `${base.replace(/\/+$/, '')}/${name}` : name
   creating.value = true
-  const res = await postResult<BrowseResponse, BrowseResponse>('/api/sync/remote/mkdir', remoteBody(target), { silent: true })
+  const res = await postResult<BrowseResponse, BrowseResponse>('/api/sync/remotes/mkdir', remoteBody(target), { silent: true })
   creating.value = false
   if (res.ok && res.data?.ok) {
     mkdirOpen.value = false

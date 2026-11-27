@@ -187,7 +187,7 @@ export interface ApiOkResponse {
  */
 export type OAuthPhase = 'idle' | 'starting' | 'url_ready' | 'exchanging' | 'done' | 'error'
 
-/** GET /api/sync/remote/oauth/status 响应 (轮询, 2s) */
+/** GET /api/sync/remotes/oauth/status 响应 (轮询, 2s) */
 export interface OAuthStatusResponse {
   phase: OAuthPhase
   /** phase=url_ready 时的供应商授权页 URL (后端已完成 307 解析, 非容器本机 /auth 链接) */
@@ -199,7 +199,7 @@ export interface OAuthStatusResponse {
 }
 
 /**
- * POST /api/sync/remote/oauth/{start,paste,cancel} 响应。
+ * POST /api/sync/remotes/oauth/{start,paste,cancel} 响应。
  * 成功: {ok:true, phase:...}; 失败沿用 ApiOkResponse 错误信封。
  * token 永不出现在这些响应里 (spec §2.2 铁律)。
  */
@@ -220,7 +220,7 @@ export interface RemoteCreateRequest {
   overwrite?: boolean
 }
 
-/** 驱动器/云端硬盘条目 (GET /api/sync/remote/oauth/drives, spec §3.2) */
+/** 驱动器/云端硬盘条目 (GET /api/sync/remotes/oauth/drives, spec §3.2) */
 export interface OAuthDriveItem {
   id: string
   name: string

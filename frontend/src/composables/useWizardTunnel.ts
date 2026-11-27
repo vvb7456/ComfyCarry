@@ -91,7 +91,7 @@ export function useWizardTunnel() {
         body: JSON.stringify({ api_token: token, domain }),
       })
       const d = await res.json()
-      const result: ValidateResult = d.ok
+      const result: ValidateResult = res.ok && d.ok
         ? { ok: true, message: apiMessageText(d), account_name: d.account_name }
         : { ok: false, message: apiErrorText(d, t('wizard.step2.validate_fail')) }
       validateResult.value = result

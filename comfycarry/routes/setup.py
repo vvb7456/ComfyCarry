@@ -284,14 +284,14 @@ def api_setup_log_stream():
                 idx = total2
                 for line in remaining:
                     yield f"data: {json.dumps(line, ensure_ascii=False)}\n\n"
-                done_evt = {'type': 'done', 'success': True}
+                done_evt = {'type': 'done', 'ok': True}
                 yield f"data: {json.dumps(done_evt, ensure_ascii=False)}\n\n"
                 break
             deploy_thread = get_deploy_thread()
             if not deploy_thread or not deploy_thread.is_alive():
                 if not state.get("deploy_completed"):
                     error_msg = state.get("deploy_error") or "部署进程异常终止"
-                    yield f"data: {json.dumps({'type': 'done', 'success': False, 'msg': error_msg}, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'ok': False, 'msg': error_msg}, ensure_ascii=False)}\n\n"
                 break
             time.sleep(0.5)
 

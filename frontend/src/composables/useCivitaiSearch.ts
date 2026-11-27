@@ -110,7 +110,7 @@ function parseIds(text: string): Array<{ id: number; versionId?: number }> {
   return result
 }
 
-// 字段类型经 2026-09 实测 (代理 /api/civitai/model/{id} 直连 civitai.com v1)
+// 字段类型经 2026-09 实测 (代理 /api/civitai/models/{id} 直连 civitai.com v1)
 // 与官方 OpenAPI (developer.civitai.com) 双重核对: nsfwLevel 为整数位掩码,
 // creator 可为 null, trainedWords 实测可为 null (官方文档标 string[])。
 
@@ -337,7 +337,7 @@ export function useCivitaiSearch(sortKey: Ref<SortKey>) {
       } satisfies MeiliSearchQuery],
     }
 
-    const data = await post<MeiliMultiSearchResponse>('/api/search', body)
+    const data = await post<MeiliMultiSearchResponse>('/api/civitai/search', body)
     if (_searchId !== mySearchId) return false
     if (!data?.results?.[0]) return false
 
@@ -362,7 +362,7 @@ export function useCivitaiSearch(sortKey: Ref<SortKey>) {
     for (const { id, versionId } of parsed) {
       if (_searchId !== mySearchId) return
       try {
-        const res = await fetch(`/api/civitai/model/${id}`)
+        const res = await fetch(`/api/civitai/models/${id}`)
         if (res.ok) {
           const data = await res.json() as CivitaiApiModel
           const hit = normalizeApiModel(data)
@@ -467,7 +467,7 @@ export function useCivitaiSearch(sortKey: Ref<SortKey>) {
         } satisfies MeiliSearchQuery],
       }
 
-      const data = await post<MeiliMultiSearchResponse>('/api/search', body)
+      const data = await post<MeiliMultiSearchResponse>('/api/civitai/search', body)
       if (data?.results?.[0]?.facetDistribution) {
         updateFacets(data.results[0].facetDistribution)
       } else {

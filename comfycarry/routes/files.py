@@ -61,7 +61,7 @@ def _delete_companions(file_path: Path) -> list[str]:
     return deleted
 
 
-@bp.route("/api/files", methods=["DELETE"])
+@bp.route("/api/files/batch-delete", methods=["POST"])
 def api_delete_files():
     data = request.get_json(force=True) or {}
 

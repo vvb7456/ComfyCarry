@@ -205,7 +205,10 @@ def api_tunnel_validate():
         subdomain=data.get("subdomain") or "_validate",
     )
     ok, info = mgr.validate_token()
-    return jsonify({"ok": ok, **info})
+    if ok:
+        return jsonify({"ok": True, **info})
+    status = 502 if info.get("error_key") == "tunnel.err.network" else 400
+    return jsonify({"ok": False, **info}), status
 
 
 @bp.route("/api/tunnel/provision", methods=["POST"])
@@ -407,7 +410,7 @@ def api_tunnel_remove_service(suffix):
     return _reprovision_services()
 
 
-@bp.route("/api/tunnel/services/<suffix>/subdomain", methods=["PUT"])
+@bp.route("/api/tunnel/services/<suffix>/subdomain", methods=["PATCH"])
 def api_tunnel_update_subdomain(suffix):
     """
     修改某个服务的子域名后缀。

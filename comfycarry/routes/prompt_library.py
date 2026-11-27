@@ -158,7 +158,7 @@ def api_pl_history_delete(history_id):
         return _err("internal", 500, detail=str(e))
 
 
-@bp.route("/api/prompt-library/history/batch", methods=["DELETE"])
+@bp.route("/api/prompt-library/history/batch-delete", methods=["POST"])
 def api_pl_history_batch_delete():
     data = request.get_json(force=True, silent=True)
     if not data or "ids" not in data:
