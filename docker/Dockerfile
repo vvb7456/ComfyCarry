@@ -30,6 +30,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
+# cuda-minimal-build 不含完整数学库头文件，CUDA 扩展编译 (如 SAM2) 复用 PyTorch wheel 自带的 cu13 头文件。
+ENV CUDA_INC_PATH=/usr/local/lib/python3.13/dist-packages/nvidia/cu13/include
+
 # cuda-minimal-build 保留 nvcc、CUDA runtime headers、CCCL/NVVM/PTX 组件，
 # 支持 SAM2 以及常见 torch.utils.cpp_extension；不安装 Nsight、完整数学库
 # development/static packages 等约 2 GiB 的 devel 增量。

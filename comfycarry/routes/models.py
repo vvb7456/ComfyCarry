@@ -54,6 +54,8 @@ def proxy_search():
         # 30s 而非 10s: Civitai 的 Meilisearch 实测会间歇性慢到 9~15s
         # (2026-07-28 实测 /health 单次 14.5s), 10s 卡在临界点, 一半请求超时。
         resp = requests.post(MEILI_URL, headers=headers, json=data, timeout=30)
+        if resp.status_code == 401:
+            return _err("search_unavailable", 502, detail="HTTP 401")
         return Response(resp.content, status=resp.status_code, mimetype="application/json")
     except requests.Timeout:
         # 504 而非 500 —— 是上游慢, 不是本服务出错。前端据此给出可重试的提示。
@@ -83,6 +85,9 @@ def proxy_civitai_model(model_id: int):
             headers=headers,
             timeout=30,
         )
+        if resp.status_code == 401:
+            # 避免透传上游 401 触发前端 useApiFetch 误登出
+            return _err("civitai_api_failed", 502, detail="HTTP 401 (Invalid CivitAI API Key)")
         return Response(resp.content, status=resp.status_code, mimetype="application/json")
     except requests.Timeout:
         return _err("civitai_api_timeout", 504)

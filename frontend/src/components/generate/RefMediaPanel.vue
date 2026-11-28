@@ -198,7 +198,7 @@ function refIndex(type: RefItem['type'], i: number): number {
         v-for="(r, i) in refs"
         :key="'ref-' + i"
         class="ref-tile"
-        :title="h3Help ? `${basename(r.name)} · <${TAG_NAME[r.type]} ${refIndex(r.type, i)}>` : basename(r.name)"
+        :title="`${basename(r.name)} · <${TAG_NAME[r.type]} ${refIndex(r.type, i)}>`"
       >
         <img
           v-if="r.type === 'image'"

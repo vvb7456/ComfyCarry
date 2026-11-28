@@ -24,11 +24,14 @@ const props = withDefaults(defineProps<{
   /** 模型条目 key: 存在 generate.placeholders.positive_<key> 时优先于 promptStyle 通用占位;
    *  同时用于派生 mediaType (视频占位判据) */
   modelType?: string
+  /** 当前任务模式 (t2i / ref / t2v / i2v): 存在 positive_<key>_<mode> 时优先匹配 */
+  mode?: string
   tools?: ToolButton[]
 }>(), {
   showNegative: true,
   promptStyle: 'tags',
   modelType: '',
+  mode: '',
   tools: () => [],
 })
 
@@ -72,8 +75,20 @@ const mediaType = computed<'image' | 'video'>(() =>
   props.modelType && MODEL_TYPES[props.modelType]?.mediaType === 'video' ? 'video' : 'image',
 )
 
+function resolvePlaceholderKey(prefix: 'positive' | 'negative'): string | null {
+  if (!props.modelType) return null
+  const base = MODEL_VARIANTS[props.modelType]?.base
+  const candidates = [
+    ...(props.mode ? [`generate.placeholders.${prefix}_${props.modelType}_${props.mode}`] : []),
+    `generate.placeholders.${prefix}_${props.modelType}`,
+    ...(base && props.mode ? [`generate.placeholders.${prefix}_${base}_${props.mode}`] : []),
+    ...(base ? [`generate.placeholders.${prefix}_${base}`] : []),
+  ]
+  return candidates.find(key => te(key)) ?? null
+}
+
 /** 占位符解析优先级:
- *  1. 按模型 key 的专用占位 (placeholders.positive_<key>) — 最高, 覆盖一切
+ *  1. 按模型 key (+ mode) 的专用占位 (placeholders.positive_<key>[_<mode>], 变体回退 base)
  *  2. 视频架构专属运动引导 (prompt.video_ph) — 仅 mediaType==='video', 基于 mediaType 而非 promptStyle
  *  3. promptStyle 通用占位 (tags→positive_placeholder / natural→positive_placeholder_natural)
  *
@@ -81,18 +96,18 @@ const mediaType = computed<'image' | 'video'>(() =>
  *        wan22 是 natural+video → 走 2 (video_ph)。两个判据不混用。
  */
 const positivePlaceholder = computed(() => {
-  const perModelKey = `generate.placeholders.positive_${props.modelType}`
-  if (props.modelType && te(perModelKey)) return t(perModelKey)
+  const key = resolvePlaceholderKey('positive')
+  if (key) return t(key)
   if (mediaType.value === 'video' && te('generate.prompt.video_ph')) return t('generate.prompt.video_ph')
   return props.promptStyle === 'natural'
     ? t('generate.prompt.positive_placeholder_natural')
     : t('generate.prompt.positive_placeholder')
 })
 
-/** 负面占位符同样按模型 key 解析 (placeholders.negative_<key>) > 视频专属 > 通用 negative_placeholder */
+/** 负面占位符同样按模型 key (变体回退 base) > 视频专属 > 通用 negative_placeholder */
 const negativePlaceholder = computed(() => {
-  const perModelKey = `generate.placeholders.negative_${props.modelType}`
-  if (props.modelType && te(perModelKey)) return t(perModelKey)
+  const key = resolvePlaceholderKey('negative')
+  if (key) return t(key)
   if (mediaType.value === 'video' && te('generate.prompt.negative_video_ph')) return t('generate.prompt.negative_video_ph')
   return t('generate.prompt.negative_placeholder')
 })

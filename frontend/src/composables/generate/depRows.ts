@@ -3,11 +3,12 @@ import {
   requiredComponents,
   requiredLoras,
   componentsForSlot,
+  COMPONENT_FILENAMES,
   type ComponentFile,
   type ComponentContext,
   type ComponentSlot,
 } from '@/config/component-registry'
-import { HF_VERSION_INDEX, fileDirectory } from '@/config/huggingface-models'
+import { HF_VERSION_INDEX } from '@/config/huggingface-models'
 
 export type SelectableComponentSlot = 'clip' | 'clip2' | 'vae' | 'audio_vae'
 
@@ -99,22 +100,13 @@ export function componentDepRows(
         rows.push(rowFromComponent(arch, slot, matchedAlt, t, { filename: picked, installed: true }))
         continue
       }
-      const hfHit = [...HF_VERSION_INDEX.values()].find(entry => entry.version.file.filename === pickedBase)
-      if (hfHit) {
-        const file = hfHit.version.file
-        rows.push({
-          id: `${selectableSlot}-${hfHit.version.id}`,
-          label: hfHit.model.name,
-          hint: roleText(arch, slot, t),
-          bytes: file.sizeBytes,
-          required: true,
-          installed: true,
-          files: [{ filename: picked, url: file.url, directory: fileDirectory(file), hf: hfHit }],
-        })
+      // 命中其他架构/槽位的官方文件时不视为本槽位已满足，避免跨架构误选掩盖缺失组件
+      const isOtherKnownOfficial = COMPONENT_FILENAMES.has(pickedBase)
+        || [...HF_VERSION_INDEX.values()].some(entry => entry.version.file.filename === pickedBase)
+      if (!isOtherKnownOfficial) {
+        // 用户显式选用了本机自定义文件（不在白名单中），该槽位已满足，不再强制要求下载标准档
         continue
       }
-      // 用户显式选用了本机自定义文件（不在白名单中），该槽位已满足，不再强制要求下载标准档
-      continue
     }
 
     let installedAlt: { file: ComponentFile; localName: string } | undefined

@@ -432,19 +432,22 @@ function autofillDefaultModels() {
     return undefined
   }
 
-  if (!state.value.clip) {
+  const hasLocal = (list: { name: string }[], selected: string) =>
+    !!selected && list.some(item => item.name === selected)
+
+  if (!hasLocal(options.clips.value, state.value.clip)) {
     const found = pickAvailable(options.clips.value, defs?.clip, 'clip')
     if (found) state.value.clip = found
   }
-  if (!state.value.clip2 && config.value.dualClip) {
+  if (!hasLocal(options.clips.value, state.value.clip2) && config.value.dualClip) {
     const found = pickAvailable(options.clips.value, defs?.clip2, 'clip2')
     if (found) state.value.clip2 = found
   }
-  if (!state.value.vae) {
+  if (!hasLocal(options.vaes.value, state.value.vae)) {
     const found = pickAvailable(options.vaes.value, defs?.vae, 'vae')
     if (found) state.value.vae = found
   }
-  if (!state.value.audioVae && componentsForSlot(runtimeKey, 'audio_vae').length > 0) {
+  if (!hasLocal(options.vaes.value, state.value.audioVae) && componentsForSlot(runtimeKey, 'audio_vae').length > 0) {
     const found = pickAvailable(options.vaes.value, defs?.audioVae, 'audio_vae')
     if (found) state.value.audioVae = found
   }
@@ -673,6 +676,7 @@ defineExpose({ handlePreprocessDone, handleTagDone, guideToProblem })
           :show-negative="showNegative"
           :prompt-style="config.promptStyle"
           :model-type="config.runtimeKey ?? modelType"
+          :mode="videoMode"
           :tools="promptTools"
           @update:positive="state.positive = $event"
           @update:negative="state.negative = $event"

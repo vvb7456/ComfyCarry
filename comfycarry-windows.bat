@@ -21,7 +21,10 @@ $OutputEncoding          = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 
-$ScriptDir = if ($env:CC_DIR) { $env:CC_DIR.TrimEnd('\', '/') } else { $PSScriptRoot }
+$ScriptDir = if ($env:CC_DIR) {
+    $d = $env:CC_DIR.TrimEnd('\', '/')
+    if ($d -match '^[A-Za-z]:$') { "$d\" } else { $d }
+} else { $PSScriptRoot }
 $ConfigPath = Join-Path $ScriptDir "comfycarry-windows.json"
 $WslcSettingsPath = Join-Path $env:LOCALAPPDATA "wslc\settings.yaml"
 $InternalNoProxy = "localhost,127.0.0.1,::1,host.wslc.internal"
@@ -75,10 +78,20 @@ function Get-DriveFreeGb([string]$DriveRoot = "C:\") {
     return -1
 }
 
+function Normalize-ShmSize([string]$Val) {
+    $s = ([string]$Val).Trim()
+    if ([string]::IsNullOrWhiteSpace($s)) { return "" }
+    # wslc 严格要求大写内存单位 (如 4G / 512M)，自动将小写后缀规范为大写
+    if ($s -match '^(\d+)([kmgtKMGT])[bB]?$') {
+        return "$($Matches[1])$($Matches[2].ToUpper())"
+    }
+    return $s
+}
+
 function Get-DefaultShmSize {
     $ramGb = Get-HostMemoryTotalGb
-    if ($ramGb -le 20) { return "4g" }
-    return "8g"
+    if ($ramGb -le 20) { return "4G" }
+    return "8G"
 }
 
 function Write-Header([string]$Section = "") {
@@ -224,7 +237,7 @@ function Load-Config {
         if ($raw.image) { $cfg.image = ([string]$raw.image).Trim() }
         if ($null -ne $raw.workspaceVolume) {
             $wv = ([string]$raw.workspaceVolume).Trim()
-            if ($wv -notmatch '^[A-Za-z]:[/\\]') { $cfg.workspaceVolume = $wv }
+            if ($wv -ne "" -and $wv -notmatch '^[A-Za-z]:[/\\]') { $cfg.workspaceVolume = $wv }
         }
         if ($null -ne $raw.gpus) {
             # wslc 仅接受 --gpus all 或不传该参数
@@ -232,7 +245,7 @@ function Load-Config {
             $cfg.gpus = if ($g -eq "" -or $g -eq "none" -or $g -eq "false" -or $g -eq "0") { "" } else { "all" }
         }
         if ($null -ne $raw.shmSize -and ([string]$raw.shmSize).Trim() -ne "") {
-            $cfg.shmSize = ([string]$raw.shmSize).Trim()
+            $cfg.shmSize = Normalize-ShmSize ([string]$raw.shmSize)
         }
         if ($null -ne $raw.autoOpenBrowser) { $cfg.autoOpenBrowser = [bool]$raw.autoOpenBrowser }
         if ($raw.proxy) {
@@ -350,7 +363,7 @@ function Get-HostNvidiaDriverVersion {
 function Show-PreFlightWarnings($Cfg) {
     $warnings = @()
 
-    if ($Script:WslcInfoText -and $Script:WslcInfoText -match '(\d+\.\d+\.\d+)') {
+    if ($Script:WslcInfoText -and $Script:WslcInfoText -match '(?im)\bWSL\b[^0-9\r\n]*(\d+\.\d+\.\d+)') {
         try {
             if ([version]$Matches[1] -lt [version]"3.0.5") {
                 $warnings += "当前 WSL 版本 ($($Matches[1])) 偏旧，建议执行 wsl --update 升级至 3.0.5 及以上。"
@@ -722,7 +735,7 @@ function Build-RunArguments($Cfg) {
         $argsList += @("--gpus", "all")
     }
     if (-not [string]::IsNullOrWhiteSpace($Cfg.shmSize)) {
-        $argsList += "--shm-size=$($Cfg.shmSize)"
+        $argsList += "--shm-size=$(Normalize-ShmSize $Cfg.shmSize)"
     }
 
     $portMap = [ordered]@{
@@ -1428,8 +1441,8 @@ function Edit-EnvAndRuntimeMenu($Cfg) {
     $newVol = Read-Default "工作区数据卷名称" $Cfg.workspaceVolume
     if ($newVol -match '^[A-Za-z]:[/\\]') {
         Write-Host "数据卷不支持填本地路径，已保留原值；如需更换存储盘请在设置中修改存储位置。" -ForegroundColor Yellow
-    } elseif ($newVol -eq "-") {
-        $Cfg.workspaceVolume = ""
+    } elseif ($newVol -eq "-" -or [string]::IsNullOrWhiteSpace($newVol)) {
+        Write-Host "工作区数据卷不能为空，已保留原值（否则更新或重建容器时数据会丢失）。" -ForegroundColor Yellow
     } else {
         $Cfg.workspaceVolume = $newVol
     }
@@ -1437,8 +1450,8 @@ function Edit-EnvAndRuntimeMenu($Cfg) {
     $useGpu = Read-YesNo "开启显卡加速？" ($Cfg.gpus -eq "all")
     $Cfg.gpus = if ($useGpu) { "all" } else { "" }
 
-    $newShm = Read-Default "共享内存大小（如 4g / 8g）" $Cfg.shmSize
-    $Cfg.shmSize = if ($newShm -eq "-") { "" } else { $newShm }
+    $newShm = Read-Default "共享内存大小（如 4G / 8G）" $Cfg.shmSize
+    $Cfg.shmSize = if ($newShm -eq "-") { "" } else { Normalize-ShmSize $newShm }
 
     $Cfg.autoOpenBrowser = Read-YesNo "启动后自动打开浏览器？" ([bool]$Cfg.autoOpenBrowser)
 

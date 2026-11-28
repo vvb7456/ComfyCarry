@@ -44,7 +44,7 @@ export const useGenerateQueueStore = defineStore('generateQueue', () => {
     loadHistoryPromise = (async () => {
       try {
         const d = await get<ComfyHistoryResponse>('/api/comfyui/history?limit=200')
-        if (!d) {
+        if (!d || d.error_key) {
           historyFailed.value = true
           return
         }

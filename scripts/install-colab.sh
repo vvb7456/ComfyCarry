@@ -26,6 +26,8 @@ export DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive}"
 export DEV_RELEASE="${DEV_RELEASE:-false}"
 if [[ "${DEV_RELEASE,,}" =~ ^(1|true|yes|on)$ ]] || [[ "${RELEASE_CHANNEL:-}" == "dev" ]]; then
     export COMFYCARRY_RELEASE_TAG="${COMFYCARRY_RELEASE_TAG:-dev-latest}"
+elif [[ "${COMFYCARRY_RELEASE_TAG:-}" == "dev-latest" ]]; then
+    unset COMFYCARRY_RELEASE_TAG
 fi
 export COMFYCARRY_RUNTIME=colab
 export COMFYCARRY_PYTHON="$(command -v python3)"

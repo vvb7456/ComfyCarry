@@ -189,9 +189,15 @@ async function logout() {
             @click="toggleLang()"
           >{{ locale === 'zh-CN' ? 'EN' : '中' }}</button>
           <ThemeToggle class="tool-btn" />
-          <a class="tool-btn" href="/logout" :title="t('common.btn.logout')" @click.prevent="logout()">
+          <button
+            type="button"
+            class="tool-btn"
+            :title="t('common.btn.logout')"
+            :aria-label="t('common.btn.logout')"
+            @click="logout()"
+          >
             <MsIcon name="logout" />
-          </a>
+          </button>
           <a
             class="ver"
             :href="commitUrl"
@@ -221,9 +227,15 @@ async function logout() {
           >EN</button>
         </div>
         <div class="footer-theme-collapsed"><ThemeToggle /></div>
-        <a href="/logout" :title="t('common.btn.logout')" style="color:var(--t3);font-size:.9rem" @click.prevent="logout()">
+        <button
+          type="button"
+          class="logout-btn-collapsed"
+          :title="t('common.btn.logout')"
+          :aria-label="t('common.btn.logout')"
+          @click="logout()"
+        >
           <MsIcon name="logout" />
-        </a>
+        </button>
       </div>
     </div>
   </nav>
@@ -234,5 +246,21 @@ async function logout() {
   display: flex;
   justify-content: center;
   margin-bottom: 6px;
+}
+
+.logout-btn-collapsed {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--t3);
+  font-size: .9rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.logout-btn-collapsed:hover {
+  color: var(--t1);
 }
 </style>

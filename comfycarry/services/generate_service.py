@@ -514,15 +514,28 @@ def submit_generation(data: dict) -> tuple[dict, int]:
     data["controlnets"] = validated_cns
 
     if model_type not in _VIDEO_ARCHS:
-        image_refs = data.get("refs") or []
-        if model_type == "minimax_h3_image" and len(image_refs) > 16:
+        raw_image_refs = data.get("refs")
+        if raw_image_refs is None:
+            raw_image_refs = []
+        if not isinstance(raw_image_refs, list):
+            return {"error_key": "generate.err.minimax_h3_refs_invalid"}, 400
+        validated_image_refs = []
+        for ref in raw_image_refs:
+            if not isinstance(ref, dict):
+                return {"error_key": "generate.err.minimax_h3_refs_invalid"}, 400
+            name = ref.get("name")
+            if not isinstance(name, str) or not name.strip():
+                return {"error_key": "generate.err.minimax_h3_refs_invalid"}, 400
+            validated_image_refs.append({**ref, "name": name.strip()})
+        if model_type == "minimax_h3_image" and len(validated_image_refs) > 16:
             return {
                 "error_key": "generate.err.minimax_h3_refs_images_too_many",
-                "error_params": {"limit": 16, "current": len(image_refs)},
+                "error_params": {"limit": 16, "current": len(validated_image_refs)},
             }, 400
-        for ref in image_refs:
+        for ref in validated_image_refs:
             if err := _validate_input_file(ref["name"], "ref"):
                 return err, 400
+        data["refs"] = validated_image_refs
 
     for field in ("i2i_image", "inpaint_image", "inpaint_mask", "last_image"):
         name = str(data.get(field, "")).strip()
