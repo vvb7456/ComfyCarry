@@ -33,6 +33,7 @@ __pycache__/
 *.bak
 comfycarry-config-test.json
 comfycarry-windows.json
+.wslc/
 .codex
 .wrangler/
 
