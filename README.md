@@ -1,188 +1,138 @@
 # ComfyCarry
 
-[中文](README_ZH.md) | English
+[中文](README_ZH.md) | English · [Docs](https://www.erocraft.com/docs/comfycarry/) · [Cloud](https://www.erocraft.com/comfycarry)
 
-A cloud management platform for ComfyUI on RunPod / Vast.ai. Ephemeral instances, persistent configs.
+Open-source ComfyUI cloud management and creation platform — ephemeral instances, persistent configs.
 
-![Dashboard](images/dashboard.jpeg)
+![Dashboard](images/dashboard.webp)
 
 <p align="center">
-  <img src="images/generate.jpeg" width="49%" />
-  <img src="images/models.jpeg" width="49%" />
+  <img src="images/generate.webp" width="49%" alt="Generation Workspace" />
+  <img src="images/models.webp" width="49%" alt="Model Manager" />
 </p>
 <p align="center">
-  <img src="images/comfyui.jpeg" width="49%" />
-  <img src="images/sync.jpeg" width="49%" />
+  <img src="images/comfyui.webp" width="49%" alt="ComfyUI Control" />
+  <img src="images/sync.webp" width="49%" alt="Cloud Sync" />
 </p>
 
 ---
 
 ## Features
 
-A web dashboard to manage the full ComfyUI lifecycle:
-
-- **One-Click Deploy** — Setup Wizard guides you through all configuration; auto-installs ComfyUI, plugins, and dependencies
-- **System Monitoring** — Real-time GPU / CPU / VRAM / Disk stats, PM2 service management
-- **Image Generation** — SDXL / Flux text-to-image with LoRA, ControlNet, Img2Img, upscaling, hi-res fix; automatic workflow building
-- **Model Management** — Local model browser + CivitAI search & download, persistent download queue with status tracking
-- **Plugin Management** — Proxies ComfyUI-Manager for browsing / installing / updating / uninstalling nodes
-- **ComfyUI Control** — Hot-swap launch arguments, real-time log streaming, queue & history management
-- **Tunnel** — Cloudflare public endpoint + custom Tunnel dual mode, multi-service DNS management
-- **Cloud Sync** — Bidirectional Rclone sync with rule engine, job history & statistics
-- **JupyterLab** — Start / stop, kernel / session / terminal control
-- **SSH** — SSH service management, public key management, root password config
-- **Config Migration** — Export / import all settings as JSON for instant recovery on new instances
+- **Generation Workspace**: Form-based image and video generation with seamless fallback to native ComfyUI. Supports SD 1.5, SDXL, Pony, Illustrious, NoobAI, Anima, FLUX 1/2, Chroma, Qwen Image, Z-Image, Krea 2, MiniMax H3 Image, plus Wan 2.2 and MiniMax H3 video; includes LoRA, Img2Img, mask inpainting, ControlNet, Hi-Res Fix, FaceDetailer, upscaling, prompt tooling, LLM expansion, and background runs.
+- **Models & Plugins**: Local model indexing, Hugging Face official catalog, and CivitAI search backed by a persistent aria2 download queue with auto-classification; integrated ComfyUI-Manager for node management and ComfyUI version switching.
+- **Cloud Sync**: Rule-based bidirectional Rclone sync for Google Drive, OneDrive, Dropbox, S3 / R2, SFTP, and WebDAV, paired with a Windows companion client for direct output pulling.
+- **Remote Access**: Dual-mode public/custom Cloudflare Tunnel, JupyterLab, and SSH management.
+- **Setup & Migration**: 10-step Setup Wizard and full JSON config export/import for instant instance recovery.
 
 ---
 
 ## Quick Start
 
-### 1. Create an Instance
+Requirements: NVIDIA GPU with CUDA Compute Capability ≥ 7.5; local CUDA 13.0 containers require NVIDIA Driver R580+.
 
-Create a GPU instance on Vast.ai / RunPod with the pre-built image:
-
-```
-erocraft/comfycarry:latest
-```
-
-Built on Python 3.13 + PyTorch 2.11.0 + CUDA 13.0, includes FlashAttention-2, SageAttention-2, ComfyUI & 21 popular plugins. Boot time: 2-5 minutes.
-
-Use `v3.3.0-x86` / `v3.3.0-arm` for Python 3.13, or `v3.2.1-x86` / `v3.2.1-arm` for Python 3.12. The `latest` and `x86` tags select the newest x86 image; `arm` selects the newest ARM64 image.
-
-### 2. Set the On-Start Script
-
-Paste into the **On-start Script** field:
+### Docker
 
 ```bash
-wget -qO- https://raw.githubusercontent.com/vvb7456/ComfyCarry/main/bootstrap.sh | bash
+docker run -d --name comfycarry --gpus all \
+  -p 5000:5000 -p 8188:8188 -p 8888:8888 -p 2222:22 \
+  -v "$(pwd)/workspace:/workspace" \
+  erocraft/comfycarry:latest
 ```
 
-### 3. Access the Dashboard
+- Use `erocraft/comfycarry:arm` for ARM64 / GB10. All tags are mirrored on `ghcr.io/vvb7456/comfycarry`.
+- On boot, the image runs `bootstrap.sh` automatically; open `http://localhost:5000` to finish setup. If you override the entrypoint, run:
+  ```bash
+  wget -qO- https://raw.githubusercontent.com/vvb7456/ComfyCarry/main/bootstrap.sh | bash
+  ```
 
-Open `http://<instance_ip>:5000`. First visit launches the Setup Wizard:
+### Google Colab
 
-| Step | Configuration |
-|------|---------------|
-| Deploy Mode | Fresh deploy / Restore from JSON |
-| Password | Dashboard login password |
-| Tunnel | Cloudflare Tunnel Token |
-| Cloud Storage | Rclone config + sync preferences |
-| CivitAI | API Key |
-| Attention | FlashAttention / SageAttention selection |
-| Plugins | Choose custom nodes to install |
-| Confirm | One-click deploy with real-time logs |
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/vvb7456/ComfyCarry/blob/main/ComfyCarry.ipynb)
 
-Redirects to the main dashboard when deployment completes.
+Open [`ComfyCarry.ipynb`](ComfyCarry.ipynb) on a GPU runtime to launch via form controls, or run in a code cell:
 
----
+```bash
+!curl -fsSL https://raw.githubusercontent.com/vvb7456/ComfyCarry/main/colab.sh | bash
+```
 
-## Pre-installed Plugins
+Reuses Colab's native Python / PyTorch / CUDA, automatically prefers `/mnt/local-scratch/workspace` when mounted, and supports Google Drive persistence. Re-running reuses the existing setup; prepend `FORCE_UPDATE=true` before `bash` to force re-downloading the latest Release.
 
-The image ships with 21 plugins:
-
-ComfyUI-Manager, comfyui_controlnet_aux, ComfyUI-Impact-Pack, ComfyUI-Impact-Subpack, ComfyUI-Easy-Use, ComfyUI-Crystools, ComfyUI_UltimateSDUpscale, comfyui-dynamicprompts, AuraSR-ComfyUI, was-node-suite-comfyui, ComfyUI-KJNodes, ComfyUI-WD14-Tagger, rgthree-comfy, ComfyUI-Inspire-Pack, ComfyUI-Custom-Scripts, ComfyUI-GGUF, ComfyUI_IPAdapter_plus, ComfyUI-VideoHelperSuite, ComfyUI_essentials, ComfyUI-RMBG, ComfyUI-SeedVR2_VideoUpscaler
+> For a managed hosted option, see [ComfyCarry Cloud](https://www.erocraft.com/comfycarry).
 
 ---
 
 ## Environment Variables
 
-All optional. The Setup Wizard auto-detects and pre-fills them.
+All optional. Values are applied at boot and pre-filled in the Setup Wizard:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `DASHBOARD_PASSWORD` | Login password | `comfy2025` |
-| `CF_API_TOKEN` | Cloudflare API Token for auto Tunnel creation | — |
-| `CF_DOMAIN` | Cloudflare-managed domain | — |
-| `CF_SUBDOMAIN` | Tunnel subdomain prefix | — |
+| `DASHBOARD_PASSWORD` | Initial dashboard password | `comfy2025` |
 | `CIVITAI_TOKEN` | CivitAI API Key | — |
-| `RCLONE_CONF_BASE64` | Base64-encoded rclone.conf | — |
-| `WORKSPACE_DIR` | Workspace root (the `/` in panel path conventions) | `/workspace` |
-| `COMFYUI_DIR` | ComfyUI path | `$WORKSPACE_DIR/ComfyUI` |
-| `COMFYUI_URL` | ComfyUI internal URL | `http://localhost:8188` |
+| `PUBLIC_TUNNEL` | Set to `1` or `true` to enable public Tunnel | — |
+| `CF_API_TOKEN` | Custom Cloudflare Tunnel API Token | — |
+| `CF_DOMAIN` | Custom Cloudflare Tunnel root domain | — |
+| `CF_SUBDOMAIN` | Custom Cloudflare Tunnel subdomain prefix | — |
+| `SSH_PUBLIC_KEY` | SSH public key injected at boot | — |
+| `WORKSPACE_DIR` | Workspace root directory | `/workspace` |
+| `COMFYUI_DIR` | ComfyUI installation directory | `$WORKSPACE_DIR/ComfyUI` |
 | `MANAGER_PORT` | Dashboard port | `5000` |
-| `FORCE_UPDATE` | Force re-download Dashboard files | `false` |
-| `PUBLIC_TUNNEL` | Auto-enable public Tunnel | — |
-| `SSH_PUBLIC_KEY` | SSH public key | — |
+| `FORCE_UPDATE` | Set to `true` to force re-downloading on boot | `false` |
+
+Colab also supports `DRIVE_MOUNT`, `DRIVE_DIR`, and `DEV_RELEASE`.
 
 ---
 
-## Architecture
+## Pre-built Images
 
-### Backend — Flask
+Built on Ubuntu 24.04 + Python 3.13 + PyTorch 2.11.0 + CUDA 13.0 for `linux/amd64` and `linux/arm64`. Ships with latest stable ComfyUI, prebuilt SageAttention-2 wheels, Node.js, PM2, Rclone, Cloudflared, JupyterLab, and 21 custom nodes.
 
-```
-comfycarry/
-├── app.py                        # App factory + startup
-├── config.py                     # Global config
-├── auth.py                       # Auth middleware
-├── db.py                         # SQLite WAL + transactions
-├── schema.py                     # Current complete database schema
-├── routes/                       # 15 route blueprints
-│   ├── system / comfyui / models / plugins / tunnel
-│   ├── sync / jupyter / settings / setup / ssh
-│   ├── generate / downloads / files / frontend / llm
-└── services/
-    ├── comfyui_bridge.py         # WS→SSE bridge
-    ├── deploy_engine.py          # Deploy engine
-    ├── sync_engine.py            # Sync engine + Rclone JSON log parsing
-    ├── sync_store.py             # Sync persistence layer
-    ├── download_engine.py        # Download queue
-    ├── download_store.py         # Download persistence layer
-    ├── download_events.py        # Download events + derived resource status
-    ├── download_completion.py    # Downloaded file registration
-    ├── tunnel_manager.py         # CF Tunnel management
-    ├── workflow_builder.py       # Workflow builder
-    ├── civitai_resolver.py       # CivitAI model resolver
-    └── llm_engine.py             # LLM prompt expansion
-```
+<details>
+<summary>21 pre-installed custom nodes</summary>
 
-### Frontend — Vue 3 SPA
+`ComfyUI-Manager`, `comfyui_controlnet_aux`, `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`, `ComfyUI-Easy-Use`, `ComfyUI-Crystools`, `ComfyUI_UltimateSDUpscale`, `comfyui-dynamicprompts`, `AuraSR-ComfyUI`, `was-node-suite-comfyui`, `ComfyUI-KJNodes`, `ComfyUI-WD14-Tagger`, `rgthree-comfy`, `ComfyUI-Inspire-Pack`, `ComfyUI-Custom-Scripts`, `ComfyUI-GGUF`, `ComfyUI_IPAdapter_plus`, `ComfyUI-VideoHelperSuite`, `ComfyUI_essentials`, `ComfyUI-RMBG`, `ComfyUI-SeedVR2_VideoUpscaler`
 
-```
-frontend/src/
-├── pages/                        # 9 route-level pages (lazy-loaded)
-├── components/
-│   ├── ui/                       # 36+ reusable base components
-│   ├── layout/                   # AppSidebar, PageHeader
-│   ├── form/                     # FormField, BaseInput, BaseSelect, etc.
-│   ├── models/                   # Model browser components
-│   ├── generate/                 # Generate page sub-components
-│   ├── sync/                     # Sync Activity components
-│   └── wizard/                   # Setup Wizard steps
-├── composables/                  # Reusable composition functions
-├── stores/                       # Pinia stores (app + generate)
-├── i18n/locales/{en,zh-CN}/      # i18n (13 namespaces)
-└── css/                          # CSS variable design system (dark/light)
-```
+</details>
 
-Vite 6 + TypeScript 5.9 + Vue 3.5 + Pinia 3 + vue-i18n 11. Build output goes to `static/dist/`, served directly by Flask.
+<details>
+<summary>Image tags & build reference</summary>
 
-### PM2 Processes
+| Tag | Description |
+|-----|-------------|
+| `latest` / `x86` | Latest x86_64 image |
+| `arm` | Latest ARM64 / GB10 image |
+| `v3.3.0-x86` / `v3.3.0-arm` | Python 3.13 / PyTorch 2.11.0 / CUDA 13.0 |
+| `v3.2.1-x86` / `v3.2.1-arm` | Legacy Python 3.12 / PyTorch 2.9.1 |
 
-| Name | Service | Port |
-|------|---------|------|
-| `dashboard` | Flask backend | 5000 |
-| `comfy` | ComfyUI | 8188 |
+- Image versions are maintained in [`docker/VERSION`](docker/VERSION); pushing changes to `main` or running `bash docker/build.sh` triggers multi-arch CI builds.
+- Prebuilt wheels: [Python 3.13 / CUDA 13.0](https://github.com/vvb7456/ComfyCarry/releases/tag/wheels-py313-torch2.11.0-cu130) · [Python 3.12 / CUDA 13.0](https://github.com/vvb7456/ComfyCarry/releases/tag/wheels-v1); build locally with `bash docker/build-attention-wheels.sh`.
+
+</details>
+
+---
+
+## Stack & Operations
+
+- **Backend**: Flask + SQLite WAL + PM2
+- **Frontend**: Vue 3 + TypeScript + Pinia + Vite + vue-i18n
+
+| PM2 Process | Service | Port |
+|-------------|---------|------|
+| `dashboard` | Web UI & API (with Sync Worker) | `5000` |
+| `comfy` | ComfyUI | `8188` |
+| `jupyter` | JupyterLab | `8888` |
 | `cf-tunnel` | Cloudflared | — |
-| `jupyter` | JupyterLab | 8888 |
-
-The Sync Worker runs as a background thread inside the Dashboard process.
-
----
-
-## Common Commands
 
 ```bash
-pm2 ls                    # List all services
-pm2 logs dashboard        # Dashboard logs
-pm2 logs comfy            # ComfyUI logs
-pm2 restart comfy         # Restart ComfyUI
+pm2 ls
+pm2 logs dashboard
+pm2 logs comfy
+pm2 restart comfy
 ```
 
 ---
 
 ## License
 
-This project is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
-
-For commercial licensing inquiries, please contact the project maintainers.
+Licensed under [AGPL-3.0](LICENSE). Contact the maintainers for commercial licensing.
