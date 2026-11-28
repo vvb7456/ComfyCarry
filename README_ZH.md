@@ -97,15 +97,17 @@ wget -qO- https://raw.githubusercontent.com/vvb7456/ComfyCarry/main/bootstrap.sh
 
 ### Google Colab
 
-在 Colab 选择最新的 GPU 运行时（Python 3.13 / PyTorch 2.11.0 / CUDA 13.0），在代码单元格运行：
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/vvb7456/ComfyCarry/blob/main/ComfyCarry.ipynb)
+
+点击上方徽章（或导入仓库根目录的 [`ComfyCarry.ipynb`](ComfyCarry.ipynb)）即可在可视化表单中勾选配置并一键启动；也可以在 Colab 选择最新的 GPU 运行时（Python 3.13 / PyTorch 2.11.0 / CUDA 13.0）后，在代码单元格直接运行：
 
 ```bash
 !curl -fsSL https://raw.githubusercontent.com/vvb7456/ComfyCarry/main/colab.sh | bash
 ```
 
-安装器直接使用 Colab 自带的 Python、PyTorch 和 CUDA，将 ComfyUI 安装到工作区，补齐应用依赖，并安装当前 GPU 对应的加速包。随后通过 `bootstrap.sh` 下载正式 Release 部署包，启动面板和 JupyterLab。打开输出中的地址，使用部署向导配置密码、存储和插件。默认工作区为 `/content`，T4 使用默认 Attention。
+安装器直接使用 Colab 自带的 Python、PyTorch 和 CUDA，将 ComfyUI 安装到工作区，补齐应用依赖，并安装当前 GPU 对应的加速包。随后通过 `bootstrap.sh` 下载正式 Release 部署包，启动面板和 JupyterLab。打开输出中的地址，使用部署向导配置密码、存储和插件。若实例提供已挂载的高速本地盘 `/mnt/local-scratch`，工作区会自动优先设在 `/mnt/local-scratch/workspace`（并在 `/content/workspace` 建立软链方便查看），否则默认使用 `/content`；也可通过 `WORKSPACE_DIR` 手动指定。T4 使用默认 Attention。
 
-重复执行可重新启动并复用现有安装。需要重新下载最新正式 Release 时，在命令中的 `bash` 前加上 `FORCE_UPDATE=true`。安装日志位于 `/content/colab-install.log`。
+重复执行可重新启动并复用现有安装。需要重新下载最新正式 Release 时，在命令中的 `bash` 前加上 `FORCE_UPDATE=true`。安装日志位于 `$WORKSPACE_DIR/colab-install.log`。
 
 ---
 

@@ -12,11 +12,27 @@
 set -e
 set -o pipefail
 
+detect_colab_workspace() {
+    local scratch_dir="${COLAB_LOCAL_SCRATCH_DIR:-/mnt/local-scratch}"
+    scratch_dir="${scratch_dir%/}"
+    if [ -n "$scratch_dir" ] && [ -d "$scratch_dir" ] \
+        && mountpoint -q "$scratch_dir" 2>/dev/null \
+        && mkdir -p "$scratch_dir/workspace" 2>/dev/null \
+        && [ -w "$scratch_dir/workspace" ]; then
+        printf '%s\n' "$scratch_dir/workspace"
+        return 0
+    fi
+    printf '%s\n' "/content"
+}
+
 if [ -z "${COMFYCARRY_RUNTIME:-}" ] && [ -f /opt/.comfycarry-prebuilt ] && grep -q '"runtime"[[:space:]]*:[[:space:]]*"colab"' /opt/.comfycarry-prebuilt 2>/dev/null; then
     export COMFYCARRY_RUNTIME="colab"
 fi
 if [ "${COMFYCARRY_RUNTIME:-}" = "colab" ]; then
-    export WORKSPACE_DIR="${WORKSPACE_DIR:-/content}"
+    if [ -z "${WORKSPACE_DIR:-}" ]; then
+        WORKSPACE_DIR="$(detect_colab_workspace)"
+    fi
+    export WORKSPACE_DIR
 else
     export WORKSPACE_DIR="${WORKSPACE_DIR:-/workspace}"
 fi

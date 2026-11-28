@@ -2,11 +2,27 @@
 set -Eeuo pipefail
 
 INSTALLER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export WORKSPACE_DIR="${WORKSPACE_DIR:-/content}"
+detect_colab_workspace() {
+    local scratch_dir="${COLAB_LOCAL_SCRATCH_DIR:-/mnt/local-scratch}"
+    scratch_dir="${scratch_dir%/}"
+    if [[ -n "$scratch_dir" && -d "$scratch_dir" ]] \
+        && mountpoint -q "$scratch_dir" 2>/dev/null \
+        && mkdir -p "$scratch_dir/workspace" 2>/dev/null \
+        && [[ -w "$scratch_dir/workspace" ]]; then
+        printf '%s\n' "$scratch_dir/workspace"
+        return 0
+    fi
+    printf '%s\n' "/content"
+}
+if [[ -z "${WORKSPACE_DIR:-}" ]]; then
+    WORKSPACE_DIR="$(detect_colab_workspace)"
+fi
+export WORKSPACE_DIR
 export COMFYUI_DIR="${COMFYUI_DIR:-$WORKSPACE_DIR/ComfyUI}"
 export DRIVE_MOUNT="${DRIVE_MOUNT:-true}"
 export DRIVE_DIR="${DRIVE_DIR:-ComfyCarry}"
-export DRIVE_ROOT="${DRIVE_ROOT:-$WORKSPACE_DIR/drive/MyDrive}"
+# Colab 始终将 Google Drive 挂载到 /content/drive，不随 WORKSPACE_DIR 切换而变化。
+export DRIVE_ROOT="${DRIVE_ROOT:-/content/drive/MyDrive}"
 export DEV_RELEASE="${DEV_RELEASE:-false}"
 if [[ "${DEV_RELEASE,,}" =~ ^(1|true|yes|on)$ ]] || [[ "${RELEASE_CHANNEL:-}" == "dev" ]]; then
     export COMFYCARRY_RELEASE_TAG="${COMFYCARRY_RELEASE_TAG:-dev-latest}"
@@ -16,6 +32,7 @@ export COMFYCARRY_PYTHON="$(command -v python3)"
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 export HF_HOME="${HF_HOME:-$WORKSPACE_DIR/.cache/huggingface}"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$WORKSPACE_DIR/.cache/uv}"
+export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$WORKSPACE_DIR/.cache/pip}"
 export PIP_DISABLE_PIP_VERSION_CHECK=1
 export PIP_ROOT_USER_ACTION=ignore
 export PIP_CONSTRAINT="$WORKSPACE_DIR/.comfycarry-constraints.txt"
@@ -47,6 +64,10 @@ export IPYTHONDIR="$WORKSPACE_DIR/.comfycarry-jupyter/ipython"
 
 export PATH="$CUDA_HOME/bin:$PATH"
 mkdir -p "$WORKSPACE_DIR"
+if [[ "$WORKSPACE_DIR" != /content && "$WORKSPACE_DIR" != /content/* && -d /content ]] \
+    && [[ ! -e /content/workspace || -L /content/workspace ]]; then
+    ln -sfn "$WORKSPACE_DIR" /content/workspace 2>/dev/null || true
+fi
 exec 9>"$WORKSPACE_DIR/.comfycarry-install.lock"
 if ! flock -n 9; then
     echo "另一个 ComfyCarry 安装任务正在运行。" >&2
@@ -59,6 +80,11 @@ say() { echo "==> $*"; }
 download() { curl --fail --location --retry 3 --connect-timeout 30 "$1" -o "$2"; }
 
 say "复用 Colab 运行时"
+_scratch_dir="${COLAB_LOCAL_SCRATCH_DIR:-/mnt/local-scratch}"
+_scratch_dir="${_scratch_dir%/}"
+if [[ -n "$_scratch_dir" && ( "$WORKSPACE_DIR" == "$_scratch_dir" || "$WORKSPACE_DIR" == "$_scratch_dir"/* ) ]]; then
+    say "检测到高速本地盘 ($_scratch_dir)，工作区位于 $WORKSPACE_DIR"
+fi
 say "环境参数: WORKSPACE_DIR=$WORKSPACE_DIR | COMFYUI_DIR=$COMFYUI_DIR"
 say "发布通道: DEV_RELEASE=$DEV_RELEASE | RELEASE_CHANNEL=${RELEASE_CHANNEL:-<unset>} | COMFYCARRY_RELEASE_TAG=${COMFYCARRY_RELEASE_TAG:-latest} | FORCE_UPDATE=${FORCE_UPDATE:-false}"
 say "存储与隧道: DRIVE_MOUNT=$DRIVE_MOUNT | DRIVE_ROOT=$DRIVE_ROOT (存在=$([[ -d "$DRIVE_ROOT" ]] && echo yes || echo no)) | DRIVE_DIR=$DRIVE_DIR | PUBLIC_TUNNEL=$PUBLIC_TUNNEL"
@@ -130,6 +156,7 @@ export COMFYCARRY_PYTHON=${COMFYCARRY_PYTHON@Q}
 export CUDA_HOME=${CUDA_HOME@Q}
 export HF_HOME=${HF_HOME@Q}
 export UV_CACHE_DIR=${UV_CACHE_DIR@Q}
+export PIP_CACHE_DIR=${PIP_CACHE_DIR@Q}
 export PIP_DISABLE_PIP_VERSION_CHECK=1
 export PIP_ROOT_USER_ACTION=ignore
 export PIP_CONSTRAINT=${PIP_CONSTRAINT@Q}
