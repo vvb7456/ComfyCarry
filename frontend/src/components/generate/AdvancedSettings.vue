@@ -43,6 +43,7 @@ const schedulerOptions = computed(() => [
 ])
 
 const isVideo = computed(() => props.mediaType === 'video')
+const batchLocked = computed(() => !!config.value.batchLocked)
 const clipLabel = computed(() =>
   isVideo.value ? t('generate.basic.text_encoder') : t('generate.basic.clip'),
 )
@@ -361,11 +362,11 @@ const vaeOverrideOptions = computed(() => [
             <HelpTip :text="t('generate.advanced.batch_help')" />
           </div>
           <NumberInput
-            :model-value="state.batch"
+            :model-value="batchLocked ? 1 : state.batch"
             :min="1"
             :max="16"
             :step="1"
-            :disabled="disabled"
+            :disabled="disabled || batchLocked"
             @update:model-value="state.batch = $event"
           />
         </div>

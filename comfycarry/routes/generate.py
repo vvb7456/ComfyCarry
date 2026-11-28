@@ -33,6 +33,7 @@ from ..services.workflow_builder import (
     build_anima_workflow,
     build_krea2_workflow,
     build_qwen_image21_workflow,
+    build_minimax_h3_image_workflow,
     build_zimage_workflow,
     build_flux1_workflow,
     build_chroma_workflow,
@@ -700,6 +701,7 @@ _BUILDERS = {
     "krea2": build_krea2_workflow,    # 分离式架构: UNet + 单 CLIP + VAE
     "qwen_image21": build_qwen_image21_workflow,
     "qwen_image21_turbo": lambda params: build_qwen_image21_workflow(params, turbo=True),
+    "minimax_h3_image": build_minimax_h3_image_workflow,
     "zimage": build_zimage_workflow,  # 分离式架构: UNet + 单 CLIP (lumina2) + VAE + ModelSamplingAuraFlow
     "flux1": build_flux1_workflow,    # 分离式架构: UNet + 双 CLIP (flux) + VAE
     "chroma": build_chroma_workflow,  # 分离式架构: UNet + 单 CLIP (chroma) + VAE
@@ -716,7 +718,10 @@ _BUILDERS = {
 
 # 分离式三件套架构集合 (UNet + Text Encoder + VAE), 校验逻辑共用
 # flux2 走独立 builder 但校验规则与 split 架构同 (unet/clip/vae 三字段)
-_SPLIT_ARCHS = ("anima", "krea2", "zimage", "flux1", "chroma", "flux2", "qwen_image21", "qwen_image21_turbo")
+_SPLIT_ARCHS = (
+    "anima", "krea2", "zimage", "flux1", "chroma", "flux2",
+    "qwen_image21", "qwen_image21_turbo", "minimax_h3_image",
+)
 
 # 需要 dual CLIP (clip + clip2) 的架构集合 — 在 _SPLIT_ARCHS 分支内额外校验 clip2
 _DUAL_CLIP_ARCHS = ("flux1",)

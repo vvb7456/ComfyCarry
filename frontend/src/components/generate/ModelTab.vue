@@ -23,7 +23,7 @@ import DependencyBar from '@/components/generate/DependencyBar.vue'
 import LoraPanel from '@/components/generate/LoraPanel.vue'
 import FileUploadZone from '@/components/ui/FileUploadZone.vue'
 import { IMAGE_ACCEPT, useRefImagePicker } from '@/composables/generate/useRefImagePicker'
-import { COMPONENT_FILENAMES } from '@/config/component-registry'
+import { COMPONENT_FILENAMES, componentsForSlot } from '@/config/component-registry'
 import I2IPanel from '@/components/generate/I2IPanel.vue'
 import ControlNetPanel from '@/components/generate/ControlNetPanel.vue'
 import UpscalePanel from '@/components/generate/UpscalePanel.vue'
@@ -330,7 +330,24 @@ function onModelSelect(name: string) {
 // 清单随 fast 档位变化 (视频快速档要把 lightning 加速件计入必需集, 否则缺件会
 // 误判为就绪), 引擎 watch 清单变化自动重判, 无需手动调首次 refresh。
 const compStatus = useDependencyStatus(
-  () => componentDepRows(config.value.runtimeKey!, { fast: state.value.fast, mode: videoMode.value }, t, selectedPackaging.value),
+  () => componentDepRows(
+    config.value.runtimeKey!,
+    { fast: state.value.fast, mode: videoMode.value },
+    t,
+    selectedPackaging.value,
+    {
+      selected: {
+        clip: state.value.clip,
+        clip2: state.value.clip2,
+        vae: state.value.vae,
+        audio_vae: state.value.audioVae,
+      },
+      available: {
+        clips: options.clips.value.map(c => c.name),
+        vaes: options.vaes.value.map(v => v.name),
+      },
+    },
+  ),
   {
     source: 'runtime-component',
     metaOf: () => ({ arch: props.modelType }),
@@ -393,27 +410,43 @@ const depExpanded = ref<Record<string, boolean>>({
   ...Object.fromEntries(CN_TYPES.map(type => [type, false])), upscale: false, face: false,
 })
 
-/** 高级设置 CLIP / VAE 自动填充: 仅当前激活 tab + split 形态 (selectedPackaging) + 字段为空时填充 */
+/** 高级设置 CLIP / VAE 自动填充: 仅当前激活 tab + split 形态 (selectedPackaging) + 字段为空时填充，
+ *  标准档未安装时按同槽官方档位顺序回退匹配本机已有文件。 */
 function autofillDefaultModels() {
   if (store.activeModelType !== props.modelType) return
-  if (selectedPackaging.value !== 'split' || !config.value.defaultModels) return
+  if (selectedPackaging.value !== 'split') return
 
+  const runtimeKey = config.value.runtimeKey ?? props.modelType
   const defs = config.value.defaultModels
-  if (!state.value.clip && defs.clip) {
-    const found = options.clips.value.find(c => c.name === defs.clip || c.name.endsWith('/' + defs.clip))
-    if (found) state.value.clip = found.name
+  const pickAvailable = (
+    list: { name: string }[],
+    preferred: string | undefined,
+    slot: 'clip' | 'clip2' | 'vae' | 'audio_vae',
+  ): string | undefined => {
+    const candidates = [preferred, ...componentsForSlot(runtimeKey, slot).map(f => f.filename)]
+      .filter((fn): fn is string => !!fn)
+    for (const fn of new Set(candidates)) {
+      const hit = list.find(item => item.name === fn || item.name.endsWith('/' + fn))
+      if (hit) return hit.name
+    }
+    return undefined
   }
-  if (!state.value.clip2 && defs.clip2) {
-    const found = options.clips.value.find(c => c.name === defs.clip2 || c.name.endsWith('/' + defs.clip2))
-    if (found) state.value.clip2 = found.name
+
+  if (!state.value.clip) {
+    const found = pickAvailable(options.clips.value, defs?.clip, 'clip')
+    if (found) state.value.clip = found
   }
-  if (!state.value.vae && defs.vae) {
-    const found = options.vaes.value.find(v => v.name === defs.vae || v.name.endsWith('/' + defs.vae))
-    if (found) state.value.vae = found.name
+  if (!state.value.clip2 && config.value.dualClip) {
+    const found = pickAvailable(options.clips.value, defs?.clip2, 'clip2')
+    if (found) state.value.clip2 = found
   }
-  if (!state.value.audioVae && defs.audioVae) {
-    const found = options.vaes.value.find(v => v.name === defs.audioVae || v.name.endsWith('/' + defs.audioVae))
-    if (found) state.value.audioVae = found.name
+  if (!state.value.vae) {
+    const found = pickAvailable(options.vaes.value, defs?.vae, 'vae')
+    if (found) state.value.vae = found
+  }
+  if (!state.value.audioVae && componentsForSlot(runtimeKey, 'audio_vae').length > 0) {
+    const found = pickAvailable(options.vaes.value, defs?.audioVae, 'audio_vae')
+    if (found) state.value.audioVae = found
   }
 }
 

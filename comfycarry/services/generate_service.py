@@ -161,7 +161,7 @@ def submit_generation(data: dict) -> tuple[dict, int]:
     if not positive_prompt:
         return {"error_key": "generate.err.empty_prompt"}, 400
 
-    batch_size = max(1, min(int(data.get("batch_size", 1) or 1), 16))
+    batch_size = 1 if model_type == "minimax_h3_image" else max(1, min(int(data.get("batch_size", 1) or 1), 16))
     data["batch_size"] = batch_size
 
     # ── 模型文件存在性校验 ──────────────────────────────────────────────────
@@ -514,7 +514,13 @@ def submit_generation(data: dict) -> tuple[dict, int]:
     data["controlnets"] = validated_cns
 
     if model_type not in _VIDEO_ARCHS:
-        for ref in data.get("refs") or []:
+        image_refs = data.get("refs") or []
+        if model_type == "minimax_h3_image" and len(image_refs) > 16:
+            return {
+                "error_key": "generate.err.minimax_h3_refs_images_too_many",
+                "error_params": {"limit": 16, "current": len(image_refs)},
+            }, 400
+        for ref in image_refs:
             if err := _validate_input_file(ref["name"], "ref"):
                 return err, 400
 

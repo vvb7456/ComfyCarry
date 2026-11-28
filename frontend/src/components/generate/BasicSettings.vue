@@ -204,7 +204,7 @@ function onResolutionChange(v: string) {
                   <NumberInput
                     :model-value="state.width"
                     :min="64"
-                    :max="4096"
+                    :max="config.maxResolution ?? 4096"
                     :step="config.resolutionStep ?? 8"
                     :disabled="disabled"
                     :placeholder="t('generate.basic.width')"
@@ -215,7 +215,7 @@ function onResolutionChange(v: string) {
                   <NumberInput
                     :model-value="state.height"
                     :min="64"
-                    :max="4096"
+                    :max="config.maxResolution ?? 4096"
                     :step="config.resolutionStep ?? 8"
                     :disabled="disabled"
                     :placeholder="t('generate.basic.height')"

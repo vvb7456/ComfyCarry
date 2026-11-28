@@ -114,6 +114,7 @@ const STATIC_LLM_TARGETS: Record<string, string> = {
   noobai_vpred: 'noobai',
   wan22_i2v: 'wan22_i2v',
   wan22_t2v: 'wan22_t2v',
+  minimax_h3_image: 'minimax_h3_image',
   minimax_h3_ref: 'minimax_h3_ref',
 }
 
@@ -138,7 +139,7 @@ function onSubmit() {
   if (props.llm.running.value) return
   // 图片反推不携带用户之前在文字 tab 的草稿；视频的时长是系统上下文，两种模式都要发送。
   let input = props.llm.mode.value === 'image' ? '' : textInput.value
-  if (llmTarget.value.startsWith('wan22_') || llmTarget.value.startsWith('minimax_h3_')) {
+  if (config.value.mediaType === 'video' && (llmTarget.value.startsWith('wan22_') || llmTarget.value.startsWith('minimax_h3_'))) {
     const duration = state.value.video?.durationS
     if (duration) {
       input += `\n\n系统补充的生成参数（不是画面内容）：目标视频时长为 ${duration.toFixed(2)} 秒。`

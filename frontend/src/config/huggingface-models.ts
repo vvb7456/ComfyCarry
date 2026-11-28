@@ -9607,6 +9607,246 @@ const whitelist100341Model: HuggingFaceModel = {
   version: whitelist100341Version, versions: [whitelist100341Version],
 }
 
+const whitelist100342Version: HuggingFaceVersion = {
+  id: -10000458, name: "INT8 ConvRot", baseModel: "MiniMax H3 Image",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_minimax_h3_image_t2i-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "83eb140f1ff95c068f8a6886e6d3f3d0d4ab2e07bb2fe6d2ef992a51146ee622"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
+    filename: "minimax_h3_image_pruned_int8_convrot.safetensors",
+    modelType: "diffusion_models",
+    directory: "{ComfyUI}/models/diffusion_models",
+    architecture: "minimax_h3_image",
+    sizeBytes: 20979314802,
+    sha256: "83eb140f1ff95c068f8a6886e6d3f3d0d4ab2e07bb2fe6d2ef992a51146ee622",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100342Model: HuggingFaceModel = {
+  id: -100342, name: "MiniMax H3 Image INT8 ConvRot", type: "DiffusionModel",
+  metrics: {"downloadCount": 4887805, "thumbsUpCount": 807}, images: whitelist100342Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image",
+  description: {"zh": "MiniMax H3 Image 文生图与多图编辑，剪枝 INT8 ConvRot 量化版，官方推荐档。", "en": "MiniMax H3 Image text-to-image and multi-reference editing, pruned INT8 ConvRot quantization (official recommended)."},
+  version: whitelist100342Version, versions: [whitelist100342Version],
+}
+
+const whitelist100343Version: HuggingFaceVersion = {
+  id: -10000459, name: "W4A8", baseModel: "MiniMax H3 Image",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_minimax_h3_image_edit-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "517cc19b85348386f4df7c806dce80d839d0899e7cdaa3e1dbb09de964381dbb"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/diffusion_models/minimax_h3_image_pruned_w4a8.safetensors",
+    filename: "minimax_h3_image_pruned_w4a8.safetensors",
+    modelType: "diffusion_models",
+    directory: "{ComfyUI}/models/diffusion_models",
+    architecture: "minimax_h3_image",
+    sizeBytes: 12549794530,
+    sha256: "517cc19b85348386f4df7c806dce80d839d0899e7cdaa3e1dbb09de964381dbb",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100343Model: HuggingFaceModel = {
+  id: -100343, name: "MiniMax H3 Image W4A8", type: "DiffusionModel",
+  metrics: {"downloadCount": 4887805, "thumbsUpCount": 807}, images: whitelist100343Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image",
+  description: {"zh": "MiniMax H3 Image 文生图与多图编辑，剪枝 W4A8 轻量化版，低显存与内存友好。", "en": "MiniMax H3 Image text-to-image and multi-reference editing, pruned W4A8 lightweight quantization."},
+  version: whitelist100343Version, versions: [whitelist100343Version],
+}
+
+const whitelist100344Version: HuggingFaceVersion = {
+  id: -10000460, name: "BF16", baseModel: "MiniMax H3 Image",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_minimax_h3_image_character_swap-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "a767f5325db019588b3491a93d80288d336c826a7aeb87bec67675e554367222"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/diffusion_models/minimax_h3_image_pruned_bf16.safetensors",
+    filename: "minimax_h3_image_pruned_bf16.safetensors",
+    modelType: "diffusion_models",
+    directory: "{ComfyUI}/models/diffusion_models",
+    architecture: "minimax_h3_image",
+    sizeBytes: 40234657162,
+    sha256: "a767f5325db019588b3491a93d80288d336c826a7aeb87bec67675e554367222",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100344Model: HuggingFaceModel = {
+  id: -100344, name: "MiniMax H3 Image BF16", type: "DiffusionModel",
+  metrics: {"downloadCount": 4887805, "thumbsUpCount": 807}, images: whitelist100344Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image",
+  description: {"zh": "MiniMax H3 Image 文生图与多图编辑，剪枝 BF16 全精度权重。", "en": "MiniMax H3 Image text-to-image and multi-reference editing, pruned BF16 full-precision weights."},
+  version: whitelist100344Version, versions: [whitelist100344Version],
+}
+
+const whitelist100345Version: HuggingFaceVersion = {
+  id: -10000461, name: "FP16", baseModel: "MiniMax H3 Image",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/api_minimax_h3_image_t2i-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/vae/minimax_h3_image_vae_fp16.safetensors",
+    filename: "minimax_h3_image_vae_fp16.safetensors",
+    modelType: "vae",
+    directory: "{ComfyUI}/models/vae",
+    architecture: "minimax_h3_image",
+    sizeBytes: 1168505312,
+    sha256: "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100345Model: HuggingFaceModel = {
+  id: -100345, name: "MiniMax H3 Image VAE", type: "VAE",
+  metrics: {"downloadCount": 4887805, "thumbsUpCount": 807}, images: whitelist100345Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image",
+  description: {"zh": "MiniMax H3 Image 专用图像编解码器 VAE，FP16 权重。", "en": "Dedicated image VAE for MiniMax H3 Image, FP16 weights."},
+  version: whitelist100345Version, versions: [whitelist100345Version],
+}
+
+const whitelist100346Version: HuggingFaceVersion = {
+  id: -10000462, name: "INT8 ConvRot", baseModel: "MiniMax H3",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_minimax_h3_t2i-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+    filename: "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+    modelType: "text_encoders",
+    directory: "{ComfyUI}/models/text_encoders",
+    architecture: "minimax_h3",
+    sizeBytes: 27141342152,
+    sha256: "bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100346Model: HuggingFaceModel = {
+  id: -100346, name: "MiniMax H3 Qwen3-VL 32B TE INT8 ConvRot", type: "TextEncoder",
+  metrics: {"downloadCount": 33581705, "thumbsUpCount": 2892}, images: whitelist100346Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3",
+  description: {"zh": "MiniMax H3 文本编码器 (Qwen3-VL 32B) INT8 ConvRot 量化版，图像与视频架构通用。", "en": "MiniMax H3 Qwen3-VL 32B text encoder in INT8 ConvRot quantization, shared by H3 Image and Video."},
+  version: whitelist100346Version, versions: [whitelist100346Version],
+}
+
+const whitelist100347Version: HuggingFaceVersion = {
+  id: -10000463, name: "INT8 ConvRot", baseModel: "MiniMax H3",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_minimax_h3_i2v_continuation-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors",
+    filename: "minimax_h3_video_vae_int8_convrot.safetensors",
+    modelType: "vae",
+    directory: "{ComfyUI}/models/vae",
+    architecture: "minimax_h3",
+    sizeBytes: 2811065184,
+    sha256: "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100347Model: HuggingFaceModel = {
+  id: -100347, name: "MiniMax H3 Video VAE INT8", type: "VAE",
+  metrics: {"downloadCount": 33581705, "thumbsUpCount": 2892}, images: whitelist100347Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/MiniMax-H3",
+  description: {"zh": "MiniMax H3 视频编解码器 VAE，INT8 ConvRot 轻量量化版。", "en": "MiniMax H3 video VAE in INT8 ConvRot lightweight quantization."},
+  version: whitelist100347Version, versions: [whitelist100347Version],
+}
+
+const whitelist100348Version: HuggingFaceVersion = {
+  id: -10000464, name: "FP4 Mixed", baseModel: "ZImageTurbo",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_z_image_turbo_int8-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "7ca32dcf07dfe7692945d80fff86e3a74cb83c6206b9b223ac6836b939bb85d6"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b_fp4_mixed.safetensors",
+    filename: "qwen_3_4b_fp4_mixed.safetensors",
+    modelType: "text_encoders",
+    directory: "{ComfyUI}/models/text_encoders",
+    architecture: "zimage",
+    sizeBytes: 3479416193,
+    sha256: "7ca32dcf07dfe7692945d80fff86e3a74cb83c6206b9b223ac6836b939bb85d6",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100348Model: HuggingFaceModel = {
+  id: -100348, name: "Qwen 3 4B FP4 Mixed", type: "TextEncoder",
+  metrics: {"downloadCount": 10640388, "thumbsUpCount": 1066}, images: whitelist100348Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/z_image_turbo",
+  description: {"zh": "Z-Image 文本编码器 (Qwen3-4B) FP4 混合量化轻量版。", "en": "Qwen3-4B text encoder for Z-Image in FP4 mixed quantization."},
+  version: whitelist100348Version, versions: [whitelist100348Version],
+}
+
+const whitelist100349Version: HuggingFaceVersion = {
+  id: -10000465, name: "FP4", baseModel: "Flux.2 Klein 4B",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_flux2_text_to_image-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "3eab03a77adb0ee5304a4e677d5c10ac22f9049c1d7c894adca4f8bb39206ca8"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/flux2-klein-4B/resolve/main/split_files/text_encoders/qwen_3_4b_fp4_flux2.safetensors",
+    filename: "qwen_3_4b_fp4_flux2.safetensors",
+    modelType: "text_encoders",
+    directory: "{ComfyUI}/models/text_encoders",
+    architecture: "flux2",
+    sizeBytes: 3848213998,
+    sha256: "3eab03a77adb0ee5304a4e677d5c10ac22f9049c1d7c894adca4f8bb39206ca8",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100349Model: HuggingFaceModel = {
+  id: -100349, name: "Qwen 3 4B FP4 Flux 2", type: "TextEncoder",
+  metrics: {"downloadCount": 1627487, "thumbsUpCount": 138}, images: whitelist100349Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/flux2-klein-4B",
+  description: {"zh": "Flux 2 Klein 4B 文本编码器 (Qwen3-4B) FP4 轻量量化版。", "en": "Qwen3-4B text encoder for Flux 2 Klein 4B in FP4 quantization."},
+  version: whitelist100349Version, versions: [whitelist100349Version],
+}
+
+const whitelist100350Version: HuggingFaceVersion = {
+  id: -10000466, name: "FP4 Mixed", baseModel: "Flux.2 Klein 9B",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_flux2_text_to_image_9b-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "bbf16f981d98e16d080c566134814c4e9f6aadd0d0e1383c60bc44ba939d760d"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/flux2-klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp4mixed.safetensors",
+    filename: "qwen_3_8b_fp4mixed.safetensors",
+    modelType: "text_encoders",
+    directory: "{ComfyUI}/models/text_encoders",
+    architecture: "flux2",
+    sizeBytes: 6802593327,
+    sha256: "bbf16f981d98e16d080c566134814c4e9f6aadd0d0e1383c60bc44ba939d760d",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100350Model: HuggingFaceModel = {
+  id: -100350, name: "Qwen 3 8B FP4 Mixed", type: "TextEncoder",
+  metrics: {"downloadCount": 800841, "thumbsUpCount": 270}, images: whitelist100350Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/flux2-klein-9B",
+  description: {"zh": "Flux 2 Klein 9B 文本编码器 (Qwen3-8B) FP4 混合量化轻量版。", "en": "Qwen3-8B text encoder for Flux 2 Klein 9B in FP4 mixed quantization."},
+  version: whitelist100350Version, versions: [whitelist100350Version],
+}
+
+const whitelist100351Version: HuggingFaceVersion = {
+  id: -10000467, name: "INT8 ConvRot", baseModel: "Wan Video 2.2",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_wan2_2_14B_i2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "79e9ab4946df522669350682a59efd9d9cf4f5db84b2e6f7e4e56d3647247c57"},
+  file: {
+    url: "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_int8_convrot.safetensors",
+    filename: "umt5_xxl_int8_convrot.safetensors",
+    modelType: "text_encoders",
+    directory: "{ComfyUI}/models/text_encoders",
+    architecture: "wan22",
+    sizeBytes: 5690749617,
+    sha256: "79e9ab4946df522669350682a59efd9d9cf4f5db84b2e6f7e4e56d3647247c57",
+    isModel: true,
+    source: "huggingface",
+  },
+}
+const whitelist100351Model: HuggingFaceModel = {
+  id: -100351, name: "UMT5-XXL INT8 ConvRot", type: "TextEncoder",
+  metrics: {"downloadCount": 10639226, "thumbsUpCount": 1076}, images: whitelist100351Version.images,
+  user: {"username": "Comfy-Org"}, sourceUrl: "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+  description: {"zh": "Wan 2.2 文本编码器 (UMT5-XXL) INT8 ConvRot 轻量量化版。", "en": "UMT5-XXL text encoder for Wan 2.2 in INT8 ConvRot quantization."},
+  version: whitelist100351Version, versions: [whitelist100351Version],
+}
+
 const whitelist100289Version: HuggingFaceVersion = {
   id: -10000389, name: "BF16", baseModel: "Qwen Image 2.1",
   images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_qwen_image_2_1_t2i-1.webp", "type": "image"}],
@@ -10916,6 +11156,16 @@ const whitelist100264Model: HuggingFaceModel = {
 }
 
 export const HUGGINGFACE_MODELS: HuggingFaceModel[] = [
+  whitelist100342Model,
+  whitelist100343Model,
+  whitelist100344Model,
+  whitelist100345Model,
+  whitelist100346Model,
+  whitelist100347Model,
+  whitelist100348Model,
+  whitelist100349Model,
+  whitelist100350Model,
+  whitelist100351Model,
   whitelist100330Model,
   whitelist100331Model,
   whitelist100332Model,

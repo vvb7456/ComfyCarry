@@ -548,6 +548,26 @@ non_diegetic_music: ...
 )
 
 
+_H3_IMAGE_SYSTEM_PROMPT = (
+    _prompt_header(
+        "MiniMax H3 Image",
+        "把用户描述改写为 MiniMax H3 Image 的自然语言英文图像生成或编辑提示词",
+    )
+    + _FIDELITY_RULES
+    + r"""
+### MiniMax H3 Image 格式
+- 使用完整、具体、具象的英文自然语言段落描述整个画面；不要使用 Danbooru 标签、
+  括号权重或质量口号，也不要输出音视频字段（`integrated_multimodal_description` 等）。
+- 按整体画风与色彩/光影 → 主体外观、材质与姿态 → 环境空间与前景/中景/背景细节 →
+  镜头焦段与构图顺序展开；画面文字用双引号原样保留。
+- 涉及多图参考或图像编辑时，按参考图顺序保留 `<Picture 1>`、`<Picture 2>` 等引用标签，
+  明确说明要修改的内容与需要保持不变的部分。
+- MiniMax H3 Image 是 CFG-distilled 图像模型，不使用 negative prompt，`negative` 必须为空字符串。
+"""
+    + _OUTPUT_RULES
+)
+
+
 # Legacy vision constants retained for import compatibility.
 SDXL_VISION_SYSTEM_PROMPT = _with_vision(SDXL_SYSTEM_PROMPT, "Stable Diffusion XL")
 FLUX_VISION_SYSTEM_PROMPT = _with_vision(FLUX_SYSTEM_PROMPT, "FLUX")
@@ -572,6 +592,7 @@ _BASE_ENTRIES = {
     "wan22_i2v": _entry(_WAN_I2V_SYSTEM_PROMPT, "Wan 2.2 I2V — 运动与镜头格式", negative=False, vision_model="Wan 2.2 I2V"),
     "wan22_5b_t2v": _entry(_WAN_5B_T2V_SYSTEM_PROMPT, "Wan 2.2 5B T2V — 运动/镜头 + 负面格式", negative=True, vision_model="Wan 2.2 5B T2V"),
     "wan22_5b_i2v": _entry(_WAN_5B_I2V_SYSTEM_PROMPT, "Wan 2.2 5B I2V — 运动/镜头 + 负面格式", negative=True, vision_model="Wan 2.2 5B I2V"),
+    "minimax_h3_image": _entry(_H3_IMAGE_SYSTEM_PROMPT, "MiniMax H3 Image — 自然语言/多图编辑格式", negative=False, vision_model="MiniMax H3 Image"),
     "minimax_h3_t2v": _entry(_H3_T2V_SYSTEM_PROMPT, "MiniMax H3 T2VA — 官方三字段格式", negative=False, vision_model="MiniMax H3 T2VA"),
     "minimax_h3_i2v": _entry(_H3_I2V_SYSTEM_PROMPT, "MiniMax H3 I2VA — 官方三字段格式", negative=False, vision_model="MiniMax H3 I2VA"),
     "minimax_h3_fl2v": _entry(_H3_FL2V_SYSTEM_PROMPT, "MiniMax H3 FL2VA — 官方三字段格式", negative=False, vision_model="MiniMax H3 FL2VA"),

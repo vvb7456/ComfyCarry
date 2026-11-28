@@ -177,6 +177,35 @@ class WorkflowBuilder:
                 self._nodes[nid]["inputs"][f"images.image_{index}"] = self._ref(image)
         return nid
 
+    def add_minimax_h3_image_conditioning(
+        self, clip_ref, prompt: str, width: int, height: int,
+        vae_ref=None, images=(),
+    ) -> str:
+        nid = self._next_id()
+        inputs = {
+            "clip": self._ref(clip_ref, default_idx=1),
+            "prompt": prompt,
+            "width": width,
+            "height": height,
+        }
+        if vae_ref is not None:
+            inputs["vae"] = self._ref(vae_ref, default_idx=2)
+        for index, image in enumerate(images, 1):
+            inputs[f"images.image_{index}"] = self._ref(image)
+        self._nodes[nid] = {
+            "class_type": "MiniMaxH3ImageConditioning",
+            "inputs": inputs,
+        }
+        return nid
+
+    def add_conditioning_zero_out(self, conditioning_ref) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "ConditioningZeroOut",
+            "inputs": {"conditioning": self._ref(conditioning_ref)},
+        }
+        return nid
+
     def add_reference_latent(self, conditioning_ref, latent_ref) -> str:
         nid = self._next_id()
         self._nodes[nid] = {"class_type": "ReferenceLatent", "inputs": {
@@ -1863,6 +1892,7 @@ _SPLIT_ARCH_PROFILES = {
     "krea2": {"clip_type": "krea2"},
     "qwen_image21": {"clip_type": "qwen_image", "latent_stride": 16, "controlnet": True},
     "qwen_image21_turbo": {"clip_type": "qwen_image", "latent_stride": 16, "controlnet": True},
+    "minimax_h3_image": {"clip_type": "minimax", "latent_stride": 16},
     "zimage": {"clip_type": "lumina2",
                "controlnet": True,
                "latent_class": "EmptySD3LatentImage",
@@ -1944,6 +1974,7 @@ def build_split_workflow(params: dict, arch: str) -> dict:
     """
     profile = _SPLIT_ARCH_PROFILES[arch]
     is_qwen_image21 = arch in ("qwen_image21", "qwen_image21_turbo")
+    is_minimax_h3_image = arch == "minimax_h3_image"
     b = WorkflowBuilder()
 
     # 加载分支: packaging='checkpoint' → CheckpointLoaderSimple (整合包, model/clip/vae 同节点);
@@ -1985,9 +2016,14 @@ def build_split_workflow(params: dict, arch: str) -> dict:
         if not lora_name:
             continue
         strength = float(lora_entry.get("strength", 1.0))
-        lora_node = b.add_lora_loader(model_ref, clip_ref, lora_name, strength_model=strength)
-        model_ref = (lora_node, 0)
-        clip_ref = (lora_node, 1)
+        if is_minimax_h3_image:
+            # MiniMax H3 图像 LoRA 仅作用于 DiT，不改动 32B 量化文本编码器
+            lora_node = b.add_lora_loader_model_only(model_ref, lora_name, strength_model=strength)
+            model_ref = (lora_node, 0)
+        else:
+            lora_node = b.add_lora_loader(model_ref, clip_ref, lora_name, strength_model=strength)
+            model_ref = (lora_node, 0)
+            clip_ref = (lora_node, 1)
 
     # 2.5 ModelSamplingAuraFlow — Z-Image 等架构接在 LoRA 链之后 (接替 MODEL 链)
     if "model_sampling" in profile:
@@ -1998,7 +2034,7 @@ def build_split_workflow(params: dict, arch: str) -> dict:
 
     reference_images = [b.add_load_image(ref["name"]) for ref in params.get("refs") or []]
     stride = profile.get("latent_stride", 8)
-    canvas_step = 32 if is_qwen_image21 and reference_images else stride
+    canvas_step = 32 if (is_minimax_h3_image or (is_qwen_image21 and reference_images)) else stride
     width = int(params.get("width", 1024)) // canvas_step * canvas_step
     height = int(params.get("height", 1024)) // canvas_step * canvas_step
     if is_qwen_image21:
@@ -2012,6 +2048,12 @@ def build_split_workflow(params: dict, arch: str) -> dict:
         flux_reference = b.add_vae_encode(image, vae_ref)
 
     def encode_prompt(prompt, target_width=width, target_height=height):
+        if is_minimax_h3_image:
+            encoded = b.add_minimax_h3_image_conditioning(
+                clip_ref, prompt, target_width, target_height,
+                vae_ref=vae_ref, images=reference_images,
+            )
+            return (encoded, 0), b.add_conditioning_zero_out((encoded, 0))
         if is_qwen_image21:
             images = []
             if reference_images:
@@ -2042,12 +2084,15 @@ def build_split_workflow(params: dict, arch: str) -> dict:
             b, model_ref, pos_ref, neg_ref, vae_ref, params, arch,
         )
 
-    batch_size = max(1, min(int(params.get("batch_size", 1)), 16))
+    # ComfyUI MiniMaxH3ImageModel 仅支持 batch size == 1
+    batch_size = 1 if is_minimax_h3_image else max(1, min(int(params.get("batch_size", 1)), 16))
     latent, i2i_denoise = _add_image_input_latent(
         b, vae_ref, params, width, height, batch_size, rgba=is_qwen_image21,
     )
     if latent is None:
-        if is_qwen_image21 and reference_images:
+        if is_minimax_h3_image:
+            latent = (positive[0], 1)
+        elif is_qwen_image21 and reference_images:
             latent = (positive[0], 2)
             if batch_size > 1:
                 latent = b.add_repeat_latent(latent, batch_size)
@@ -2179,6 +2224,10 @@ def build_chroma_workflow(params: dict) -> dict:
 
 def build_qwen_image21_workflow(params: dict, turbo: bool = False) -> dict:
     return build_split_workflow(params, "qwen_image21_turbo" if turbo else "qwen_image21")
+
+
+def build_minimax_h3_image_workflow(params: dict) -> dict:
+    return build_split_workflow(params, "minimax_h3_image")
 
 
 def build_flux2_workflow(params: dict) -> dict:

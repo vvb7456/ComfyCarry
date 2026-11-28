@@ -33,6 +33,7 @@
       "flux2klein4b": "Lightweight 4B Flux 2 model offering low VRAM usage, fast inference, and multi-image reference.",
       "flux2klein9b": "Balanced 9B Flux 2 model delivering strong composition accuracy and multi-reference consistency.",
       "qwen_image21": "Alibaba Qwen multimodal image model with strong bilingual prompt adherence and 8-step Turbo mode.",
+      "minimax_h3_image": "Flagship MiniMax H3 image model supporting native 16MP generation, 6-step sampling, and up to 16-image editing.",
       "zimage": "Efficient Tongyi DiT image model supporting natural language prompts, Union ControlNet, and fast mode.",
       "wan22_i2v": "Flagship 14B Wan 2.2 video model with dual high/low-noise UNets, start/end frames, and 4-step fast mode.",
       "wan22_t2v": "Flagship 14B Wan 2.2 text-to-video model with dual-stage denoising for cinematic camera motion.",
@@ -91,6 +92,7 @@
     "wan22_i2v": "Wan 2.2 14B",
     "wan22_t2v": "Wan 2.2 Text to Video",
     "wan22_5b": "Wan 2.2 5B Lite",
+    "minimax_h3_image": "MiniMax H3 Image",
     "minimax_h3": "MiniMax H3 AV",
     "minimax_h3_ref": "MiniMax H3 Reference",
     "history": "Queue & History"
@@ -244,6 +246,13 @@
           "order": "Subject/first-frame retention → action and rhythm → camera → environment and lighting change.",
           "special": "T2V: A paper boat drifts downstream as the camera follows. I2V: The boat rocks gently while the camera pans left.",
           "negative": "Use short English phrases for jitter, flicker, deformation, text and watermarks."
+        },
+        "minimax_h3_image": {
+          "title": "MiniMax H3 Image (natural language)",
+          "format": "Write a detailed narrative English paragraph describing the full scene and keep visible text in quotes; reference uploaded images in order as <Picture 1>, <Picture 2>, etc.",
+          "order": "Style and lighting → subject appearance, materials and pose → environment and spatial detail → camera framing.",
+          "special": "Replace the yellow taxi in <Picture 1> with a pastel pink ice-cream truck while keeping the wet street, reflections, and warm afternoon light unchanged.",
+          "negative": "CFG-distilled model does not use negative prompts; leave empty and state what to keep or change positively."
         },
         "minimax_h3": {
           "title": "MiniMax H3 (T2VA / I2VA)",

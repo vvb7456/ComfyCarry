@@ -90,6 +90,7 @@ const QWEN_IMAGE21_COMPONENTS: ArchComponents['slots'] = {
 }
 const AE_VAE = hf('flux_ae', 'Flux AE', -10000113, 'standard')
 const FLUX2_VAE = hf('flux2_vae', 'Flux2 VAE', -10000296, 'standard')
+const FLUX2_SMALL_DECODER_VAE = hf('flux2_vae_small_decoder', 'Flux2 Small Decoder VAE', -10000297, 'lite')
 
 const T5XXL_FP8 = hf('t5xxl_fp8', 'T5-XXL FP8', -10000116, 'standard')
 const T5XXL_FP16 = hf('t5xxl_fp16', 'T5-XXL FP16', -10000342, 'full')
@@ -97,12 +98,22 @@ const T5XXL_FP16 = hf('t5xxl_fp16', 'T5-XXL FP16', -10000342, 'full')
 // Z-Image Qwen3-4B: zimage.clip 与 flux2klein4b.clip 同文件 (sha 一致, 锚定同一条目)。
 // 白名单条目仓库为 z_image_turbo; 旧 klein-4b 仓库副本内容完全相同, 装过一个即等于装过另一个。
 const ZIMAGE_QWEN3_4B = hf('zimage_te', 'Qwen3-4B', -10000336, 'standard')
+const ZIMAGE_QWEN3_4B_FP8 = hf('zimage_te_lite', 'Qwen3-4B FP8', -10000361, 'lite')
+const ZIMAGE_QWEN3_4B_FP4 = hf('zimage_te_fp4', 'Qwen3-4B FP4', -10000464, 'lite')
+const FLUX2_QWEN3_4B_FP4 = hf('klein4b_te_fp4', 'Qwen3-4B FP4 Flux 2', -10000465, 'lite')
 
 // ── Wan 2.2 视频组件 (Comfy-Org/Wan_2.1_ComfyUI_repackaged 等) ──────────────
-// 三条目 (wan22_i2v / wan22_t2v / wan22_5b) 共享 umt5_xxl FP8 文本编码器;
-// 14B 两档用 wan_2.1_vae (254MB), 5B 用 wan2.2_vae (1.41GB, 16×16×4 压缩)。
+// 三条目 (wan22_i2v / wan22_t2v / wan22_5b) 共享 UMT5-XXL 文本编码器;
+// 14B 两档用 Wan 2.1 VAE (含 bf16/fp32 官方替代件), 5B 用 wan2.2_vae (1.41GB, 16×16×4 压缩)。
 const WAN_UMT5_XXL_FP8 = hf('wan_umt5_xxl_fp8', 'UMT5-XXL FP8', -10000117, 'standard')
+const WAN_UMT5_XXL_INT8 = hf('wan_umt5_xxl_int8', 'UMT5-XXL INT8', -10000467, 'lite')
+const WAN_UMT5_XXL_FP16 = hf('wan_umt5_xxl_fp16', 'UMT5-XXL FP16', -10000344, 'full')
+const WAN_UMT5_XXL_BF16 = hf('wan_umt5_xxl_bf16', 'UMT5-XXL BF16', -10000343, 'full')
+const WAN_UMT5_SLOTS = [WAN_UMT5_XXL_FP8, WAN_UMT5_XXL_INT8, WAN_UMT5_XXL_FP16, WAN_UMT5_XXL_BF16]
 const WAN_21_VAE = hf('wan_2_1_vae', 'Wan 2.1 VAE', -10000304, 'standard')
+const WAN_21_VAE_BF16 = hf('wan_2_1_vae_bf16', 'Wan 2.1 VAE BF16', -10000112, 'full')
+const WAN_21_VAE_FP32 = hf('wan_2_1_vae_fp32', 'Wan 2.1 VAE FP32', -10000293, 'full')
+const WAN_21_VAE_SLOTS = [WAN_21_VAE, WAN_21_VAE_BF16, WAN_21_VAE_FP32]
 const WAN22_VAE = hf('wan2_2_vae', 'Wan 2.2 VAE', -10000303, 'standard')
 
 // Lightning 加速 LoRA: 仅"速度=快速"档必需 (requiredWhen:'fast'); 落 models/loras/。
@@ -112,11 +123,17 @@ const WAN22_I2V_LIGHTNING_LO = hf('wan22_i2v_lightning_lo', 'I2V Lightning Low',
 const WAN22_T2V_LIGHTNING_HI = hf('wan22_t2v_lightning_hi', 'T2V Lightning High', -10000286, 'standard', 'fast')
 const WAN22_T2V_LIGHTNING_LO = hf('wan22_t2v_lightning_lo', 'T2V Lightning Low', -10000287, 'standard', 'fast')
 
-// ── MiniMax H3 (FL2V) 视频组件 (白名单锚点已就绪) ──────────────────────────
-// clip = Qwen3-VL 32B NVFP4 AWQ (官方推荐档); 视频/音频两个 VAE 是音视频同出的必需件。
+// ── MiniMax H3 (FL2V / Image) 组件 (白名单锚点已就绪) ───────────────────────
+// clip = Qwen3-VL 32B，图像与视频共用同一份文本编码器权重；NVFP4 AWQ 作标准档，INT8 ConvRot / BF16 作高配档。
 const H3_QWEN3VL_32B_NVFP4 = hf('minimax_h3_te', 'Qwen3-VL 32B NVFP4', -10000358, 'standard')
+const H3_QWEN3VL_32B_INT8 = hf('minimax_h3_te_int8', 'Qwen3-VL 32B INT8', -10000462, 'full')
+const H3_QWEN3VL_32B_BF16 = hf('minimax_h3_te_bf16', 'Qwen3-VL 32B BF16', -10000348, 'full')
+const H3_TE_SLOTS = [H3_QWEN3VL_32B_NVFP4, H3_QWEN3VL_32B_INT8, H3_QWEN3VL_32B_BF16]
 const H3_VIDEO_VAE = hf('minimax_h3_video_vae', 'H3 Video VAE', -10000349, 'standard')
+const H3_VIDEO_VAE_INT8 = hf('minimax_h3_video_vae_int8', 'H3 Video VAE INT8', -10000463, 'lite')
+const H3_VIDEO_VAE_SLOTS = [H3_VIDEO_VAE, H3_VIDEO_VAE_INT8]
 const H3_AUDIO_VAE = hf('minimax_h3_audio_vae', 'H3 Audio VAE', -10000359, 'standard')
+const H3_IMAGE_VAE = hf('minimax_h3_image_vae', 'H3 Image VAE', -10000461, 'standard')
 
 // 约定: 每个 slot 的数组按 tier 排序, standard 档必须排第一 (派生函数默认取它)。
 
@@ -144,10 +161,7 @@ const COMPONENT_REGISTRY: ArchComponents[] = [
   {
     arch: 'zimage',
     slots: {
-      clip: [
-        ZIMAGE_QWEN3_4B,
-        hf('zimage_te_lite', 'Qwen3-4B FP8', -10000361, 'lite'),
-      ],
+      clip: [ZIMAGE_QWEN3_4B, ZIMAGE_QWEN3_4B_FP8, ZIMAGE_QWEN3_4B_FP4],
       vae: [AE_VAE],
     },
   },
@@ -169,8 +183,8 @@ const COMPONENT_REGISTRY: ArchComponents[] = [
   {
     arch: 'flux2klein4b',
     slots: {
-      clip: [hf('klein4b_te', 'Qwen3-4B', -10000336, 'standard')],
-      vae: [FLUX2_VAE],
+      clip: [ZIMAGE_QWEN3_4B, ZIMAGE_QWEN3_4B_FP8, FLUX2_QWEN3_4B_FP4],
+      vae: [FLUX2_VAE, FLUX2_SMALL_DECODER_VAE],
     },
   },
   {
@@ -178,9 +192,10 @@ const COMPONENT_REGISTRY: ArchComponents[] = [
     slots: {
       clip: [
         hf('klein9b_te', 'Qwen3-8B FP8', -10000338, 'standard'),
+        hf('klein9b_te_fp4', 'Qwen3-8B FP4', -10000466, 'lite'),
         hf('klein9b_te_full', 'Qwen3-8B', -10000337, 'full'),
       ],
-      vae: [FLUX2_VAE],
+      vae: [FLUX2_VAE, FLUX2_SMALL_DECODER_VAE],
     },
   },
   {
@@ -190,42 +205,50 @@ const COMPONENT_REGISTRY: ArchComponents[] = [
       clip: [
         hf('flux2dev_te', 'Mistral-3-Small FP8', -10000326, 'standard'),
         hf('flux2dev_te_lite', 'Mistral-3-Small FP4', -10000360, 'lite'),
+        hf('flux2dev_te_full', 'Mistral-3-Small BF16', -10000325, 'full'),
       ],
-      vae: [FLUX2_VAE],
+      vae: [FLUX2_VAE, FLUX2_SMALL_DECODER_VAE],
     },
   },
   // ── Wan 2.2 视频三条目 ──────────────────────────────────────────────────
-  // 三条目共享 umt5_xxl FP8 (text_encoders/); 14B 两档用 wan_2.1_vae, 5B 用 wan2.2_vae。
+  // 三条目共享 UMT5-XXL (text_encoders/); 14B 两档用 Wan 2.1 VAE, 5B 用 wan2.2_vae。
   // lightning 加速件: i2v/t2v 各 high/low 两件 (requiredWhen:'fast'), 5B 无。
   {
     arch: 'wan22_i2v',
     slots: {
-      clip: [WAN_UMT5_XXL_FP8],
-      vae: [WAN_21_VAE],
+      clip: WAN_UMT5_SLOTS,
+      vae: WAN_21_VAE_SLOTS,
       lightning: [WAN22_I2V_LIGHTNING_HI, WAN22_I2V_LIGHTNING_LO],
     },
   },
   {
     arch: 'wan22_t2v',
     slots: {
-      clip: [WAN_UMT5_XXL_FP8],
-      vae: [WAN_21_VAE],
+      clip: WAN_UMT5_SLOTS,
+      vae: WAN_21_VAE_SLOTS,
       lightning: [WAN22_T2V_LIGHTNING_HI, WAN22_T2V_LIGHTNING_LO],
     },
   },
   {
     arch: 'wan22_5b',
     slots: {
-      clip: [WAN_UMT5_XXL_FP8],
+      clip: WAN_UMT5_SLOTS,
       vae: [WAN22_VAE],
+    },
+  },
+  {
+    arch: 'minimax_h3_image',
+    slots: {
+      clip: H3_TE_SLOTS,
+      vae: [H3_IMAGE_VAE],
     },
   },
   {
     arch: 'minimax_h3',
     slots: {
       lightning: [hf('h3_fl2va_turbo', 'H3 FL2VA Turbo 8-step', -10000428, 'standard', 'fast')],
-      clip: [H3_QWEN3VL_32B_NVFP4],
-      vae: [H3_VIDEO_VAE],
+      clip: H3_TE_SLOTS,
+      vae: H3_VIDEO_VAE_SLOTS,
       audio_vae: [H3_AUDIO_VAE],
     },
   },
@@ -235,8 +258,8 @@ const COMPONENT_REGISTRY: ArchComponents[] = [
     arch: 'minimax_h3_ref',
     slots: {
       lightning: [hf('h3_ref2va_turbo', 'H3 Ref2VA Turbo 4-step', -10000429, 'standard', 'fast')],
-      clip: [H3_QWEN3VL_32B_NVFP4],
-      vae: [H3_VIDEO_VAE],
+      clip: H3_TE_SLOTS,
+      vae: H3_VIDEO_VAE_SLOTS,
       audio_vae: [H3_AUDIO_VAE],
     },
   },

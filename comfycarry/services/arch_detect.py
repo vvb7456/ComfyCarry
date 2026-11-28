@@ -65,6 +65,7 @@ _BASE_MODEL_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("stablecascade", ("stable cascade",)),
     ("pixart", ("pixart",)),
     ("mochi", ("mochi",)),
+    ("minimax_h3_image", ("minimax h3 image", "minimax-h3-image", "minimax_h3_image")),
     ("minimax_h3", ("minimax h3",)),
     ("boogu", ("boogu",)),
     ("mage_flow", ("mageflow", "mage flow")),
@@ -456,9 +457,12 @@ _ARCH_KEY_RULES: list[tuple[str, "Callable[[set[str], dict | None], bool]"]] = [
     # ── Mochi (ComfyUI L331: t5_yproj.weight) ──
     ("mochi", lambda ks, sh: _has_sub(ks, "t5_yproj.weight")),
 
-    # ── MiniMax H3 (ComfyUI L362: video_patch_proj + audio_patch_proj) ──
+    # ── MiniMax H3 (ComfyUI: video_patch_proj + condition_proj; 图像版无 audio_patch_proj) ──
     ("minimax_h3", lambda ks, sh: _has_sub(ks, "video_patch_proj.weight")
         and _has_sub(ks, "audio_patch_proj.weight")),
+    ("minimax_h3_image", lambda ks, sh: _has_sub(ks, "video_patch_proj.weight")
+        and _has_sub(ks, "condition_proj.weight")
+        and not _has_sub(ks, "audio_patch_proj.weight")),
 
     # ── LTXV (ComfyUI L391: adaln_single.emb.timestep_embedder.linear_1.bias)
     #    排除 PixArt diffusers (同时含 pos_embed.proj.bias -> ComfyUI return None) ──

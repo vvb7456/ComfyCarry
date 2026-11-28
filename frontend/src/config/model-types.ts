@@ -45,6 +45,8 @@ export interface ModelTypeConfig {
   cnDefaults?: Record<string, { strength: number; end: number }>
   resolutions: { label: string; value: string }[]
   resolutionStep?: number
+  maxResolution?: number
+  batchLocked?: boolean
   extraSchedulers?: string[]
   defaults: {
     steps: number
@@ -132,6 +134,7 @@ export const ARCH_LABELS: Record<string, string> = {
   auraflow: 'AuraFlow',             // CivitAI
   mochi: 'Mochi',                   // CivitAI
   minimax_h3: 'MiniMax H3',         // CivitAI
+  minimax_h3_image: 'MiniMax H3 Image',
   pixart: 'PixArt',                 // CivitAI (PixArt a / PixArt E 合并)
   hunyuan3d: 'Hunyuan3D',           // CivitAI
   boogu: 'Boogu',                   // CivitAI
@@ -274,6 +277,48 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
     promptStyle: 'natural',
     defaultModels: { clip: 'qwen3vl_8b_int8_convrot.safetensors', vae: 'qwen_image_2.1_vae_bf16.safetensors' },
     modules: ['lora', 'i2i', 'controlnet', 'upscale', 'hires', 'face'],
+  },
+  minimax_h3_image: {
+    key: 'minimax_h3_image',
+    label: 'MiniMax H3 Image',
+    modes: ['t2i', 'ref'],
+    referenceLimit: 16,
+    archFilter: ['minimax_h3_image'],
+    supportedPackaging: ['split'],
+    controlNetEnabled: false,
+    logo: minimaxLogo,
+    familyOf: 'minimax_h3',
+    pickerArch: 'minimax_h3_image',
+    coverModelId: -100342,
+    releasedAt: '2026-11',
+    mediaType: 'image',
+    resolutionStep: 32,
+    maxResolution: 6272,
+    batchLocked: true,
+    resolutions: [
+      { label: '2048×2048', value: '2048x2048' },
+      { label: '2368×1760', value: '2368x1760' },
+      { label: '1760×2368', value: '1760x2368' },
+      { label: '2688×1536', value: '2688x1536' },
+      { label: '1536×2688', value: '1536x2688' },
+      { label: '4096×4096', value: '4096x4096' },
+      { label: '4736×3552', value: '4736x3552' },
+      { label: '3552×4736', value: '3552x4736' },
+      { label: '5024×3360', value: '5024x3360' },
+      { label: '3360×5024', value: '3360x5024' },
+      { label: '5472×3072', value: '5472x3072' },
+      { label: '3072×5472', value: '3072x5472' },
+      { label: '6272×2688', value: '6272x2688' },
+    ],
+    defaults: { steps: 6, cfg: 1.0, sampler: 'euler', scheduler: 'simple' },
+    hasNegativePrompt: false,
+    guidance: 'none',
+    promptStyle: 'natural',
+    defaultModels: {
+      clip: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
+      vae: 'minimax_h3_image_vae_fp16.safetensors',
+    },
+    modules: ['lora', 'upscale'],
   },
   krea2: {
     key: 'krea2',

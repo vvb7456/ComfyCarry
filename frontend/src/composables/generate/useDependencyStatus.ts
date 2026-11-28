@@ -19,6 +19,8 @@ export interface DepRow {
   sizeText?: string
   bytes?: number
   required?: boolean
+  /** 已由 ComfyUI 运行时列表确认在位（兼容多目录 / extra_model_paths 场景） */
+  installed?: boolean
   files: DepFileSpec[]
   meta?: unknown
 }
@@ -80,12 +82,12 @@ export function useDependencyStatus(
   const { t } = useI18n({ useScope: 'global' })
   const loading = ref(false)
   const error = ref('')
-  const paths = computed(() => toValue(rowsSource).flatMap(row => row.files.map(file => joinFilePath(file.directory, file.filename))))
+  const paths = computed(() => toValue(rowsSource).flatMap(row => row.installed ? [] : row.files.map(file => joinFilePath(file.directory, file.filename))))
   const checked = computed(() => !!error.value || paths.value.every(path => downloads.fileChecks.has(path)))
   const rows = computed<DepRowStatus[]>(() => toValue(rowsSource).map(row => {
     const infos = row.files.map(file => downloads.getFileDownloadInfo(joinFilePath(file.directory, file.filename),
       file.hf ? { modelId: String(file.hf.model.id), versionId: String(file.hf.version.id) } : undefined))
-    const installed = infos.every(info => info.state === 'installed')
+    const installed = !!row.installed || infos.every(info => info.state === 'installed')
     const state = installed ? 'installed' : [...BUSY, 'failed' as const].find(state => infos.some(info => info.state === state)) ?? 'idle'
     return {
       row, state, installed,

@@ -276,6 +276,7 @@ onDeactivated(() => {
       :hit="model"
       :is-favorite="dlIsInFavorites(model.id)"
       :download-state="getDownloadState(model)"
+      :size-bytes="model.version.file.sizeBytes"
       @details="openModelMeta"
       @toggle-favorite="toggleFavorite"
       @download="handleDownload"

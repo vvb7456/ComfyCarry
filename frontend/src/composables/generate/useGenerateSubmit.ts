@@ -317,7 +317,7 @@ export function useGenerateSubmit(
       negative_prompt: normalizePrompt(state.negative, nOpts),
       width: state.width,
       height: state.height,
-      batch_size: state.batch,
+      batch_size: activeConfig?.batchLocked ? 1 : state.batch,
       seed,
       steps: state.steps,
       cfg: state.cfg,

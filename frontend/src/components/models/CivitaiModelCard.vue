@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CivitaiHit } from '@/composables/useCivitaiSearch'
 import { useCivitaiSettings } from '@/composables/useCivitaiSettings'
-import { fmtCompact } from '@/utils/format'
+import { fmtBytes, fmtCompact } from '@/utils/format'
 import { modelCategoryColor, modelCategoryLabel } from '@/utils/constants'
 import ModelCard from './ModelCard.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -22,6 +22,8 @@ const props = defineProps<{
   isFavorite?: boolean
   /** 'idle' | 'downloading' | 'local' */
   downloadState?: string
+  /** 传入字节数时（如官方模型页），meta 行以模型大小替代下载量 */
+  sizeBytes?: number
 }>()
 
 const emit = defineEmits<{
@@ -75,6 +77,7 @@ const allVersions = computed(() =>
 const versionCount = computed(() => allVersions.value.length)
 
 const downloadCount = computed(() => fmtCompact(props.hit.metrics?.downloadCount || 0))
+const modelSize = computed(() => props.sizeBytes != null ? fmtBytes(props.sizeBytes) : '')
 const dlState = computed<ModelAggregateState>(() => (props.downloadState as ModelAggregateState) || 'idle')
 const { getVersionDownloadInfo, cancelDownload, retryVersion } = useDownloads()
 const { confirm } = useConfirm()
@@ -137,7 +140,8 @@ function handleCardDownload() {
       <Badge :color="badgeColor">{{ badgeLabel }}</Badge>
       <Badge v-if="baseModel" :title="baseModel">{{ baseModel }}</Badge>
       <Badge v-if="versionCount > 1" :title="t('models.civitai.versions_count', { count: versionCount })">v{{ versionCount }}</Badge>
-      <span class="cc-dl-count">
+      <span v-if="modelSize" class="mc-size">{{ modelSize }}</span>
+      <span v-else class="cc-dl-count">
         <MsIcon name="download" size="xs" />
         {{ downloadCount }}
       </span>
@@ -172,5 +176,11 @@ function handleCardDownload() {
   gap: 2px;
   font-size: .75rem;
   color: var(--t2);
+}
+
+.mc-size {
+  font-size: .78rem;
+  color: var(--amber);
+  font-weight: 500;
 }
 </style>
