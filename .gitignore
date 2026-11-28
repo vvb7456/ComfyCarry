@@ -32,7 +32,7 @@ __pycache__/
 .vscode/
 *.bak
 comfycarry-config-test.json
-scripts/comfycarry-windows.json
+comfycarry-windows.json
 .codex
 .wrangler/
 

@@ -46,6 +46,13 @@ docker run -d --name comfycarry --gpus all \
   wget -qO- https://raw.githubusercontent.com/vvb7456/ComfyCarry/main/bootstrap.sh | bash
   ```
 
+### Windows (wslc)
+
+无需安装 Docker Desktop，直接使用 Windows 11 内置的 WSL 原生容器（`wslc`，需 WSL 3.0.5+）。下载 [`comfycarry-windows.bat`](comfycarry-windows.bat) 双击运行即可按向导完成配置并一键启动：
+
+- 支持南京大学国内镜像站 / GHCR / Docker Hub 切换、启动与运行期独立代理、存储盘与内存上限调整、自定义端口及本地模型/图片目录挂载。
+- 支持命令行快捷控制：`comfycarry-windows.bat start | stop | restart | update | logs | config | menu`。
+
 ### Google Colab
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/vvb7456/ComfyCarry/blob/main/ComfyCarry.ipynb)

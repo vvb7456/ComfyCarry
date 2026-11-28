@@ -46,6 +46,13 @@ docker run -d --name comfycarry --gpus all \
   wget -qO- https://raw.githubusercontent.com/vvb7456/ComfyCarry/main/bootstrap.sh | bash
   ```
 
+### Windows (wslc)
+
+Run directly on Windows 11 using built-in WSL Containers (`wslc`, requires WSL 3.0.5+) — no Docker Desktop needed. Download and double-click [`comfycarry-windows.bat`](comfycarry-windows.bat) to complete the interactive setup and launch:
+
+- Supports mirror switching (NJU / GHCR / Docker Hub), separate bootstrap & runtime HTTP proxies, custom storage path and VM memory limit, port mapping, and local model/output folder mounts.
+- CLI shortcuts: `comfycarry-windows.bat start | stop | restart | update | logs | config | menu`.
+
 ### Google Colab
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/vvb7456/ComfyCarry/blob/main/ComfyCarry.ipynb)
