@@ -59,7 +59,7 @@ def _get_build_version() -> dict[str, str]:
                         info[k.strip().lower()] = v.strip()
         except Exception:
             pass
-    if not info.get("commit"):
+    if not info.get("commit") and os.path.exists(os.path.join(SCRIPT_DIR, ".git")):
         try:
             result = subprocess.run(
                 ["git", "rev-parse", "HEAD"], capture_output=True, text=True,

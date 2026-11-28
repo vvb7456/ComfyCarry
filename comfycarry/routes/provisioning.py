@@ -56,28 +56,23 @@ def _template_usable(name: str) -> bool:
     return all((dist / ref.lstrip("/")).is_file() for ref in refs)
 
 
-def _entry_ui_usable() -> bool:
-    """启动 UI 可交付 = index 路由真实可响应 200。
+def _entry_ui_usable(setup_complete: bool | None = None) -> bool:
+    """启动 UI 可交付 = 当前阶段对应的入口模板及声明的静态资源完整可读。
 
-    部署前 index 下发 wizard.html (向导入口), 部署后下发 index.html (主面
-    板) —— wizard_available 的产品含义是"可交付启动 UI 可用"而非"必须仍
-    处于向导" (主控场景 D-07: 客户未完成向导不得撤销交付), 因此按当前
-    setup 阶段校验 index 实际会下发的那个模板, 并真实调用 index 路由。
+    部署前下发 wizard.html (向导入口), 部署后下发 index.html (主面板) ——
+    wizard_available 的产品含义是"可交付启动 UI 可用"而非"必须仍处于向导"
+    (主控场景 D-07: 客户未完成向导不得撤销交付)。
+    不在此调用 frontend.index(), 避免就绪探针触发首页元数据注入的外部查询
+    (版本 / git / 显卡探测等)。
     """
-    from ..routes.frontend import index
-
-    template = "wizard.html" if not config._is_setup_complete() else "index.html"
-    if not _template_usable(template):
-        return False
-    try:
-        resp = index()
-        return getattr(resp, "status_code", 0) == 200
-    except Exception:
-        return False
+    if setup_complete is None:
+        setup_complete = bool(config._is_setup_complete())
+    template = "wizard.html" if not setup_complete else "index.html"
+    return _template_usable(template)
 
 
-def _default_ready_dependency() -> dict:
-    wizard_available = _entry_ui_usable()
+def _default_ready_dependency(setup_complete: bool | None = None) -> dict:
+    wizard_available = _entry_ui_usable(setup_complete)
     return {
         "ready": _reporting_env_complete() and _identity_valid() and wizard_available,
         "wizard_available": wizard_available,
@@ -104,7 +99,11 @@ def clear_ready_dependency() -> None:
 
 @bp.route("/api/provisioning/readiness", methods=["GET"])
 def readiness():
-    state = _ready_dependency() or {}
+    setup_complete = bool(config._is_setup_complete())
+    if _ready_dependency is _default_ready_dependency:
+        state = _default_ready_dependency(setup_complete)
+    else:
+        state = _ready_dependency() or {}
     ready = bool(state.get("ready"))
     wizard_available = bool(state.get("wizard_available"))
     if ready and not wizard_available:
@@ -113,7 +112,7 @@ def readiness():
     body = {
         "ready": ready,
         "wizard_available": wizard_available,
-        "setup_complete": bool(config._is_setup_complete()),
+        "setup_complete": setup_complete,
         "instance_id": _instance_id(),
     }
     return jsonify(body), (200 if ready else 503)

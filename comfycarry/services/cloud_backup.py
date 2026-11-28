@@ -384,34 +384,49 @@ def apply_imported_plugins_on_disk(
 
 
 _cached_gpu_name: str | None = None
+_gpu_probe_attempted: bool = False
+_gpu_name_lock = threading.Lock()
+
+
+def _normalize_gpu_name(raw: str) -> str:
+    return re.sub(r"^(?:NVIDIA\s+)?(?:GeForce\s+|Tesla\s+|Quadro\s+)?", "", raw.strip(), flags=re.I).strip()
 
 
 def short_gpu_name() -> str:
-    global _cached_gpu_name
+    global _cached_gpu_name, _gpu_probe_attempted
     if _cached_gpu_name:
         return _cached_gpu_name
     try:
         from . import system_monitor
-        snap = system_monitor.get_snapshot()
+        snap = system_monitor.get_stats()
         gpus = (snap or {}).get("gpu") or []
         if gpus and gpus[0].get("name"):
-            raw = str(gpus[0]["name"]).strip()
-            name = re.sub(r"^(?:NVIDIA\s+)?(?:GeForce\s+|Tesla\s+|Quadro\s+)?", "", raw, flags=re.I).strip()
+            name = _normalize_gpu_name(str(gpus[0]["name"]))
             if name:
                 _cached_gpu_name = name
                 return name
     except Exception:
         pass
-    try:
-        from .deploy_engine import _detect_gpu_info
-        raw = str(_detect_gpu_info().get("name") or "").strip()
-        if raw:
-            name = re.sub(r"^(?:NVIDIA\s+)?(?:GeForce\s+|Tesla\s+|Quadro\s+)?", "", raw, flags=re.I).strip()
-            if name:
-                _cached_gpu_name = name
-                return name
-    except Exception:
-        pass
+    # _detect_gpu_info 会拉起 `import torch` 子进程，加锁且仅尝试一次，
+    # 防止并发击穿或在无 GPU / CUDA 异常时每次请求重复阻塞。
+    if _gpu_probe_attempted:
+        return ""
+    with _gpu_name_lock:
+        if _cached_gpu_name:
+            return _cached_gpu_name
+        if _gpu_probe_attempted:
+            return ""
+        _gpu_probe_attempted = True
+        try:
+            from .deploy_engine import _detect_gpu_info
+            raw = str(_detect_gpu_info().get("name") or "").strip()
+            if raw:
+                name = _normalize_gpu_name(raw)
+                if name:
+                    _cached_gpu_name = name
+                    return name
+        except Exception:
+            pass
     return ""
 
 

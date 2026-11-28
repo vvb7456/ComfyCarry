@@ -21,6 +21,7 @@ import requests
 log = logging.getLogger(__name__)
 STAGES = ("ENV_INITIALIZING", "SERVICE_STARTING", "READY", "FAILED")
 MAX_LOG_BYTES = 256 * 1024
+LOCAL_READINESS_TIMEOUT = 5
 SECRET_KEY = re.compile(r"token|password|passwd|api.?key|secret|authorization", re.I)
 SECRET_VALUE = re.compile(
     r'''(?i)(\b[\w-]*(?:token|password|passwd|api[_-]?key|secret|authorization)[\w-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:bearer\s+)?[^\s,;]+)'''
@@ -205,17 +206,33 @@ class AgentClient:
     def local_readiness(self):
         if not self.identity:
             return {}
+        started = time.monotonic()
         try:
             port = int(self.environ.get("MANAGER_PORT", "5000"))
-            response = self.http.get(f"http://127.0.0.1:{port}/api/provisioning/readiness", timeout=2, allow_redirects=False)
+            response = self.http.get(
+                f"http://127.0.0.1:{port}/api/provisioning/readiness",
+                timeout=LOCAL_READINESS_TIMEOUT,
+                allow_redirects=False,
+            )
             body = response.json()
             if response.status_code not in {200, 503} or not isinstance(body, dict) or body.get("instance_id") != self.identity:
+                log.warning(
+                    "本机就绪检查返回非预期响应 (%.2fs): HTTP %s",
+                    time.monotonic() - started,
+                    response.status_code,
+                )
                 return {}
             return {
                 "ready": response.status_code == 200 and body.get("ready") is True and body.get("wizard_available") is True,
                 "setup_complete": body.get("setup_complete") if isinstance(body.get("setup_complete"), bool) else None,
             }
-        except (requests.RequestException, ValueError):
+        except (requests.RequestException, ValueError) as exc:
+            log.warning(
+                "本机就绪检查失败 (%.2fs): %s: %s",
+                time.monotonic() - started,
+                type(exc).__name__,
+                exc,
+            )
             return {}
 
     def local_ready(self):
@@ -285,6 +302,7 @@ class AgentClient:
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["run", "event", "enabled"])
     parser.add_argument("--stage", choices=STAGES)
