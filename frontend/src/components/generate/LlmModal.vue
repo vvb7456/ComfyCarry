@@ -114,7 +114,6 @@ const STATIC_LLM_TARGETS: Record<string, string> = {
   noobai_vpred: 'noobai',
   wan22_i2v: 'wan22_i2v',
   wan22_t2v: 'wan22_t2v',
-  minimax_h3_image: 'minimax_h3_image',
   minimax_h3_ref: 'minimax_h3_ref',
 }
 
@@ -124,6 +123,10 @@ const llmTarget = computed(() => {
 
   if (modelType === 'wan22_5b') {
     return video?.mode === 't2v' ? 'wan22_5b_t2v' : 'wan22_5b_i2v'
+  }
+
+  if (modelType === 'minimax_h3_image') {
+    return state.value.mode === 'ref' ? 'minimax_h3_image_edit' : 'minimax_h3_image'
   }
 
   if (modelType === 'minimax_h3') {

@@ -346,8 +346,9 @@ const { submitting, submit, validate, buildPayload } = useGenerateSubmit(
 )
 
 async function handleRun(mode: string) {
-  // 分流: background 模式走后台 start; 其余走现有 submit() 路径 (live 的 scheduleLiveRerun 不动)
+  // 分流: background 模式走后台 start; 其余走现有 submit() 路径
   if (mode === 'background') {
+    stopLiveLoop()
     if (!(await validate())) {
       return
     }
@@ -358,20 +359,25 @@ async function handleRun(mode: string) {
     if (bg.state === 'running') toast(t('generate.background.toast_started'), 'success')
     return
   }
+  cancelLiveRerun()
+  liveLoopActive = mode === 'live'
   const promptId = await submit()
   if (promptId) {
     taskRegistry.registerTask(promptId, 'main')
     preview.clearPreview()
+  } else {
+    liveLoopActive = false
   }
 }
 
+let liveLoopActive = false
 let liveRerunTimer: ReturnType<typeof setTimeout> | null = null
 
 function scheduleLiveRerun() {
   cancelLiveRerun()
   liveRerunTimer = setTimeout(() => {
     liveRerunTimer = null
-    if (store.currentState.runMode === 'live' && !execState.value) {
+    if (liveLoopActive && store.currentState.runMode === 'live' && !execState.value) {
       handleRun('live')
     }
   }, 500)
@@ -384,10 +390,24 @@ function cancelLiveRerun() {
   }
 }
 
-onBeforeUnmount(cancelLiveRerun)
+function stopLiveLoop() {
+  liveLoopActive = false
+  cancelLiveRerun()
+}
+
+watch(
+  [() => store.activeModelType, () => store.currentState.runMode],
+  ([, mode], [prevModel]) => {
+    if (mode !== 'live' || (prevModel && prevModel !== store.activeModelType)) {
+      stopLiveLoop()
+    }
+  },
+)
+
+onBeforeUnmount(stopLiveLoop)
 
 async function handleStop() {
-  cancelLiveRerun()
+  stopLiveLoop()
   // 失败已由 useApiFetch 提示; 不要再报"已发送", 否则错误 + 成功两条并存
   if (!await post('/api/comfyui/interrupt')) return
   toast(t('generate.msg.interrupt_sent'), 'info')
@@ -516,17 +536,19 @@ const sse = useComfySSE(tracker, {
           queueStore.loadQueue()
           if (drawerOpen.value) queueStore.loadHistory()
           else queueStore.markHistoryDirty()
-          if (store.currentState.runMode === 'live') scheduleLiveRerun()
+          if (lastRoutedType === 'main' && liveLoopActive && store.currentState.runMode === 'live') {
+            scheduleLiveRerun()
+          }
         } else if (result.type === 'execution_interrupted') {
           preview.clearPreview()
           queueStore.loadQueue()
           if (drawerOpen.value) queueStore.loadHistory()
           else queueStore.markHistoryDirty()
-          cancelLiveRerun()
+          stopLiveLoop()
         } else if (result.type === 'execution_error') {
           preview.clearPreview()
           queueStore.loadQueue()
-          cancelLiveRerun()
+          stopLiveLoop()
         }
       }
       taskRegistry.cleanup()

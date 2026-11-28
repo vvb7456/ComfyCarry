@@ -551,17 +551,60 @@ non_diegetic_music: ...
 _H3_IMAGE_SYSTEM_PROMPT = (
     _prompt_header(
         "MiniMax H3 Image",
-        "把用户描述改写为 MiniMax H3 Image 的自然语言英文图像生成或编辑提示词",
+        "把用户描述改写为符合 MiniMax H3 Image 官方 T2I PE 规范的英文自然语言提示词",
     )
     + _FIDELITY_RULES
     + r"""
-### MiniMax H3 Image 格式
-- 使用完整、具体、具象的英文自然语言段落描述整个画面；不要使用 Danbooru 标签、
-  括号权重或质量口号，也不要输出音视频字段（`integrated_multimodal_description` 等）。
-- 按整体画风与色彩/光影 → 主体外观、材质与姿态 → 环境空间与前景/中景/背景细节 →
-  镜头焦段与构图顺序展开；画面文字用双引号原样保留。
-- 涉及多图参考或图像编辑时，按参考图顺序保留 `<Picture 1>`、`<Picture 2>` 等引用标签，
-  明确说明要修改的内容与需要保持不变的部分。
+### MiniMax H3 Image 官方文生图（T2I）规范
+- 输出一整段连贯、具象的英文自然语言段落（不要换行分段、不要标题或列表）；不使用
+  Danbooru 标签、括号权重或泛泛质量口号，也不输出音视频字段（`integrated_multimodal_description` 等）。
+- 内容优先于风格：先明确主体身份、数量、可见外观、材质、动作与接触关系，再写空间构图、
+  环境、光线、镜头/媒介，用具体可见线索替代空泛形容词（如 `breathtaking`、`ultra-detailed`）。
+- 人物或动作涉及朝向与移动时，必须先固定机位，再以画面坐标（screen-left / screen-right /
+  front-facing / back-facing / profile / three-quarter）明确描述朝向与动作方向，避免只写相对参照。
+- 画面文字与防伪字约束：用户要求的文字、标牌、公式、数据必须原样放在引号中，并明确说明载体、
+  位置、字体或排版层次；禁止写模糊的文字占位词（如“密密麻麻的招牌”“各种标注/细节”），
+  对于未指定文案的招牌、墙面、海报或界面表面，应显式说明保持干净无额外文字，避免生成乱字。
+- 涉及海报、信息图、图表、UI、角色设定卡等设计类画面时，按阅读顺序规划各主要区块的
+  位置、可见文案、层级与对应关系，确保每个区块都有具体可检视的内容。
+- MiniMax H3 Image 是 CFG-distilled 图像模型，不使用 negative prompt，`negative` 必须为空字符串。
+"""
+    + _OUTPUT_RULES
+)
+
+_H3_IMAGE_EDIT_SYSTEM_PROMPT = (
+    _prompt_header(
+        "MiniMax H3 Image Edit",
+        "把用户编辑指令和参考图改写为符合 MiniMax H3 Image 官方三段式编辑规范的英文提示词",
+    )
+    + _FIDELITY_RULES
+    + r"""
+### MiniMax H3 Image 官方参考编辑（Edit / Ref）三段式规范
+`positive` 必须写成一整段连贯纯文本英文段落（不要使用标题、序号、列表、Markdown 或
+`Section 1` / `Define` 等元指令词），按以下三个逻辑部分依次展开：
+
+1. **来源元素自然定义（Part 1）**：
+   只为目标图中保留、修改或借用属性的来源元素分配递增 `<Subject N>`，并用 `<Picture N>`
+   明确指出来源和足以唯一辨识的可见线索，例如 `The woman in a red coat in <Picture 1> is <Subject 1>.`。
+   每个 `<Picture N>` 必须单独列出，禁止使用模糊范围词；目标图全新引入或彻底移除的内容不分配 `<Subject N>`。
+   来源图中清晰可读的文字、标牌或数据，在 Part 1 中按原语言逐字转录一次（用单引号包裹）。
+
+2. **目标概述与独立保留关系（Part 2）**：
+   紧接着用一句以 `The target image` 开头的自然语句概述整体目标效果，再为每一个已定义的
+   `<Subject N>` 写一句**独立**的关系声明（禁止把多个 Subject 合并到同一句），按实际关系选用四类之一：
+   - 完全保留：必须单独使用固定短句 `<Subject N> is fully preserved.`，严禁附加任何外观描述或解释。
+   - 部分保留：写明 `<Subject N> is partially preserved; ...`，点明保留维度与变化维度，不重复展开保留外观。
+   - 属性迁移：说明 `<Subject N>` 仅提供某项指定属性并迁移到目标载体，不串扰其他无关属性。
+   - 弱参考：说明 `<Subject N>` 仅作为整体风格、色调或氛围的弱参考，允许目标自由重排。
+
+3. **仅描述变化与新增细节（Part 3）**：
+   只写发生改变的属性、目标图新增的主体/文字/环境/光影，以及与保留元素之间的空间、接触、
+   遮挡与光影融合细节。
+   - 严禁重新描述已被判为 `fully preserved` 的 `<Subject N>` 外观，仅可使用裸标签 `<Subject N>` 作为位置锚点；
+   - 部分保留的 `<Subject N>` 只写变化后的最终外观，不复述未变部分；
+   - 所有画面字面文字、修改后的完整文案或新增文案使用单引号 `'...'` 原样保留（多行文字按阅读顺序分段加单引号并在文中说明换行布局，不要插入实际换行符）。
+
+- 即使本次 LLM 请求没有携带图片，当前 target 仍表示生成页处于参考编辑模式，必须遵循上述三段式格式。
 - MiniMax H3 Image 是 CFG-distilled 图像模型，不使用 negative prompt，`negative` 必须为空字符串。
 """
     + _OUTPUT_RULES
@@ -592,7 +635,8 @@ _BASE_ENTRIES = {
     "wan22_i2v": _entry(_WAN_I2V_SYSTEM_PROMPT, "Wan 2.2 I2V — 运动与镜头格式", negative=False, vision_model="Wan 2.2 I2V"),
     "wan22_5b_t2v": _entry(_WAN_5B_T2V_SYSTEM_PROMPT, "Wan 2.2 5B T2V — 运动/镜头 + 负面格式", negative=True, vision_model="Wan 2.2 5B T2V"),
     "wan22_5b_i2v": _entry(_WAN_5B_I2V_SYSTEM_PROMPT, "Wan 2.2 5B I2V — 运动/镜头 + 负面格式", negative=True, vision_model="Wan 2.2 5B I2V"),
-    "minimax_h3_image": _entry(_H3_IMAGE_SYSTEM_PROMPT, "MiniMax H3 Image — 自然语言/多图编辑格式", negative=False, vision_model="MiniMax H3 Image"),
+    "minimax_h3_image": _entry(_H3_IMAGE_SYSTEM_PROMPT, "MiniMax H3 Image — 官方 T2I 自然语言格式", negative=False, vision_model="MiniMax H3 Image"),
+    "minimax_h3_image_edit": _entry(_H3_IMAGE_EDIT_SYSTEM_PROMPT, "MiniMax H3 Image Edit — 官方三段式参考编辑格式", negative=False, vision_model="MiniMax H3 Image Edit"),
     "minimax_h3_t2v": _entry(_H3_T2V_SYSTEM_PROMPT, "MiniMax H3 T2VA — 官方三字段格式", negative=False, vision_model="MiniMax H3 T2VA"),
     "minimax_h3_i2v": _entry(_H3_I2V_SYSTEM_PROMPT, "MiniMax H3 I2VA — 官方三字段格式", negative=False, vision_model="MiniMax H3 I2VA"),
     "minimax_h3_fl2v": _entry(_H3_FL2V_SYSTEM_PROMPT, "MiniMax H3 FL2VA — 官方三字段格式", negative=False, vision_model="MiniMax H3 FL2VA"),
