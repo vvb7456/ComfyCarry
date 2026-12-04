@@ -18,7 +18,7 @@ from ..services.deploy_engine import (
     _detect_gpu_info, _read_prebuilt_info,
 )
 from ..services import wizard_draft
-from ..services.llm_engine import get_llm_config, save_llm_config
+from .agent import AgentConfigError, get_agent_config, save_agent_config
 
 bp = Blueprint("setup", __name__)
 _deploy_submit_lock = threading.Lock()
@@ -41,8 +41,7 @@ def api_setup_state():
     safe = {k: v for k, v in state.items()}
     safe["rclone_config_value"] = ""
     safe["wizard_remotes"] = _draft_safe()
-    llm_config = get_llm_config()
-    safe.update({f"llm_{key}": llm_config[key] for key in ("provider", "api_key", "base_url", "model")})
+    safe["agent_config"] = get_agent_config(mask_secrets=True)
     safe["plugins_available"] = DEFAULT_PLUGINS
     safe["gpu_info"] = _detect_gpu_info()
     safe["detected_image_type"] = "prebuilt" if _read_prebuilt_info() else "unsupported"
@@ -118,12 +117,10 @@ def _apply_deploy_plan(state, data):
     state["wizard_remotes"] = deepcopy(wizard_draft.mirror_names([n for n in mirror_names if n]))
 
 
-def _persist_llm_config(data):
-    save_llm_config({
-        key: data[f"llm_{key}"]
-        for key in ("provider", "api_key", "base_url", "model")
-        if f"llm_{key}" in data
-    })
+def _persist_agent_config(data):
+    agent_cfg = data.get("agent_config")
+    if isinstance(agent_cfg, dict):
+        save_agent_config(agent_cfg, notify=True)
 
 
 def _draft_safe() -> list[dict]:
@@ -244,8 +241,11 @@ def api_setup_deploy():
             if not (state.get("deploy_started") and not state.get("deploy_completed")):
                 return _err("deploy_retry_unavailable", 409, prefix="wizard.err")
         else:
+            try:
+                _persist_agent_config(data)
+            except AgentConfigError as exc:
+                return _err(exc.key, 400, prefix="agent.err", **exc.params)
             _apply_deploy_plan(state, data)
-            _persist_llm_config(data)
         state["deploy_started"] = True
         state["deploy_completed"] = False
         state["deploy_error"] = ""

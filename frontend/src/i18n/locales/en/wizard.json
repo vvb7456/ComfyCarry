@@ -12,7 +12,7 @@
     "Cloud Storage",
     "Directory & Rules",
     "CivitAI",
-    "LLM",
+    "Pi Agent",
     "Plugins",
     "Attention",
     "Confirm"
@@ -124,32 +124,8 @@
     "api_key_hint": "Get it from <a href=\"https://civitai.com/user/account\" target=\"_blank\" style=\"color:var(--ac)\">CivitAI Account Settings</a>, or skip and configure later in ComfyCarry Settings"
   },
   "step6": {
-    "title": "LLM Service",
-    "desc": "Configure LLM service for AI prompt generation and other features",
-    "provider": "Service Provider",
-    "provider_help": "Official entries use preset endpoints; for third-party endpoints, choose the matching custom entry.",
-    "select_provider": "— Select Service Provider —",
-    "openai": "OpenAI",
-    "deepseek": "DeepSeek",
-    "openrouter": "OpenRouter",
-    "anthropic": "Anthropic",
-    "gemini": "Google Gemini",
-    "custom_openai": "Custom (OpenAI Compatible)",
-    "custom_responses": "Custom (OpenAI Responses)",
-    "custom_anthropic": "Custom (Anthropic)",
-    "api_key": "API Key",
-    "api_key_placeholder": "Your API Key",
-    "base_url": "Base URL",
-    "model": "Model",
-    "model_placeholder": "Select or enter a model name",
-    "search_model": "Search models...",
-    "fetch_models": "Fetch Models",
-    "base_url_placeholder_openai": "https://api.example.com/v1",
-    "base_url_placeholder_anthropic": "https://api.example.com (do not include /v1/messages)",
-    "base_url_help_openai": "Enter the API root; do not include /chat/completions or /responses.",
-    "base_url_help_anthropic": "Enter the API root; do not include /v1/messages.",
-    "fetch_fail": "Fetch failed",
-    "request_fail": "Request failed:"
+    "title": "Pi Agent",
+    "desc": "Add model providers and enable models (optional; editable on the Pi Agent page anytime)"
   },
   "step7": {
     "title": "Custom Node Plugins",
@@ -259,10 +235,6 @@
     "civitai": "CivitAI API Key",
     "plugin_count": "Plugin Count",
     "plugins_detail": "{count}",
-    "llm": "LLM Service",
-    "llm_provider": "Service Provider",
-    "llm_api_key": "API Key",
-    "llm_model": "Model",
     "not_configured": "Not Configured",
     "items_set": "Configured {count}",
     "attn": "Attention Backend",
@@ -272,7 +244,11 @@
     "prompt_settings": "Prompt Editor Settings",
     "civitai_nsfw": "CivitAI Browsing",
     "comfyui_args": "ComfyUI Launch Args",
-    "count_items": "{count}"
+    "count_items": "{count}",
+    "agent": "Pi Agent",
+    "agent_model": "Default Model",
+    "agent_endpoints": "Added Providers",
+    "agent_endpoints_count": "{count}"
   },
   "setup": {
     "err": {

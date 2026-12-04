@@ -31,7 +31,6 @@ import HiResPanel from '@/components/generate/HiResPanel.vue'
 import FaceDetailerPanel from '@/components/generate/FaceDetailerPanel.vue'
 import PreprocessModal from '@/components/generate/PreprocessModal.vue'
 import TaggerModal from '@/components/generate/TaggerModal.vue'
-import LlmModal from '@/components/generate/LlmModal.vue'
 import PromptEditorModal from '@/components/generate/PromptEditorModal.vue'
 import RefImageModal from '@/components/generate/RefImageModal.vue'
 import RefMediaPanel from '@/components/generate/RefMediaPanel.vue'
@@ -243,12 +242,10 @@ const {
 })
 
 const {
-  llm,
   embPicker,
   wcManager,
   promptEditorRef,
   showTaggerModal,
-  showLlmModal,
   showPromptEditorModal,
   previewOpen,
   previewIndex,
@@ -266,7 +263,6 @@ const {
   onPreviewClick,
   onPromptTool,
   onTaggerApply,
-  onLlmApply,
   openLoraPicker,
   onLoraToggle,
   onLoraConfirm,
@@ -956,12 +952,6 @@ defineExpose({ handlePreprocessDone, handleTagDone, guideToProblem })
         />
       </template>
     </template>
-
-    <LlmModal
-      v-model="showLlmModal"
-      :llm="llm"
-      @apply="onLlmApply"
-    />
 
     <PromptEditorModal
       v-model="showPromptEditorModal"

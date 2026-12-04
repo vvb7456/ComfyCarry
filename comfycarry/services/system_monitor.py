@@ -113,6 +113,17 @@ def _collect_system() -> dict:
             "percent": mem.percent,
         }
 
+        try:
+            swap = psutil.swap_memory()
+            data["swap"] = {
+                "total": swap.total,
+                "used": swap.used,
+                "free": swap.free,
+                "percent": swap.percent,
+            }
+        except Exception:
+            data["swap"] = {"total": 0, "used": 0, "free": 0, "percent": 0.0}
+
         path = WORKSPACE_DIR if os.path.exists(WORKSPACE_DIR) else "/"
         disk = psutil.disk_usage(path)
         data["disk"] = {

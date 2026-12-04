@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import CollapsibleGroup from '@/components/ui/CollapsibleGroup.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import { useWizardState } from '@/composables/useWizardState'
+import { countConfiguredAgentProviders } from '@/utils/agentConfig'
 import type { WizardConfig } from '@/types/wizard'
 import type { ExportedConfig } from '@/types/config-export'
 import type { IconName } from '@/config/icon-codepoints'
@@ -48,17 +49,6 @@ interface SummarySection {
   rows: SummaryRow[]
   accent?: boolean
   summaryText?: string
-}
-
-const llmProviderLabels: Record<string, string> = {
-  openai: 'OpenAI',
-  deepseek: 'DeepSeek',
-  openrouter: 'OpenRouter',
-  anthropic: 'Anthropic',
-  gemini: 'Google Gemini',
-  custom_openai: t('wizard.step6.custom_openai'),
-  custom_responses: t('wizard.step6.custom_responses'),
-  custom_anthropic: t('wizard.step6.custom_anthropic'),
 }
 
 function configured(v: unknown): SummaryRow['icon'] {
@@ -155,12 +145,27 @@ const sections = computed<SummarySection[]>(() => {
       ],
     },
     {
-      title: t('wizard.summary.llm'),
-      rows: [
-        { label: t('wizard.summary.llm_provider'), value: c.llm_provider ? (llmProviderLabels[c.llm_provider] || c.llm_provider) : t('wizard.summary.skipped'), icon: c.llm_provider ? undefined : 'skip_next', active: !!c.llm_provider },
-        { label: t('wizard.summary.llm_api_key'), value: c.llm_api_key ? t('wizard.summary.configured') : t('wizard.summary.not_configured'), icon: configured(c.llm_api_key), active: !!c.llm_api_key },
-        ...(c.llm_model ? [{ label: t('wizard.summary.llm_model'), value: c.llm_model, active: true }] : []),
-      ],
+      title: t('wizard.summary.agent'),
+      rows: (() => {
+        const ac = c.agent_config
+        const provCount = countConfiguredAgentProviders(ac)
+        const customEp = (ac?.custom_endpoints || []).find(ep => ep.id === ac?.default_provider)
+        const defaultProviderLabel = customEp?.name?.trim() || ac?.default_provider || ''
+        const defaultModelLabel = ac?.default_model
+          ? (defaultProviderLabel ? `${defaultProviderLabel} / ${ac.default_model}` : ac.default_model)
+          : ''
+        return [
+          {
+            label: t('wizard.summary.agent_endpoints'),
+            value: provCount > 0 ? t('wizard.summary.agent_endpoints_count', { count: provCount }) : t('wizard.summary.skipped'),
+            icon: configured(provCount > 0),
+            active: provCount > 0,
+          },
+          ...(defaultModelLabel
+            ? [{ label: t('wizard.summary.agent_model'), value: defaultModelLabel, active: true }]
+            : []),
+        ]
+      })(),
     },
     {
       title: t('wizard.summary.attn'),

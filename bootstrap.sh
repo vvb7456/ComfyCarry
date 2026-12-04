@@ -301,6 +301,7 @@ pm2 delete dashboard 2>/dev/null || true
 if [ -f "$DASHBOARD_DIR/workspace_manager.py" ]; then
     pm2 start "$PYTHON_BIN" --name dashboard \
         --interpreter none \
+        --kill-timeout 5000 \
         --log "$WORKSPACE_DIR/dashboard.log" \
         --merge-logs \
         --time \

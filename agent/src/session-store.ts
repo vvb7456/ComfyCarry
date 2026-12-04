@@ -1,0 +1,582 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  SessionManager,
+  type SessionEntry,
+  type SessionMessageEntry,
+} from "@earendil-works/pi-coding-agent";
+import type { RuntimeEnv } from "./config.js";
+import { normalizeMode, normalizeThinking } from "./config.js";
+import { resolveEffectiveThinkingLevel } from "./thinking.js";
+import { getToolLabel } from "./tools/metadata.js";
+import { getToolCategory } from "./tools/permissions.js";
+import type {
+  AgentConfig,
+  AgentDefaultThinking,
+  AgentMode,
+  AgentThinkingLevel,
+  CatalogModel,
+  SerializedImage,
+  SerializedMessage,
+  SerializedToolCall,
+  SessionMeta,
+  SessionSummary,
+  TreeNodeSummary,
+} from "./types.js";
+
+function extractTextAndImages(content: unknown): {
+  text: string;
+  thinking: string;
+  images: SerializedImage[];
+  toolCalls: SerializedToolCall[];
+} {
+  const textParts: string[] = [];
+  const thinkingParts: string[] = [];
+  const images: SerializedImage[] = [];
+  const toolCalls: SerializedToolCall[] = [];
+
+  if (typeof content === "string") {
+    textParts.push(content);
+  } else if (Array.isArray(content)) {
+    for (const part of content) {
+      if (!part || typeof part !== "object") continue;
+      const p = part as Record<string, unknown>;
+      if (p.type === "text" && typeof p.text === "string") {
+        textParts.push(p.text);
+      } else if (p.type === "thinking" && typeof p.thinking === "string") {
+        thinkingParts.push(p.thinking);
+      } else if (p.type === "image" && typeof p.data === "string") {
+        images.push({
+          data: p.data,
+          mime_type:
+            typeof p.mimeType === "string"
+              ? p.mimeType
+              : typeof p.mime_type === "string"
+                ? p.mime_type
+                : "image/png",
+        });
+      } else if (p.type === "toolCall" && typeof p.id === "string" && typeof p.name === "string") {
+        toolCalls.push({
+          id: p.id,
+          name: p.name,
+          label: getToolLabel(p.name),
+          arguments:
+            p.arguments && typeof p.arguments === "object" && !Array.isArray(p.arguments)
+              ? (p.arguments as Record<string, unknown>)
+              : {},
+          category: getToolCategory(p.name),
+          status: "done",
+        });
+      }
+    }
+  }
+
+  return {
+    text: textParts.join(""),
+    thinking: thinkingParts.join(""),
+    images,
+    toolCalls,
+  };
+}
+
+export function serializeBranchMessages(entries: SessionEntry[]): SerializedMessage[] {
+  const messages: SerializedMessage[] = [];
+  const toolCallLookup = new Map<string, SerializedToolCall>();
+
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const msgEntry = entry as SessionMessageEntry;
+    const msg = msgEntry.message as unknown as Record<string, unknown>;
+    if (!msg || typeof msg !== "object") continue;
+    const role = String(msg.role || "");
+    const timestamp = Number(msg.timestamp || Date.parse(entry.timestamp) || Date.now());
+
+    if (role === "user") {
+      const { text, images } = extractTextAndImages(msg.content);
+      messages.push({
+        id: entry.id,
+        parent_id: entry.parentId ?? null,
+        role: "user",
+        timestamp,
+        text,
+        ...(images.length > 0 ? { images } : {}),
+      });
+    } else if (role === "assistant") {
+      const { text, thinking, images, toolCalls } = extractTextAndImages(msg.content);
+      for (const tc of toolCalls) {
+        toolCallLookup.set(tc.id, tc);
+      }
+      const stopReason = typeof msg.stopReason === "string" ? msg.stopReason : "";
+      const errorMessage = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
+      messages.push({
+        id: entry.id,
+        parent_id: entry.parentId ?? null,
+        role: "assistant",
+        timestamp,
+        text: text || (stopReason === "error" && errorMessage ? `[Error] ${errorMessage}` : ""),
+        ...(thinking ? { thinking } : {}),
+        ...(images.length > 0 ? { images } : {}),
+        ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        ...(stopReason === "aborted" ? { aborted: true } : {}),
+        ...(stopReason === "error" ? { is_error: true } : {}),
+      });
+    } else if (role === "toolResult") {
+      const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId : "";
+      const toolName = typeof msg.toolName === "string" ? msg.toolName : "";
+      const isError = Boolean(msg.isError);
+      const { text, images } = extractTextAndImages(msg.content);
+      const matched = toolCallId ? toolCallLookup.get(toolCallId) : undefined;
+      if (matched) {
+        matched.result = text;
+        if (images.length > 0) {
+          matched.images = images;
+        }
+        matched.is_error = isError;
+        matched.status = isError
+          ? text.includes("用户拒绝")
+            ? "denied"
+            : "error"
+          : "done";
+      } else if (images.length > 0) {
+        // Fallback standalone tool message only when no matching assistant toolCall was found
+        messages.push({
+          id: entry.id,
+          parent_id: entry.parentId ?? null,
+          role: "tool",
+          timestamp,
+          text,
+          images,
+          tool_call_id: toolCallId,
+          tool_name: toolName,
+          is_error: isError,
+        });
+      }
+    }
+  }
+
+  return messages;
+}
+
+export function buildTreeResponse(sm: SessionManager): {
+  leaf_id: string | null;
+  nodes: TreeNodeSummary[];
+} {
+  const leafId = sm.getLeafId();
+  const activeBranch = new Set(sm.getBranch().map((e) => e.id));
+  const entries = sm.getEntries();
+  const entryById = new Map<string, SessionEntry>();
+  for (const e of entries) {
+    entryById.set(e.id, e);
+  }
+
+  // Filter to user-visible tree nodes (skip toolResult, system, and metadata entries)
+  const kept: Array<{ entry: SessionEntry; role: string; preview: string }> = [];
+  const keptIds = new Set<string>();
+  for (const e of entries) {
+    if (e.type !== "message" && e.type !== "branch_summary" && e.type !== "compaction") {
+      continue;
+    }
+    let role: string = e.type;
+    let preview = "";
+    if (e.type === "message") {
+      const msg = (e as SessionMessageEntry).message as unknown as Record<string, unknown>;
+      role = String(msg?.role || "message");
+      if (role === "toolResult" || role === "system") continue;
+      const { text, toolCalls } = extractTextAndImages(msg?.content);
+      preview =
+        text.trim() ||
+        (toolCalls.length > 0 ? `[调用工具: ${toolCalls.map((t) => t.name).join(", ")}]` : "");
+    } else if (e.type === "branch_summary") {
+      preview = String((e as unknown as Record<string, unknown>).summary || "分支摘要");
+    } else if (e.type === "compaction") {
+      preview = "上下文压缩检查点";
+    }
+    if (preview.length > 120) {
+      preview = `${preview.slice(0, 120)}...`;
+    }
+    kept.push({ entry: e, role, preview });
+    keptIds.add(e.id);
+  }
+
+  // Collapse each kept node's parent_id upward to its nearest kept ancestor
+  const resolveKeptParent = (startParentId: string | null | undefined): string | null => {
+    let cur = startParentId ?? null;
+    const visited = new Set<string>();
+    while (cur && !visited.has(cur)) {
+      if (keptIds.has(cur)) return cur;
+      visited.add(cur);
+      cur = entryById.get(cur)?.parentId ?? null;
+    }
+    return null;
+  };
+
+  const collapsedParentById = new Map<string, string | null>();
+  const childCounts = new Map<string, number>();
+  for (const item of kept) {
+    const parentId = resolveKeptParent(item.entry.parentId);
+    collapsedParentById.set(item.entry.id, parentId);
+    if (parentId) {
+      childCounts.set(parentId, (childCounts.get(parentId) || 0) + 1);
+    }
+  }
+
+  const nodes: TreeNodeSummary[] = kept.map(({ entry: e, role, preview }) => {
+    const label = sm.getLabel(e.id);
+    return {
+      id: e.id,
+      parent_id: collapsedParentById.get(e.id) ?? null,
+      type: e.type,
+      timestamp: e.timestamp,
+      role,
+      preview,
+      ...(label ? { label } : {}),
+      is_on_active_branch: activeBranch.has(e.id),
+      children_count: childCounts.get(e.id) || 0,
+    };
+  });
+
+  return { leaf_id: leafId, nodes };
+}
+
+export class SessionStore {
+  private readonly env: RuntimeEnv;
+  private readonly sessionsDir: string;
+  private readonly indexPath: string;
+  private index = new Map<string, SessionMeta>();
+
+  constructor(env: RuntimeEnv) {
+    this.env = env;
+    this.sessionsDir = path.join(env.dataDir, "sessions");
+    this.indexPath = path.join(env.dataDir, "sessions_index.json");
+  }
+
+  init(): void {
+    fs.mkdirSync(this.sessionsDir, { recursive: true });
+    this.loadIndex();
+  }
+
+  getSessionsDir(): string {
+    return this.sessionsDir;
+  }
+
+  getSessionCount(): number {
+    return this.index.size;
+  }
+
+  private loadIndex(): void {
+    this.index.clear();
+    try {
+      if (fs.existsSync(this.indexPath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.indexPath, "utf8")) as unknown[];
+        if (Array.isArray(parsed)) {
+          for (const raw of parsed) {
+            if (!raw || typeof raw !== "object") continue;
+            const item = raw as Record<string, unknown>;
+            if (typeof item.id === "string" && typeof item.file === "string" && item.file) {
+              const now = new Date().toISOString();
+              const leafId =
+                typeof item.leaf_id === "string"
+                  ? item.leaf_id
+                  : item.leaf_id === null
+                    ? null
+                    : undefined;
+              const messageCount =
+                typeof item.message_count === "number" &&
+                Number.isFinite(item.message_count) &&
+                item.message_count >= 0
+                  ? Math.floor(item.message_count)
+                  : undefined;
+              this.index.set(item.id, {
+                id: item.id,
+                title: typeof item.title === "string" && item.title ? item.title : "新对话",
+                title_customized: Boolean(item.title_customized),
+                file: item.file,
+                created_at: typeof item.created_at === "string" ? item.created_at : now,
+                updated_at: typeof item.updated_at === "string" ? item.updated_at : now,
+                mode: normalizeMode(item.mode, "default"),
+                provider: typeof item.provider === "string" ? item.provider : "",
+                model: typeof item.model === "string" ? item.model : "",
+                thinking: normalizeThinking(item.thinking, "off"),
+                ...(leafId !== undefined ? { leaf_id: leafId } : {}),
+                ...(messageCount !== undefined ? { message_count: messageCount } : {}),
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Rebuild index if corrupt
+    }
+
+    // Reconcile any .jsonl session files present on disk that aren't in index
+    try {
+      for (const name of fs.readdirSync(this.sessionsDir)) {
+        if (!name.endsWith(".jsonl")) continue;
+        const fullPath = path.join(this.sessionsDir, name);
+        const already = Array.from(this.index.values()).some((m) => m.file === fullPath);
+        if (already) continue;
+        try {
+          const sm = SessionManager.open(fullPath, this.sessionsDir);
+          const id = sm.getSessionId();
+          const stat = fs.statSync(fullPath);
+          this.index.set(id, {
+            id,
+            title: sm.getSessionName() || "新对话",
+            title_customized: false,
+            file: fullPath,
+            created_at: stat.birthtime.toISOString(),
+            updated_at: stat.mtime.toISOString(),
+            mode: "default",
+            provider: "",
+            model: "",
+            thinking: "off",
+            leaf_id: sm.getLeafId(),
+            message_count: serializeBranchMessages(sm.getBranch()).length,
+          });
+        } catch {
+          // Skip invalid jsonl
+        }
+      }
+    } catch {
+      // ignore
+    }
+    this.saveIndex();
+  }
+
+  private saveIndex(): void {
+    try {
+      fs.mkdirSync(this.env.dataDir, { recursive: true });
+      const list = Array.from(this.index.values());
+      const tmp = `${this.indexPath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(list, null, 2), "utf8");
+      fs.renameSync(tmp, this.indexPath);
+    } catch {
+      // ignore
+    }
+  }
+
+  createSession(
+    cfg: AgentConfig,
+    opts?: {
+      title?: string;
+      mode?: AgentMode;
+      provider?: string;
+      model?: string;
+      thinking?: AgentDefaultThinking;
+    },
+    resolvedModel?: Pick<
+      CatalogModel,
+      "provider" | "id" | "reasoning" | "thinking_levels" | "thinking_can_disable"
+    >
+  ): { meta: SessionMeta; manager: SessionManager } {
+    fs.mkdirSync(this.sessionsDir, { recursive: true });
+    const id = crypto.randomUUID();
+    const sm = SessionManager.create(this.env.workspaceRoot, this.sessionsDir, { id });
+    const sessionFile = sm.getSessionFile() || path.join(this.sessionsDir, `${id}.jsonl`);
+    const now = new Date().toISOString();
+    const title = (opts?.title || "").trim() || "新对话";
+
+    // Ensure session header is persisted immediately so open() works even before first message
+    sm.appendSessionInfo(title);
+
+    const provider = (opts?.provider?.trim() || resolvedModel?.provider || cfg.default_provider || "").trim();
+    const model = (opts?.model?.trim() || resolvedModel?.id || cfg.default_model || "").trim();
+    const thinking = resolveEffectiveThinkingLevel({
+      requested: opts?.thinking,
+      configDefault: cfg.default_thinking,
+      model: resolvedModel,
+    });
+
+    const meta: SessionMeta = {
+      id: sm.getSessionId(),
+      title,
+      title_customized: false,
+      file: sessionFile,
+      created_at: now,
+      updated_at: now,
+      mode: normalizeMode(opts?.mode, cfg.default_mode),
+      provider,
+      model,
+      thinking,
+      leaf_id: sm.getLeafId(),
+      message_count: 0,
+    };
+    this.index.set(meta.id, meta);
+    this.saveIndex();
+    return { meta, manager: sm };
+  }
+
+  getMeta(sessionId: string): SessionMeta | undefined {
+    return this.index.get(sessionId);
+  }
+
+  openManager(sessionId: string): SessionManager | undefined {
+    const meta = this.index.get(sessionId);
+    if (!meta) return undefined;
+    if (!fs.existsSync(meta.file)) {
+      const sm = SessionManager.create(this.env.workspaceRoot, this.sessionsDir, { id: meta.id });
+      meta.file = sm.getSessionFile() || meta.file;
+      sm.appendSessionInfo(meta.title);
+      meta.leaf_id = sm.getLeafId();
+      meta.message_count = 0;
+      this.saveIndex();
+      return sm;
+    }
+    const sm = SessionManager.open(meta.file, this.sessionsDir);
+    if (meta.leaf_id === null) {
+      sm.resetLeaf();
+    } else if (typeof meta.leaf_id === "string" && meta.leaf_id && sm.getEntry(meta.leaf_id)) {
+      sm.branch(meta.leaf_id);
+    }
+    return sm;
+  }
+
+  updateMeta(
+    sessionId: string,
+    patch: Partial<
+      Pick<
+        SessionMeta,
+        "title" | "title_customized" | "mode" | "provider" | "model" | "thinking" | "leaf_id" | "message_count"
+      >
+    >
+  ): SessionMeta | undefined {
+    const existing = this.index.get(sessionId);
+    if (!existing) return undefined;
+    if (typeof patch.title === "string" && patch.title.trim()) {
+      existing.title = patch.title.trim().slice(0, 120);
+    }
+    if (typeof patch.title_customized === "boolean") {
+      existing.title_customized = patch.title_customized;
+    }
+    if (patch.mode !== undefined) {
+      existing.mode = normalizeMode(patch.mode, existing.mode);
+    }
+    if (typeof patch.provider === "string") {
+      existing.provider = patch.provider.trim();
+    }
+    if (typeof patch.model === "string") {
+      existing.model = patch.model.trim();
+    }
+    if (patch.thinking !== undefined) {
+      existing.thinking = normalizeThinking(patch.thinking, existing.thinking);
+    }
+    if (patch.leaf_id !== undefined) {
+      existing.leaf_id = patch.leaf_id;
+    }
+    if (
+      typeof patch.message_count === "number" &&
+      Number.isFinite(patch.message_count) &&
+      patch.message_count >= 0
+    ) {
+      existing.message_count = Math.floor(patch.message_count);
+    }
+    existing.updated_at = new Date().toISOString();
+    this.index.set(sessionId, existing);
+    this.saveIndex();
+    return existing;
+  }
+
+  syncSessionState(
+    sessionId: string,
+    sm: SessionManager,
+    opts?: { touch?: boolean }
+  ): SessionMeta | undefined {
+    const existing = this.index.get(sessionId);
+    if (!existing) return undefined;
+    existing.leaf_id = sm.getLeafId();
+    existing.message_count = serializeBranchMessages(sm.getBranch()).length;
+    if (opts?.touch !== false) {
+      existing.updated_at = new Date().toISOString();
+    }
+    this.index.set(sessionId, existing);
+    this.saveIndex();
+    return existing;
+  }
+
+  updateLeafId(sessionId: string, leafId: string | null): void {
+    const existing = this.index.get(sessionId);
+    if (!existing || existing.leaf_id === leafId) return;
+    existing.leaf_id = leafId;
+    this.index.set(sessionId, existing);
+    this.saveIndex();
+  }
+
+  setAutoGeneratedTitle(sessionId: string, title: string): SessionMeta | undefined {
+    const existing = this.index.get(sessionId);
+    if (!existing || existing.title_customized) return undefined;
+    const cleaned = title.trim().slice(0, 120);
+    if (!cleaned) return undefined;
+    existing.title = cleaned;
+    existing.title_customized = false;
+    this.index.set(sessionId, existing);
+    this.saveIndex();
+    return existing;
+  }
+
+  touch(sessionId: string, autoTitleFromText?: string): void {
+    const existing = this.index.get(sessionId);
+    if (!existing) return;
+    if (
+      !existing.title_customized &&
+      autoTitleFromText &&
+      (existing.title === "新对话" || existing.title === "New Chat" || !existing.title)
+    ) {
+      const cleaned = autoTitleFromText.replace(/\s+/g, " ").trim();
+      if (cleaned) {
+        existing.title = cleaned.length > 36 ? `${cleaned.slice(0, 36)}…` : cleaned;
+        existing.title_customized = false;
+      }
+    }
+    existing.updated_at = new Date().toISOString();
+    this.index.set(sessionId, existing);
+    this.saveIndex();
+  }
+
+  deleteSession(sessionId: string): boolean {
+    const existing = this.index.get(sessionId);
+    if (!existing) return false;
+    this.index.delete(sessionId);
+    try {
+      if (fs.existsSync(existing.file)) {
+        fs.unlinkSync(existing.file);
+      }
+    } catch {
+      // ignore
+    }
+    this.saveIndex();
+    return true;
+  }
+
+  listSessions(isRunningFn: (id: string) => boolean): SessionSummary[] {
+    const items: SessionSummary[] = [];
+    let indexDirty = false;
+    for (const meta of this.index.values()) {
+      let messageCount = meta.message_count;
+      if (typeof messageCount !== "number" || !Number.isFinite(messageCount) || messageCount < 0) {
+        messageCount = 0;
+        try {
+          if (fs.existsSync(meta.file)) {
+            const sm = this.openManager(meta.id);
+            if (sm) {
+              messageCount = serializeBranchMessages(sm.getBranch()).length;
+            }
+          }
+        } catch {
+          // ignore
+        }
+        meta.message_count = messageCount;
+        indexDirty = true;
+      }
+      items.push({
+        ...meta,
+        running: isRunningFn(meta.id),
+        message_count: messageCount,
+      });
+    }
+    if (indexDirty) {
+      this.saveIndex();
+    }
+    return items.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  }
+}

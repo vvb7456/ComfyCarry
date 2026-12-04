@@ -3,12 +3,7 @@
 // 导入按「有则应用」语义逐字段探测, 所有字段可选。
 
 import type { SyncRule } from './sync'
-
-export interface LlmProviderKeys {
-  api_key?: string
-  base_url?: string
-  model?: string
-}
+import type { AgentConfig } from './agent'
 
 /** 收藏模型条目 (civitai_favorites 行, all_versions_json 已反序列化) */
 export interface FavoriteExportItem {
@@ -60,11 +55,7 @@ export interface ExportedConfig {
   ssh_keys?: string[]
   ssh_pw_follow?: boolean
   cf_protocol?: string
-  llm_provider?: string
-  llm_temperature?: number
-  llm_max_tokens?: number
-  llm_stream?: boolean
-  llm_provider_keys?: Record<string, LlmProviderKeys>
+  agent_config?: AgentConfig
   prompt_settings?: Record<string, unknown>
   civitai_nsfw_level?: number
   civitai_nsfw_blur?: boolean

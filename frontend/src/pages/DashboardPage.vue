@@ -139,6 +139,8 @@ async function svcAction(name: string, action: string) {
   let res
   if (name === 'sync-worker') {
     res = await post(`/api/sync/worker/${action}`)
+  } else if (name === 'agent') {
+    res = await post(`/api/agent/${action}`)
   } else {
     res = await post(`/api/services/${name}/${action}`)
   }
@@ -345,7 +347,7 @@ const tunnelSvcStatusText = computed(() => {
   return t('dashboard.services.stopped')
 })
 
-const svcOrder = ['comfy', 'cf-tunnel', 'jupyter', 'sync-worker', 'dashboard']
+const svcOrder = ['comfy', 'cf-tunnel', 'jupyter', 'agent', 'sync-worker', 'dashboard']
 
 // 蓝绿切换后活跃 cloudflared 进程名会在 cf-tunnel / cf-tunnel-next 之间轮换,
 // 两者归一化到同一"隧道槽位", 但保留进程真实名 (服务行动作按真实名下发)。

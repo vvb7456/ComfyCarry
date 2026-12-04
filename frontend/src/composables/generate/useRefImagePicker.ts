@@ -5,7 +5,7 @@ import { errorMessage } from '@/utils/errorMessage'
 
 /**
  * 参考图上传区统一的 accept 白名单 (FileUploadZone 的 accept prop)。
- * 图生图 / ControlNet / 视频起始画面 / 预处理 / 打标 / LLM 六处共用一份,
+ * 图生图 / ControlNet / 视频起始画面 / 预处理 / 打标五处共用一份,
  * 以免加格式时漏改其中某一处。
  */
 export const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/bmp'

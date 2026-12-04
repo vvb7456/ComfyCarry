@@ -41,6 +41,11 @@ const router = createRouter({
       component: () => import('@/pages/JupyterPage.vue'),
     },
     {
+      path: '/agent',
+      name: 'agent',
+      component: () => import('@/pages/AgentPage.vue'),
+    },
+    {
       path: '/sync',
       name: 'sync',
       component: () => import('@/pages/SyncPage.vue'),

@@ -17,7 +17,7 @@ import zhGenerate from './locales/zh-CN/generate.json'
 import zhWizard from './locales/zh-CN/wizard.json'
 import zhPromptLibrary from './locales/zh-CN/prompt-library.json'
 import zhAuth from './locales/zh-CN/auth.json'
-import zhLlm from './locales/zh-CN/llm.json'
+import zhAgent from './locales/zh-CN/agent.json'
 
 import enCommon from './locales/en/common.json'
 import enNav from './locales/en/nav.json'
@@ -36,7 +36,7 @@ import enGenerate from './locales/en/generate.json'
 import enWizard from './locales/en/wizard.json'
 import enPromptLibrary from './locales/en/prompt-library.json'
 import enAuth from './locales/en/auth.json'
-import enLlm from './locales/en/llm.json'
+import enAgent from './locales/en/agent.json'
 
 function detectLanguage(): string {
   const stored = localStorage.getItem('lang')
@@ -56,7 +56,7 @@ const i18n = createI18n({
       plugins: zhPlugins, tunnel: zhTunnel, jupyter: zhJupyter, sync: zhSync,
       ssh: zhSsh, settings: zhSettings, generate: zhGenerate,
       wizard: zhWizard, 'prompt-library': zhPromptLibrary,
-      auth: zhAuth, llm: zhLlm, setup: { err: zhWizard.setup.err },
+      auth: zhAuth, agent: zhAgent, setup: { err: zhWizard.setup.err },
     },
     en: {
       common: enCommon, nav: enNav, dashboard: enDashboard,
@@ -64,7 +64,7 @@ const i18n = createI18n({
       plugins: enPlugins, tunnel: enTunnel, jupyter: enJupyter, sync: enSync,
       ssh: enSsh, settings: enSettings, generate: enGenerate,
       wizard: enWizard, 'prompt-library': enPromptLibrary,
-      auth: enAuth, llm: enLlm, setup: { err: enWizard.setup.err },
+      auth: enAuth, agent: enAgent, setup: { err: enWizard.setup.err },
     },
   },
 })

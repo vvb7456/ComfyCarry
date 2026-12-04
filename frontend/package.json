@@ -13,9 +13,11 @@
     "@floating-ui/vue": "^2.0.1",
     "i18next": "^24.2.2",
     "pinia": "^3.0.4",
+    "shiki": "^4.6.0",
     "vue": "^3.5.31",
     "vue-i18n": "^11.3.0",
-    "vue-router": "^4.6.4"
+    "vue-router": "^4.6.4",
+    "vue-stream-markdown": "^2.2.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.4",

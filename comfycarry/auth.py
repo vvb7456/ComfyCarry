@@ -70,7 +70,11 @@ def register_auth_middleware(app):
         "/api/settings/import-config",     # 配置导入
         "/api/tunnel/validate",            # Tunnel 验证 (Wizard Step 2)
         "/api/tunnel/public/status",       # 公共节点容量 (Wizard Step 2)
-        "/api/llm/models",                 # LLM 模型列表 (Wizard Step 6)
+        "/api/agent/models",               # AI 助手模型目录 (Wizard Step 6)
+        "/api/agent/custom-models",        # AI 助手自定义端点拉取模型 (Wizard Step 6)
+        "/api/agent/test",                 # AI 助手连通性测试 (Wizard Step 6)
+        "/api/agent/config",               # AI 助手配置读写 (Wizard Step 6)
+        "/api/agent/health",               # AI 助手健康状态 (Wizard Step 6)
         "/api/sync/remotes/oauth/start",   # OAuth authorize 启动 (Wizard Step 4)
         "/api/sync/remotes/oauth/status",  # OAuth 状态轮询
         "/api/sync/remotes/oauth/paste",   # OAuth 回调 URL 提交
@@ -100,8 +104,17 @@ def register_auth_middleware(app):
         "/api/setup/remotes/",
     )
 
+    _LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
+
     @app.before_request
     def check_auth():
+        # 内置 Node Agent 仅限本机回环 + 内存内部令牌放行 (独立于面板 API Key,
+        # 面板重置 API Key 或向导未完成阶段均不影响内置 Agent 调回 5000)
+        internal_token = request.headers.get("X-Agent-Internal-Token") or ""
+        if internal_token and (request.remote_addr or "") in _LOOPBACK_ADDRS:
+            from .services import agent_serve
+            if agent_serve.verify_internal_token(internal_token):
+                return
         # 托管开通交付验收探针: 无面板会话凭据的外网 GET, 与 /api/version
         # 同级豁免; 仅精确路径 + GET, POST/子路径/其他方法一律走正常鉴权。
         # 放在 setup 判断之前, 部署前后均可达 (不受 setup 503/重定向影响)。

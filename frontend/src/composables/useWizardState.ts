@@ -7,7 +7,14 @@ import type {
 } from '@/types/wizard'
 import { resetRcloneState } from './wizardRcloneState'
 import { errorMessage } from '@/utils/errorMessage'
+import { normalizeAgentConfig } from '@/utils/agentConfig'
 import type { ExportedConfig } from '@/types/config-export'
+import { createDefaultAgentConfig, type AgentConfig } from '@/types/agent'
+
+function normalizeImportedAgentConfig(raw: Partial<AgentConfig>): AgentConfig {
+  const cloned = JSON.parse(JSON.stringify(raw)) as Partial<AgentConfig>
+  return normalizeAgentConfig(cloned)
+}
 
 const TOTAL_STEPS = 10
 
@@ -28,10 +35,7 @@ function createDefaultConfig(): WizardConfig {
     ssh_keys: [],
     wizard_sync_rules: [],
     wizard_remotes: [],
-    llm_provider: '',
-    llm_api_key: '',
-    llm_base_url: '',
-    llm_model: '',
+    agent_config: createDefaultAgentConfig(),
   }
 }
 
@@ -192,10 +196,9 @@ export function useWizardState() {
     config.comfyui_args = state.comfyui_args || ''
     if (state.ssh_pw_follow !== undefined) config.ssh_pw_follow = state.ssh_pw_follow
     if (state.ssh_keys) config.ssh_keys = state.ssh_keys
-    if (state.llm_provider) config.llm_provider = state.llm_provider
-    if (state.llm_api_key) config.llm_api_key = state.llm_api_key
-    if (state.llm_base_url) config.llm_base_url = state.llm_base_url
-    if (state.llm_model) config.llm_model = state.llm_model
+    if (state.agent_config) {
+      config.agent_config = normalizeImportedAgentConfig(state.agent_config)
+    }
     if (state._imported_sync_rules) {
       config._imported_sync_rules = true
       config._imported_sync_rules_count = state._imported_sync_rules_count || 0
@@ -315,14 +318,9 @@ export function useWizardState() {
     if (copy.tunnel_mode === 'custom') { config.tunnel_mode = 'custom'; appliedCount++ }
     if (copy.ssh_pw_follow !== undefined) config.ssh_pw_follow = copy.ssh_pw_follow
     if (copy.ssh_keys) config.ssh_keys = copy.ssh_keys
-    if (copy.llm_provider) {
-      config.llm_provider = copy.llm_provider; appliedCount++
-      const provKeys = copy.llm_provider_keys?.[copy.llm_provider]
-      if (provKeys) {
-        config.llm_api_key = provKeys.api_key || ''
-        config.llm_base_url = provKeys.base_url || ''
-        config.llm_model = provKeys.model || ''
-      }
+    if (copy.agent_config) {
+      config.agent_config = normalizeImportedAgentConfig(copy.agent_config)
+      appliedCount++
     }
     // 与设置页导入对齐: 运行时配置与数据类字段不在向导表单中编辑,
     // 由部署时整份转发给 /api/settings/import-config 落库, 这里只统计与展示。

@@ -47,7 +47,7 @@ RUN apt-get update -qq && \
         cuda-minimal-build-13-0=13.0.0-1 \
         wget gawk \
         python3.13 python3.13-dev python3.13-venv \
-        git git-lfs aria2 jq ffmpeg unzip tar gzip rsync \
+        git git-lfs aria2 jq ffmpeg unzip tar gzip rsync ripgrep fd-find \
         libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 \
         build-essential cmake pkg-config \
         libjpeg-dev libpng-dev libtiff-dev \
@@ -60,7 +60,7 @@ RUN apt-get update -qq && \
 # Rclone 使用官方稳定版，避免 Ubuntu 仓库旧版本的 OneDrive multipart 问题。
 RUN curl -fsSL https://rclone.org/install.sh | bash
 
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
+RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && \
     apt-get install -y --no-install-recommends nodejs && \
     npm install -g pm2 && \
     apt-get clean && \
@@ -97,9 +97,6 @@ RUN ln -s /usr/bin/python3.13 /usr/local/bin/python3 && \
         hf_transfer && \
     python3.13 -m pip install --ignore-installed \
         flask flask-cors requests websocket-client && \
-    python3.13 -m pip install \
-        'openai==1.109.1' 'anthropic==0.46.0' 'google-genai==1.75.0' \
-        'pydantic>=2.0,<3' 'httpx>=0.27,<1' && \
     python3.13 -m pip install \
         jupyterlab notebook==7.4.2 ipywidgets jupyter-archive \
         jupyterlab-language-pack-zh-CN

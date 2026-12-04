@@ -10,6 +10,8 @@ import { useGenerateStore } from '@/stores/generate'
 import { useDownloadsStore } from '@/stores/downloads'
 import { useGenerateQueueStore } from '@/stores/generateQueue'
 import { useBackgroundRunStore } from '@/stores/backgroundRun'
+import { useAgentStore } from '@/stores/agent'
+import { registerGenerateExecutor, type DetailedSubmitResult, type GenerateReadyState } from '@/services/agentBridge'
 import { useProductTour } from '@/composables/useProductTour'
 import { useGenerateOptions } from '@/composables/generate/useGenerateOptions'
 import { useComfyGate } from '@/composables/generate/useComfyGate'
@@ -46,6 +48,7 @@ const { toast } = useToast()
 const { post } = useApiFetch()
 const store = useGenerateStore()
 const queueStore = useGenerateQueueStore()
+const agentStore = useAgentStore()
 // 后台运行 store: frozen 真相在服务端, 不是本地 ref
 const bg = useBackgroundRunStore()
 const frozen = computed(() => bg.state === 'running')
@@ -227,27 +230,37 @@ onDeactivated(() => {
   clearTourAutoTimer()
 })
 
-const tourSteps = computed<TourStep[]>(() => [
-  { title: t('generate.tour.steps.welcome.title'), body: t('generate.tour.steps.welcome.body') },
-  { target: '[data-tour="gen-arch"]', placement: 'bottom',
-    title: t('generate.tour.steps.task.title'), body: t('generate.tour.steps.task.body') },
-  { target: '[data-tour="gen-prompt-body"]', placement: 'bottom',
-    title: t('generate.tour.steps.prompt.title'), body: t('generate.tour.steps.prompt.body') },
-  { target: '[data-tour="gen-prompt-tools"]', placement: 'bottom',
-    title: t('generate.tour.steps.prompt_tools.title'), body: t('generate.tour.steps.prompt_tools.body') },
-  { target: '[data-tour="gen-basic"], [data-tour="gen-dep"]', placement: 'bottom',
-    title: t('generate.tour.steps.basic.title'), body: t('generate.tour.steps.basic.body') },
-  { target: '[data-tour="gen-advanced"]', placement: 'top',
-    title: t('generate.tour.steps.advanced.title'), body: t('generate.tour.steps.advanced.body') },
-  { target: '[data-tour="gen-modules"]', placement: 'top',
-    title: t('generate.tour.steps.modules.title'), body: t('generate.tour.steps.modules.body') },
-  { target: '[data-tour="gen-run"]', placement: 'bottom',
-    title: t('generate.tour.steps.run.title'), body: t('generate.tour.steps.run.body') },
-  { target: '[data-tour="gen-preview"]', placement: 'left',
-    title: t('generate.tour.steps.preview.title'), body: t('generate.tour.steps.preview.body') },
-  { target: '[data-tour="gen-queue"]', placement: 'bottom',
-    title: t('generate.tour.steps.queue.title'), body: t('generate.tour.steps.queue.body') },
-])
+const tourSteps = computed<TourStep[]>(() => {
+  const isNatural = store.currentConfig.promptStyle === 'natural'
+  const steps: TourStep[] = [
+    { title: t('generate.tour.steps.welcome.title'), body: t('generate.tour.steps.welcome.body') },
+    { target: '[data-tour="gen-arch"]', placement: 'bottom',
+      title: t('generate.tour.steps.task.title'), body: t('generate.tour.steps.task.body') },
+    { target: '[data-tour="gen-prompt-body"]', placement: 'bottom',
+      title: t('generate.tour.steps.prompt.title'), body: t('generate.tour.steps.prompt.body') },
+  ]
+  if (!isNatural) {
+    steps.push({
+      target: '[data-tour="gen-prompt-tools"]', placement: 'bottom',
+      title: t('generate.tour.steps.prompt_tools.title'), body: t('generate.tour.steps.prompt_tools.body'),
+    })
+  }
+  steps.push(
+    { target: '[data-tour="gen-basic"], [data-tour="gen-dep"]', placement: 'bottom',
+      title: t('generate.tour.steps.basic.title'), body: t('generate.tour.steps.basic.body') },
+    { target: '[data-tour="gen-advanced"]', placement: 'top',
+      title: t('generate.tour.steps.advanced.title'), body: t('generate.tour.steps.advanced.body') },
+    { target: '[data-tour="gen-modules"]', placement: 'top',
+      title: t('generate.tour.steps.modules.title'), body: t('generate.tour.steps.modules.body') },
+    { target: '[data-tour="gen-run"]', placement: 'bottom',
+      title: t('generate.tour.steps.run.title'), body: t('generate.tour.steps.run.body') },
+    { target: '[data-tour="gen-preview"]', placement: 'left',
+      title: t('generate.tour.steps.preview.title'), body: t('generate.tour.steps.preview.body') },
+    { target: '[data-tour="gen-queue"]', placement: 'bottom',
+      title: t('generate.tour.steps.queue.title'), body: t('generate.tour.steps.queue.body') },
+  )
+  return steps
+})
 
 function onTourClose(_reason: 'skip' | 'finish') {}
 
@@ -281,12 +294,24 @@ function scheduleTourAuto() {
     tourAutoTimer = null
     // frozen 时机上后于 gate ready (后台运行先起): 触发瞬间再判一次
     if (gate.state.value !== 'ready' || frozen.value || tour.isDone.value || tourAutoFired) return
+    // AI 接管界面期间禁止弹出导览遮罩 (z-index 10100 会盖住 AI 浮窗与接管条)
+    if (agentStore.isTakeoverActive) return
     // 抽屉开着时不弹 (URL ?panel=queue 直达场景), 避免遮罩与抽屉叠层
     if (drawerOpen.value) return
     tourAutoFired = true
     tour.start()
   }, 600)
 }
+
+watch(
+  () => agentStore.isTakeoverActive,
+  (active) => {
+    if (active) {
+      clearTourAutoTimer()
+      if (tour.active.value) tour.stop()
+    }
+  },
+)
 
 watch(
   () => gate.state.value,
@@ -339,11 +364,129 @@ const execState = computed(() => tracker.state.value)
 const taskRegistry = useTaskRegistry()
 const preview = useGeneratePreview()
 
-const { submitting, submit, validate, buildPayload } = useGenerateSubmit(
+const { submitting, submit, submitDetailed, validate, validateDetailed, buildPayload } = useGenerateSubmit(
   execState,
   options,
   () => void activeTabRef()?.guideToProblem(),
 )
+
+function getReadyState(): GenerateReadyState {
+  const gs = gate.state.value
+  const ready = gs === 'ready' && optionsReady.value && !stateFailed.value
+  let reason: string | undefined
+  if (stateFailed.value) reason = t('generate.gate.state_failed_title')
+  else if (gs === 'offline') reason = t('generate.preview.offline_title')
+  else if (gs === 'starting') reason = t('generate.gate.starting')
+  else if (gs === 'error') reason = t('generate.gate.backend_error')
+  return {
+    ready,
+    gateState: gs,
+    optionsReady: optionsReady.value,
+    stateFailed: stateFailed.value,
+    frozen: frozen.value,
+    reason,
+  }
+}
+
+const pendingReadyCleanups = new Set<() => void>()
+
+function waitUntilReady(timeoutMs = 10_000): Promise<GenerateReadyState> {
+  const isTerminal = (s: GenerateReadyState) =>
+    s.ready || s.stateFailed || s.gateState === 'offline' || s.gateState === 'error'
+  const current = getReadyState()
+  if (isTerminal(current)) {
+    return Promise.resolve(current)
+  }
+  void gate.checkNow()
+  const afterCheck = getReadyState()
+  if (isTerminal(afterCheck)) {
+    return Promise.resolve(afterCheck)
+  }
+  return new Promise<GenerateReadyState>((resolve) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let stopWatch: (() => void) | null = null
+
+    const finish = () => {
+      if (settled) return
+      settled = true
+      pendingReadyCleanups.delete(finish)
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      if (stopWatch) {
+        stopWatch()
+        stopWatch = null
+      }
+      resolve(getReadyState())
+    }
+
+    pendingReadyCleanups.add(finish)
+    timer = setTimeout(finish, timeoutMs)
+    stopWatch = watch(
+      [() => gate.state.value, optionsReady, stateFailed],
+      () => {
+        if (isTerminal(getReadyState())) {
+          finish()
+        }
+      },
+    )
+  })
+}
+
+async function submitFromAgent(opts?: { mode?: 'normal' | 'background' | 'live' }): Promise<DetailedSubmitResult> {
+  const mode = opts?.mode ?? 'normal'
+  if (mode === 'background') {
+    stopLiveLoop()
+    const check = await validateDetailed({ skipConfirm: true, silent: true })
+    if (!check.ok) {
+      return { ok: false, mode, errors: check.errors, warnings: check.warnings, error: check.errors.join('; ') }
+    }
+    const payload = buildPayload({ randomSeedWriteback: false })
+    await bg.start(payload, { max_iterations: store.currentState.maxIterations })
+    if (bg.state === 'running') {
+      toast(t('generate.background.toast_started'), 'success')
+      return { ok: true, mode, errors: [], warnings: check.warnings }
+    }
+    return { ok: false, mode, errors: ['Failed to start background generation.'], warnings: check.warnings }
+  }
+
+  cancelLiveRerun()
+  liveLoopActive = mode === 'live'
+  const res = await submitDetailed({ skipConfirm: true, silent: false })
+  if (res.ok && res.prompt_id) {
+    taskRegistry.registerTask(res.prompt_id, 'main')
+    preview.clearPreview()
+    return { ok: true, mode, prompt_id: res.prompt_id, errors: [], warnings: res.warnings }
+  }
+  liveLoopActive = false
+  return { ok: false, mode, errors: res.errors, warnings: res.warnings, error: res.error }
+}
+
+const unregisterGenerateExecutor = registerGenerateExecutor({
+  getReadyState,
+  waitUntilReady,
+  submit: submitFromAgent,
+  interrupt: async () => {
+    stopLiveLoop()
+    const ok = await post('/api/comfyui/interrupt')
+    if (ok) toast(t('generate.msg.interrupt_sent'), 'info')
+    return Boolean(ok)
+  },
+  refreshOptions: async () => {
+    await options.refresh()
+    if (optionsReady.value) await store.checkMissingFiles()
+  },
+})
+
+onBeforeUnmount(() => {
+  unregisterGenerateExecutor()
+  for (const cleanup of [...pendingReadyCleanups]) {
+    cleanup()
+  }
+  pendingReadyCleanups.clear()
+})
 
 async function handleRun(mode: string) {
   // 分流: background 模式走后台 start; 其余走现有 submit() 路径

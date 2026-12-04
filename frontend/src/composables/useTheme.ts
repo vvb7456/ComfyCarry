@@ -6,6 +6,7 @@ const THEME_KEY = 'theme'
 const DARK_QUERY = '(prefers-color-scheme: dark)'
 
 const mode = ref<ThemeMode>('system')
+const isDark = ref(true)
 
 let initialized = false
 let mediaQuery: MediaQueryList | null = null
@@ -16,10 +17,11 @@ function isThemeMode(value: string | null): value is ThemeMode {
 
 function applyTheme() {
   if (typeof document === 'undefined') return
-  const isDark =
+  const dark =
     mode.value === 'dark' ||
     (mode.value === 'system' && !!mediaQuery?.matches)
-  document.documentElement.dataset.theme = isDark ? '' : 'light'
+  isDark.value = dark
+  document.documentElement.dataset.theme = dark ? '' : 'light'
 }
 
 function handleSystemThemeChange() {
@@ -52,5 +54,5 @@ export function useTheme() {
     mode.value = order[(idx + 1) % order.length] ?? 'dark'
   }
 
-  return { mode, cycle, apply: applyTheme }
+  return { mode, isDark, cycle, apply: applyTheme }
 }

@@ -1,4 +1,5 @@
 import type { SyncTemplate as SyncTemplateBase, ApiOkResponse } from './sync'
+import type { AgentConfig } from './agent'
 
 export interface GpuInfo {
   name: string
@@ -71,10 +72,7 @@ export interface WizardConfig {
   ssh_keys: string[]
   wizard_sync_rules: WizardSyncRule[]
   wizard_remotes: WizardRemote[]
-  llm_provider: string
-  llm_api_key: string
-  llm_base_url: string
-  llm_model: string
+  agent_config: AgentConfig
   /** Runtime-only: display method before saveCurrentStep normalizes it */
   _rclone_display_method?: string
   /** Runtime-only: whether sync rules came from import, not wizard UI */
@@ -121,16 +119,6 @@ export interface RemoteTypeDef {
   label: string
   oauth?: boolean
   fields: RemoteFieldDef[]
-}
-
-export interface LlmProvider {
-  id: string
-  name: string
-}
-
-export interface LlmModel {
-  id: string
-  name?: string
 }
 
 export interface DeployStep {
@@ -206,11 +194,8 @@ export interface SetupState {
   sync_templates: SyncTemplate[]
   remote_type_defs: Record<string, RemoteTypeDef>
 
-  // LLM fields (deploy plan snapshot)
-  llm_provider?: string
-  llm_api_key?: string
-  llm_base_url?: string
-  llm_model?: string
+  // Agent config (deploy plan snapshot)
+  agent_config?: AgentConfig
 
   // Runtime-only fields (from import)
   _imported_sync_rules?: boolean

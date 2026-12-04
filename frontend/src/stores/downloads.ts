@@ -229,8 +229,8 @@ export const useDownloadsStore = defineStore('downloads', () => {
 
   let favoritesLoaded = false
 
-  async function loadFavorites(): Promise<void> {
-    if (favoritesLoaded) return
+  async function loadFavorites(force = false): Promise<void> {
+    if (favoritesLoaded && !force) return
     favoritesLoaded = true
     try {
       const res = await fetch('/api/favorites')

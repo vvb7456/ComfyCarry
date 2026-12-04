@@ -6,6 +6,7 @@
   "dashboard": "Overview",
   "generate": "Generate",
   "models": "Models",
+  "agent": "Pi Agent",
   "tunnel": "Tunnel",
   "sync": "Sync",
   "settings": "System Settings"

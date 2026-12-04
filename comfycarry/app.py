@@ -23,7 +23,7 @@ from .auth import auth_bp, register_auth_middleware, DebugSessionInterface
 
 # Route Blueprints
 from .routes import system, tunnel, models, comfyui, plugins, settings, sync, setup, frontend, jupyter, ssh
-from .routes import generate, downloads, llm, files, prompt_library, update, favorites, provisioning
+from .routes import generate, downloads, agent, files, prompt_library, update, favorites, provisioning
 from .routes.ssh import restore_ssh_config
 from .routes import companion
 
@@ -65,7 +65,7 @@ def create_app():
     app.register_blueprint(generate.bp)
     app.register_blueprint(downloads.bp)
     app.register_blueprint(favorites.bp)
-    app.register_blueprint(llm.bp)
+    app.register_blueprint(agent.bp)
     app.register_blueprint(files.bp)
     app.register_blueprint(prompt_library.bp)
     app.register_blueprint(update.bp)
@@ -254,13 +254,32 @@ def main():
     except Exception as e:
         print(f"  Companion WebDAV serve 启动失败: {e}")
 
+    # 启动内置 AI 助手 Node Agent 子进程 (仅监听 127.0.0.1 内部端口, 经 /api/agent/* 代理)
+    try:
+        from .services import agent_serve
+        if agent_serve.start(flask_port=port):
+            st = agent_serve.status()
+            print(f"  内置 AI 助手 Agent 已启动 (127.0.0.1:{st['port']}, 代理 /api/agent/*)")
+        else:
+            st = agent_serve.status()
+            print(f"  内置 AI 助手 Agent 未启动 ({st.get('reason', 'unknown')})")
+    except Exception as e:
+        print(f"  内置 AI 助手 Agent 启动失败: {e}")
+
     print(f"\n{'='*50}")
     print(f"  ComfyCarry v2.4 (Modular)")
     print(f"  访问地址: http://localhost:{port}")
     print(f"  ComfyUI:  {cfg.COMFYUI_DIR}")
     print(f"{'='*50}\n")
 
-    app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
+    try:
+        app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
+    finally:
+        try:
+            from .services import agent_serve as _agent_serve
+            _agent_serve.stop()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

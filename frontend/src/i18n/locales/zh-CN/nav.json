@@ -6,6 +6,7 @@
   "dashboard": "总览",
   "generate": "内容生成",
   "models": "模型管理",
+  "agent": "Pi Agent",
   "tunnel": "隧道",
   "sync": "云同步",
   "settings": "系统设置"

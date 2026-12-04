@@ -176,7 +176,7 @@ sed -i '/r2u\.stat\.illinois\.edu/d' /etc/apt/sources.list 2>/dev/null || true
 grep -rl 'r2u\.stat\.illinois\.edu' /etc/apt/sources.list.d/ 2>/dev/null | xargs -r rm -f
 
 packages=()
-for package in openssh-server rsync libportaudio2 aria2; do
+for package in openssh-server rsync libportaudio2 aria2 ripgrep fd-find; do
     if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) != installed ]]; then
         packages+=("$package")
     fi
@@ -188,10 +188,10 @@ if (( ${#packages[@]} )); then
     apt-get install -y --no-install-recommends "${packages[@]}"
 fi
 
-if ! command -v node >/dev/null || ! command -v npm >/dev/null || [[ $(node -p 'Number(process.versions.node.split(".")[0])') -lt 20 ]]; then
-    say "安装 Node.js 22"
+if ! command -v node >/dev/null || ! command -v npm >/dev/null || [[ $(node -p 'Number(process.versions.node.split(".")[0])') -lt 24 ]]; then
+    say "安装 Node.js 24"
     node_setup=$(mktemp)
-    download https://deb.nodesource.com/setup_22.x "$node_setup"
+    download https://deb.nodesource.com/setup_24.x "$node_setup"
     bash "$node_setup"
     apt-get install -y --no-install-recommends nodejs
     rm -f "$node_setup"

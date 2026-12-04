@@ -1,0 +1,520 @@
+import crypto from "node:crypto";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import { VERSION as PI_RUNTIME_VERSION } from "@earendil-works/pi-coding-agent";
+import { CatalogService, getDefaultThinkingLevel } from "./catalog.js";
+import { resolveEffectiveThinkingLevel } from "./thinking.js";
+import {
+  bootstrapConfigFromFlask,
+  loadRuntimeEnv,
+  normalizeAgentConfig,
+  type RuntimeEnv,
+} from "./config.js";
+import { getPromptsInfo } from "./prompts.js";
+import { RunManager } from "./run-manager.js";
+import { SessionStore } from "./session-store.js";
+import { getToolsMetadata } from "./tools/metadata.js";
+import type {
+  AgentDefaultThinking,
+  AgentMode,
+  AgentThinkingLevel,
+  CustomEndpointApi,
+  FetchCustomModelsRequest,
+  RunRequestBody,
+} from "./types.js";
+
+declare const __PI_VERSION__: string | undefined;
+
+const PI_VERSION =
+  typeof __PI_VERSION__ === "string" && __PI_VERSION__
+    ? __PI_VERSION__
+    : PI_RUNTIME_VERSION && PI_RUNTIME_VERSION !== "0.0.0"
+      ? PI_RUNTIME_VERSION
+      : "unknown";
+
+const MAX_BODY_BYTES = 25 * 1024 * 1024; // Allow multi-image base64 payloads
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  if (res.writableEnded || res.destroyed) return;
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+    total += buf.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      throw Object.assign(new Error("Request body too large"), { statusCode: 413 });
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  if (!raw) return {} as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw Object.assign(new Error("Invalid JSON body"), { statusCode: 400 });
+  }
+}
+
+function verifyInternalToken(req: IncomingMessage, expectedToken: string): boolean {
+  if (!expectedToken) return true;
+  const headerVal = req.headers["x-agent-internal-token"];
+  const provided = Array.isArray(headerVal) ? headerVal[0] : headerVal || "";
+  if (!provided) return false;
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expectedToken, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function matchPath(pathname: string, pattern: RegExp): string[] | null {
+  const m = pattern.exec(pathname);
+  if (!m) return null;
+  return m.slice(1).map((s) => decodeURIComponent(s));
+}
+
+export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
+  const env: RuntimeEnv = { ...loadRuntimeEnv(), ...customEnv };
+  const catalog = new CatalogService(env);
+  await catalog.init();
+
+  const store = new SessionStore(env);
+  store.init();
+
+  const runManager = new RunManager(env, catalog, store);
+  const startedAtMs = Date.now();
+  const startedAt = new Date(startedAtMs).toISOString();
+  const bootstrapAbort = new AbortController();
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const method = (req.method || "GET").toUpperCase();
+      const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+      const pathname = url.pathname.replace(/\/+$/, "") || "/";
+
+      // Health endpoint does not require internal token
+      if (method === "GET" && pathname === "/health") {
+        sendJson(res, 200, {
+          ok: true,
+          running: true,
+          started_at: startedAt,
+          uptime_ms: Math.max(0, Date.now() - startedAtMs),
+          sessions_count: store.getSessionCount(),
+          active_runs: runManager.getActiveRunCount(),
+          pi_version: PI_VERSION,
+          node_version: process.version,
+          configured_providers: catalog.getConfiguredProviderCount(),
+        });
+        return;
+      }
+
+      if (!verifyInternalToken(req, env.internalToken)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized internal token" });
+        return;
+      }
+
+      // === Config hot-reload ===
+      if (method === "POST" && pathname === "/internal/config/reload") {
+        const body = await readJsonBody<Record<string, unknown>>(req);
+        const rawCfg =
+          body && typeof body === "object" && "config" in body && body.config && typeof body.config === "object"
+            ? body.config
+            : body;
+        // Abort startup bootstrap before awaiting applyConfig so an in-flight bootstrap cannot enqueue stale config behind reload.
+        bootstrapAbort.abort();
+        await catalog.applyConfig(normalizeAgentConfig(rawCfg));
+        runManager.refreshActiveSessionsConfig();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // === System prompts metadata ===
+      if (method === "GET" && pathname === "/prompts") {
+        const info = getPromptsInfo(catalog.getConfig(), env.bundleDir, env.workspaceRoot);
+        sendJson(res, 200, { ok: true, ...info });
+        return;
+      }
+
+      // === Tools metadata & per-mode toggle states ===
+      if (method === "GET" && pathname === "/tools") {
+        sendJson(res, 200, { ok: true, tools: getToolsMetadata(catalog.getConfig()) });
+        return;
+      }
+
+      // === Models catalog ===
+      if (method === "GET" && pathname === "/models") {
+        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const includeNoTools =
+          url.searchParams.get("include_no_tools") === "1" ||
+          url.searchParams.get("include_no_tools") === "true";
+        if (refresh) {
+          await catalog.refreshFromModelsDev();
+        }
+        sendJson(res, 200, catalog.getCatalog({ includeNoTools }));
+        return;
+      }
+
+      // === Fetch models from custom endpoint ===
+      if (method === "POST" && pathname === "/custom-models") {
+        const body = await readJsonBody<FetchCustomModelsRequest>(req);
+        const result = await catalog.fetchCustomModels(body);
+        if (!result.ok) {
+          sendJson(res, result.status, { ok: false, error: result.error });
+          return;
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // === Model connectivity test ===
+      if (method === "POST" && pathname === "/test") {
+        const body = await readJsonBody<{
+          provider?: string;
+          model?: string;
+          api_key?: string;
+          base_url?: string;
+          service_account_json?: string;
+          extra?: Record<string, string>;
+          api?: CustomEndpointApi;
+          custom_endpoint?: Record<string, unknown>;
+        }>(req);
+        const result = await catalog.testConnection(body);
+        sendJson(res, result.ok ? 200 : 502, result);
+        return;
+      }
+
+      // === Sessions list / create ===
+      if (method === "GET" && pathname === "/sessions") {
+        const sessions = store.listSessions((id) => runManager.isSessionRunning(id));
+        sendJson(res, 200, { sessions });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/sessions") {
+        const body = await readJsonBody<{
+          title?: string;
+          mode?: AgentMode;
+          provider?: string;
+          model?: string;
+          thinking?: AgentDefaultThinking;
+        }>(req);
+        const resolvedModel = catalog.resolveDefaultModelMeta(body.provider, body.model);
+        const { meta } = store.createSession(catalog.getConfig(), body, resolvedModel);
+        const detail = runManager.getSessionDetail(meta.id);
+        sendJson(res, 201, { ok: true, session: detail || meta });
+        return;
+      }
+
+      // === Session detail / update / delete ===
+      const sessionMatch = matchPath(pathname, /^\/sessions\/([^/]+)$/);
+      if (sessionMatch) {
+        const [sessionId] = sessionMatch;
+        if (method === "GET") {
+          const detail = runManager.getSessionDetail(sessionId);
+          if (!detail) {
+            sendJson(res, 404, { ok: false, error: "会话不存在" });
+            return;
+          }
+          sendJson(res, 200, { ok: true, session: detail });
+          return;
+        }
+        if (method === "PATCH") {
+          const body = await readJsonBody<{
+            title?: string;
+            mode?: AgentMode;
+            provider?: string;
+            model?: string;
+            thinking?: AgentDefaultThinking;
+          }>(req);
+          const existing = store.getMeta(sessionId);
+          if (!existing) {
+            sendJson(res, 404, { ok: false, error: "会话不存在" });
+            return;
+          }
+          const { thinking: rawThinking, ...restBody } = body;
+          const nextProvider =
+            typeof restBody.provider === "string" ? restBody.provider.trim() : existing.provider;
+          const nextModel =
+            typeof restBody.model === "string" ? restBody.model.trim() : existing.model;
+          const modelChanged =
+            (restBody.provider !== undefined && nextProvider !== existing.provider) ||
+            (restBody.model !== undefined && nextModel !== existing.model);
+
+          let resolvedThinking: AgentThinkingLevel | undefined;
+          if (rawThinking === "" || rawThinking === "auto") {
+            const targetModel = catalog.resolveDefaultModelMeta(nextProvider, nextModel);
+            resolvedThinking = getDefaultThinkingLevel(targetModel);
+          } else if (rawThinking !== undefined) {
+            const targetModel = catalog.resolveDefaultModelMeta(nextProvider, nextModel);
+            resolvedThinking = resolveEffectiveThinkingLevel({
+              requested: rawThinking,
+              configDefault: catalog.getConfig().default_thinking,
+              model: targetModel,
+            });
+          } else if (modelChanged) {
+            const targetModel = catalog.resolveDefaultModelMeta(nextProvider, nextModel);
+            resolvedThinking = resolveEffectiveThinkingLevel({
+              requested: undefined,
+              configDefault: catalog.getConfig().default_thinking,
+              model: targetModel,
+            });
+          }
+          const hasCustomTitle = typeof restBody.title === "string" && restBody.title.trim().length > 0;
+          const updated = store.updateMeta(sessionId, {
+            ...restBody,
+            ...(hasCustomTitle ? { title_customized: true } : {}),
+            ...(resolvedThinking !== undefined ? { thinking: resolvedThinking } : {}),
+          });
+          if (!updated) {
+            sendJson(res, 404, { ok: false, error: "会话不存在" });
+            return;
+          }
+          if (hasCustomTitle) {
+            runManager.cancelTitleGeneration(sessionId);
+            runManager.appendSessionInfo(sessionId, updated.title);
+          }
+          sendJson(res, 200, { ok: true, session: runManager.getSessionDetail(sessionId) || updated });
+          return;
+        }
+        if (method === "DELETE") {
+          await runManager.disposeSession(sessionId);
+          const removed = store.deleteSession(sessionId);
+          if (!removed) {
+            sendJson(res, 404, { ok: false, error: "会话不存在" });
+            return;
+          }
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+      }
+
+      // === Session tree ===
+      const treeMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/tree$/);
+      if (treeMatch && method === "GET") {
+        const [sessionId] = treeMatch;
+        const tree = runManager.getSessionTree(sessionId);
+        if (!tree) {
+          sendJson(res, 404, { ok: false, error: "会话不存在" });
+          return;
+        }
+        sendJson(res, 200, tree);
+        return;
+      }
+
+      // === Session tree navigation ===
+      const navMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/navigate$/);
+      if (navMatch && method === "POST") {
+        const [sessionId] = navMatch;
+        const body = await readJsonBody<{ target_id?: string; abort_running?: boolean }>(req);
+        if (!body.target_id) {
+          sendJson(res, 400, { ok: false, error: "缺少 target_id" });
+          return;
+        }
+        const navRes = await runManager.navigateTree(
+          sessionId,
+          body.target_id,
+          body.abort_running !== false
+        );
+        if (!navRes.ok) {
+          sendJson(res, navRes.status, { ok: false, error: navRes.error });
+          return;
+        }
+        sendJson(res, 200, navRes);
+        return;
+      }
+
+      // === Manual context compaction ===
+      const compactMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/compact$/);
+      if (compactMatch && method === "POST") {
+        const [sessionId] = compactMatch;
+        const body = await readJsonBody<{ custom_instructions?: string }>(req);
+        const compactRes = await runManager.compactSession(sessionId, body.custom_instructions);
+        if (!compactRes.ok) {
+          sendJson(res, compactRes.status, { ok: false, error: compactRes.error });
+          return;
+        }
+        sendJson(res, 200, compactRes);
+        return;
+      }
+
+      // === Clear steering / follow-up queue ===
+      const queueClearMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/queue\/clear$/);
+      if (queueClearMatch && method === "POST") {
+        const [sessionId] = queueClearMatch;
+        const clearRes = runManager.clearQueue(sessionId);
+        if (!clearRes.ok) {
+          sendJson(res, clearRes.status, { ok: false, error: clearRes.error });
+          return;
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // === Start run (SSE) ===
+      const runsMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/runs$/);
+      if (runsMatch && method === "POST") {
+        const [sessionId] = runsMatch;
+        const body = await readJsonBody<RunRequestBody>(req);
+        const started = await runManager.startRun(sessionId, body, res);
+        if (!started.handled) {
+          sendJson(res, started.status || 400, { ok: false, error: started.error || "启动运行失败" });
+        }
+        return;
+      }
+
+      // === Reconnect SSE event stream ===
+      const eventsMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/events$/);
+      if (eventsMatch && method === "GET") {
+        const [sessionId] = eventsMatch;
+        const afterSeq = Math.max(0, Number(url.searchParams.get("after_seq") || "0") || 0);
+        const subRes = runManager.subscribeEvents(sessionId, afterSeq, res);
+        if (!subRes.handled) {
+          sendJson(res, subRes.status || 404, {
+            ok: false,
+            ...(subRes.code ? { code: subRes.code } : {}),
+            error: subRes.error,
+          });
+        }
+        return;
+      }
+
+      // === Steer / Follow-up ===
+      const steerMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/steer$/);
+      if (steerMatch && method === "POST") {
+        const [sessionId] = steerMatch;
+        const body = await readJsonBody<{
+          text?: string;
+          images?: RunRequestBody["images"];
+          behavior?: "steer" | "followUp";
+        }>(req);
+        const steerRes = await runManager.steer(sessionId, body);
+        sendJson(res, steerRes.status, steerRes);
+        return;
+      }
+
+      // === Abort run ===
+      const abortMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/abort$/);
+      if (abortMatch && method === "POST") {
+        const [sessionId] = abortMatch;
+        const abortRes = await runManager.abort(sessionId);
+        sendJson(res, 200, abortRes);
+        return;
+      }
+
+      // === Frontend UI tool result callback ===
+      const toolResultMatch = matchPath(pathname, /^\/tool-results\/([^/]+)$/);
+      if (toolResultMatch && method === "POST") {
+        const [callId] = toolResultMatch;
+        const body = await readJsonBody<{
+          ok?: boolean;
+          result?: unknown;
+          error?: string;
+        }>(req);
+        const resObj = runManager.submitToolResult(callId, body);
+        sendJson(res, resObj.status, resObj);
+        return;
+      }
+
+      // === Confirmation decision callback ===
+      const confirmMatch = matchPath(pathname, /^\/confirmations\/([^/]+)$/);
+      if (confirmMatch && method === "POST") {
+        const [callId] = confirmMatch;
+        const body = await readJsonBody<{ decision?: "allow" | "deny"; reason?: string }>(req);
+        const resObj = runManager.submitConfirmation(callId, body);
+        sendJson(res, resObj.status, resObj);
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: `Not found: ${method} ${pathname}` });
+    } catch (err) {
+      const status =
+        typeof err === "object" && err !== null && "statusCode" in err
+          ? Number((err as { statusCode: number }).statusCode) || 500
+          : 500;
+      const message = err instanceof Error ? err.message : String(err);
+      sendJson(res, status, { ok: false, error: message });
+    }
+  });
+
+  // Disable request/socket timeouts for long-running SSE streams
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
+  server.keepAliveTimeout = 65_000;
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(env.port, env.host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : env.port;
+  console.log(
+    `[comfycarry-agent] listening on http://${env.host}:${actualPort} (dataDir=${env.dataDir})`
+  );
+
+  // Non-blocking async config bootstrap from Flask
+  void bootstrapConfigFromFlask(
+    env,
+    async (cfg) => {
+      if (bootstrapAbort.signal.aborted) return;
+      await catalog.applyConfig(cfg);
+      runManager.refreshActiveSessionsConfig();
+      console.log("[comfycarry-agent] bootstrapped config from Flask");
+    },
+    bootstrapAbort.signal
+  );
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    bootstrapAbort.abort();
+    const closePromise = new Promise<void>((resolve) => server.close(() => resolve()));
+    server.closeAllConnections?.();
+    await Promise.race([
+      runManager.shutdownAll(),
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1500);
+        t.unref();
+      }),
+    ]);
+    server.closeAllConnections?.();
+    await Promise.race([
+      closePromise,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 300);
+        t.unref();
+      }),
+    ]);
+  };
+
+  const handleExitSignal = () => {
+    const forceExit = setTimeout(() => process.exit(0), 1500);
+    forceExit.unref();
+    void shutdown().finally(() => {
+      clearTimeout(forceExit);
+      process.exit(0);
+    });
+  };
+  process.once("SIGTERM", handleExitSignal);
+  process.once("SIGINT", handleExitSignal);
+
+  return { server, port: actualPort, shutdown };
+}
+
+// Direct CLI entrypoint
+startAgentServer().catch((err) => {
+  console.error("[comfycarry-agent] fatal startup error:", err);
+  process.exit(1);
+});

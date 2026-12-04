@@ -12,7 +12,7 @@
     "云存储",
     "目录与规则",
     "CivitAI",
-    "LLM",
+    "Pi Agent",
     "插件",
     "Attention",
     "确认部署"
@@ -124,32 +124,8 @@
     "api_key_hint": "可在 <a href=\"https://civitai.com/user/account\" target=\"_blank\" style=\"color:var(--ac)\">CivitAI 账户设置</a> 获取，也可跳过后在 ComfyCarry 设置"
   },
   "step6": {
-    "title": "LLM 服务",
-    "desc": "配置大语言模型服务，用于 AI 提示词生成等功能",
-    "provider": "服务提供商",
-    "provider_help": "官方项使用预设地址；第三方端点请选择与其接口一致的自定义项。",
-    "select_provider": "— 选择服务提供商 —",
-    "openai": "OpenAI",
-    "deepseek": "DeepSeek",
-    "openrouter": "OpenRouter",
-    "anthropic": "Anthropic",
-    "gemini": "Google Gemini",
-    "custom_openai": "自定义（OpenAI 兼容）",
-    "custom_responses": "自定义（OpenAI Responses）",
-    "custom_anthropic": "自定义（Anthropic）",
-    "api_key": "API密钥",
-    "api_key_placeholder": "你的 API密钥",
-    "base_url": "基础URL",
-    "model": "模型",
-    "model_placeholder": "选择或输入模型名称",
-    "search_model": "搜索模型...",
-    "fetch_models": "获取模型",
-    "base_url_placeholder_openai": "https://api.example.com/v1",
-    "base_url_placeholder_anthropic": "https://api.example.com（不要包含 /v1/messages）",
-    "base_url_help_openai": "填写 API 根地址，不要填写 /chat/completions 或 /responses。",
-    "base_url_help_anthropic": "填写 API 根地址，不要填写 /v1/messages。",
-    "fetch_fail": "获取失败",
-    "request_fail": "请求失败："
+    "title": "Pi Agent",
+    "desc": "添加模型提供商并启用模型（可跳过，部署后随时在 Pi Agent 服务页配置）"
   },
   "step7": {
     "title": "自定义节点插件",
@@ -259,10 +235,6 @@
     "civitai": "CivitAI API Key",
     "plugin_count": "插件数量",
     "plugins_detail": "{count} 个",
-    "llm": "LLM 服务",
-    "llm_provider": "服务提供商",
-    "llm_api_key": "API密钥",
-    "llm_model": "模型",
     "not_configured": "未配置",
     "items_set": "已设置 {count} 项",
     "attn": "Attention 方案",
@@ -272,7 +244,11 @@
     "prompt_settings": "提示词编辑器设置",
     "civitai_nsfw": "CivitAI 浏览设置",
     "comfyui_args": "ComfyUI 启动参数",
-    "count_items": "{count} 项"
+    "count_items": "{count} 项",
+    "agent": "Pi Agent",
+    "agent_model": "默认模型",
+    "agent_endpoints": "已添加提供商",
+    "agent_endpoints_count": "{count} 个"
   },
   "setup": {
     "err": {

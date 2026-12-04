@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onActivated, watch } from 'vue'
+import { computed, onActivated, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useLocalModels } from '@/composables/useLocalModels'
 import { useModelActions } from '@/composables/useModelActions'
+import { registerRefreshHook } from '@/services/agentBridge'
 import AppToolbar from '@/components/ui/AppToolbar.vue'
 import FilterInput from '@/components/ui/FilterInput.vue'
 import BaseSelect from '@/components/form/BaseSelect.vue'
@@ -38,6 +39,9 @@ const {
 } = useLocalModels()
 
 const { isFetching, fetchInfo, deleteModel } = useModelActions(loadModels)
+
+const unregisterLocalModelsRefresh = registerRefreshHook('local_models', loadModels)
+onUnmounted(unregisterLocalModelsRefresh)
 
 const displayCount = computed(() => filteredModels.value.length)
 const displayInfoCount = computed(() => filteredModels.value.filter(m => m.has_info).length)

@@ -1,0 +1,514 @@
+export type AgentMode = 'default' | 'bash'
+
+export const AGENT_MODES: readonly AgentMode[] = ['default', 'bash'] as const
+
+export function normalizeAgentMode(value: unknown): AgentMode {
+  if (value === 'bash' || value === 'full') return 'bash'
+  return 'default'
+}
+
+export type AgentQueueMode = 'steer' | 'followUp'
+
+export type AgentSendKey = 'enter' | 'ctrl_enter'
+
+export type AgentWindowSizePreset = 'compact' | 'standard' | 'wide'
+
+export const AGENT_WINDOW_SIZE_PRESETS: Record<
+  AgentWindowSizePreset,
+  { width: number; height: number }
+> = {
+  compact: { width: 420, height: 620 },
+  standard: { width: 540, height: 740 },
+  wide: { width: 680, height: 820 },
+}
+
+export type AgentFontSizePreset = 'sm' | 'md' | 'lg'
+
+export const AGENT_FONT_SIZE_PX: Record<AgentFontSizePreset, number> = {
+  sm: 13,
+  md: 14,
+  lg: 16,
+}
+
+export interface AgentUiSettings {
+  send_key: AgentSendKey
+  sound_enabled: boolean
+  notify_enabled: boolean
+  window_size: AgentWindowSizePreset
+  font_size: AgentFontSizePreset
+}
+
+export function createDefaultAgentUiSettings(): AgentUiSettings {
+  return {
+    send_key: 'enter',
+    sound_enabled: true,
+    notify_enabled: false,
+    window_size: 'standard',
+    font_size: 'md',
+  }
+}
+
+export type AgentThinkingLevel = 'off' | 'on' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | (string & {})
+
+export type AgentDefaultThinking = AgentThinkingLevel | '' | 'auto'
+
+const NON_REASONING_THINKING_VALUES = new Set(['', 'off', 'none', 'default', 'auto'])
+
+export type AgentCustomApiType =
+  | 'openai-completions'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'google-generative-ai'
+
+export interface AgentProviderCredential {
+  /** 提交更新时传入：undefined 保留原值，"" 清空，非空更新；GET 返回通常不含明文 */
+  api_key?: string
+  api_key_set?: boolean
+  api_key_masked?: string
+  base_url?: string
+  /** 用户在该内置提供商下关闭的模型 ID 列表（默认空数组表示全部工具模型启用） */
+  disabled_models?: string[]
+  /** Google Vertex AI 服务账号 JSON（提交时：undefined 保留，"" 清空，非空更新） */
+  service_account_json?: string
+  service_account_set?: boolean
+  service_account_project?: string
+  /** 特殊提供商附加参数（如 GOOGLE_CLOUD_PROJECT / AWS_REGION / CLOUDFLARE_ACCOUNT_ID / auth_mode 等） */
+  extra?: Record<string, string>
+  /** 服务端标记已保存的敏感 extra 键（如 AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN） */
+  extra_secret_set?: Record<string, boolean>
+}
+
+export function hasProviderCredential(cred?: AgentProviderCredential | null): boolean {
+  if (!cred) return false
+  if (cred.api_key_set || Boolean(cred.api_key?.trim())) return true
+  if (cred.base_url?.trim()) return true
+  if (cred.service_account_set || Boolean(cred.service_account_json?.trim())) return true
+  const extra = cred.extra ?? {}
+  const secretSet = cred.extra_secret_set ?? {}
+  const hasAwsAk = Boolean(extra.AWS_ACCESS_KEY_ID?.trim())
+  const hasAwsSk = Boolean(extra.AWS_SECRET_ACCESS_KEY?.trim()) || Boolean(secretSet.AWS_SECRET_ACCESS_KEY)
+  if (hasAwsAk && hasAwsSk) return true
+  return false
+}
+
+export interface AgentCustomModel {
+  id: string
+  name?: string
+  enabled?: boolean
+  reasoning?: boolean
+  vision?: boolean
+  tool_call?: boolean
+  context_window?: number
+  max_tokens?: number
+  thinking_levels?: AgentThinkingLevel[]
+  thinking_can_disable?: boolean
+}
+
+export interface AgentCustomEndpoint {
+  id: string
+  name: string
+  api: AgentCustomApiType
+  base_url: string
+  api_key?: string
+  api_key_set?: boolean
+  api_key_masked?: string
+  models: AgentCustomModel[]
+}
+
+export interface AgentPromptsConfig {
+  native?: string
+  bash?: string
+}
+
+export interface AgentToolsConfig {
+  native?: Record<string, boolean>
+  bash?: Record<string, boolean>
+}
+
+export interface AgentConfig {
+  providers: Record<string, AgentProviderCredential>
+  custom_endpoints: AgentCustomEndpoint[]
+  default_provider: string
+  default_model: string
+  default_thinking?: AgentDefaultThinking
+  default_mode?: AgentMode
+  bash_confirm: boolean
+  queue_mode: AgentQueueMode
+  auto_compaction: boolean
+  ui: AgentUiSettings
+  prompts?: AgentPromptsConfig
+  tools?: AgentToolsConfig
+}
+
+export function createDefaultAgentConfig(): AgentConfig {
+  return {
+    providers: {},
+    custom_endpoints: [],
+    default_provider: '',
+    default_model: '',
+    default_thinking: 'auto',
+    default_mode: 'default',
+    bash_confirm: true,
+    queue_mode: 'steer',
+    auto_compaction: true,
+    ui: createDefaultAgentUiSettings(),
+    prompts: { native: '', bash: '' },
+    tools: { native: {}, bash: {} },
+  }
+}
+
+export interface AgentCatalogModel {
+  id: string
+  name: string
+  provider: string
+  tool_call: boolean
+  vision: boolean
+  reasoning: boolean
+  /** 模型实际支持的思考档位列表（不含 "off"），按从低到高排序 */
+  thinking_levels?: AgentThinkingLevel[]
+  /** 模型是否允许关闭思考（仅 true 时可选列表才包含 "off"） */
+  thinking_can_disable?: boolean
+  context_window?: number
+  max_tokens?: number
+}
+
+export function getAvailableThinkingLevels(
+  model?: Pick<AgentCatalogModel, 'reasoning' | 'thinking_levels'> | null,
+): AgentThinkingLevel[] {
+  if (!model?.reasoning || !Array.isArray(model.thinking_levels)) return []
+  const out: AgentThinkingLevel[] = []
+  const seen = new Set<string>()
+  for (const raw of model.thinking_levels) {
+    if (typeof raw !== 'string') continue
+    const lvl = raw.trim()
+    if (!lvl || NON_REASONING_THINKING_VALUES.has(lvl.toLowerCase()) || seen.has(lvl)) continue
+    seen.add(lvl)
+    out.push(lvl)
+  }
+  return out
+}
+
+/**
+ * 获取模型可供选择的全部思考档位：
+ * - 非推理模型 → []
+ * - 有真实档位：仅当 thinking_can_disable === true 时在头部包含 'off'
+ * - 纯开关模型（thinking_levels 为空且 thinking_can_disable === true）→ ['off', 'on']
+ * - 固定推理不可调不可关 → []
+ */
+export function getSelectableThinkingLevels(
+  model?: Pick<AgentCatalogModel, 'reasoning' | 'thinking_levels' | 'thinking_can_disable'> | null,
+): AgentThinkingLevel[] {
+  if (!model?.reasoning) return []
+  const activeLevels = getAvailableThinkingLevels(model)
+  const canDisable = model.thinking_can_disable === true
+  if (activeLevels.length > 0) {
+    return canDisable ? ['off', ...activeLevels] : activeLevels
+  }
+  return canDisable ? ['off', 'on'] : []
+}
+
+/** 计算模型默认思考档位：非推理→off；纯开关→on；无档位→off；1 档→该唯一档；>=2 档→倒数第二档 */
+export function getDefaultThinkingLevel(
+  model?: Pick<AgentCatalogModel, 'reasoning' | 'thinking_levels' | 'thinking_can_disable'> | null,
+): AgentThinkingLevel {
+  if (!model?.reasoning) return 'off'
+  const levels = getAvailableThinkingLevels(model)
+  if (levels.length === 0) {
+    return model.thinking_can_disable === true ? 'on' : 'off'
+  }
+  if (levels.length === 1) return levels[0]!
+  return levels[levels.length - 2]!
+}
+
+export interface AgentCatalogProvider {
+  id: string
+  name: string
+  is_custom: boolean
+  configured: boolean
+  base_url?: string
+  doc?: string
+  env?: string[]
+  models: AgentCatalogModel[]
+}
+
+export interface AgentModelCatalog {
+  providers: AgentCatalogProvider[]
+  configured_models: AgentCatalogModel[]
+  source: 'live' | 'cache' | 'snapshot'
+  updated_at: number | string | null
+}
+
+export interface AgentUpstreamHealth {
+  ok?: boolean
+  running?: boolean
+  started_at?: number | string | null
+  uptime_ms?: number
+  sessions_count?: number
+  active_runs?: number
+  pi_version?: string
+  node_version?: string
+}
+
+export interface AgentHealthResponse {
+  ok?: boolean
+  running: boolean
+  reason?: string
+  port?: number
+  pid?: number
+  version?: string
+  restarts?: number
+  started_at?: number | string | null
+  uptime_s?: number
+  manual_stopped?: boolean
+  configured?: boolean
+  log_path?: string
+  agent?: AgentUpstreamHealth
+}
+
+export interface AgentPromptsResponse {
+  ok?: boolean
+  defaults: {
+    native: string
+    bash: string
+  }
+  custom: {
+    native: string
+    bash: string
+  }
+  effective: {
+    native: string
+    bash: string
+  }
+}
+
+export type AgentToolMetaCategory =
+  | 'generate'
+  | 'models'
+  | 'downloads'
+  | 'system'
+  | 'ui'
+  | 'bash'
+
+export interface AgentToolMeta {
+  name: string
+  label: string
+  description: string
+  category: AgentToolMetaCategory
+  default_native: boolean
+  default_bash: boolean
+  enabled_native: boolean
+  enabled_bash: boolean
+}
+
+export interface AgentToolsResponse {
+  ok?: boolean
+  tools: AgentToolMeta[]
+}
+
+export interface AgentTestRequest {
+  provider: string
+  model: string
+  api_key?: string
+  base_url?: string
+  service_account_json?: string
+  extra?: Record<string, string>
+  api?: AgentCustomApiType
+  custom_endpoint?: AgentCustomEndpoint
+}
+
+export interface AgentTestResponse {
+  ok: boolean
+  latency_ms?: number
+  reply?: string
+  error?: string
+  error_key?: string
+  error_params?: Record<string, unknown>
+}
+
+export interface AgentCustomModelsRequest {
+  base_url: string
+  api_key?: string
+  api?: AgentCustomApiType
+  custom_endpoint_id?: string
+}
+
+export interface AgentCustomModelsResponse {
+  ok: boolean
+  url?: string
+  models?: AgentCustomModel[]
+  error?: string
+  error_key?: string
+  error_params?: Record<string, unknown>
+}
+
+export interface AgentImageAttachment {
+  /** 纯 base64 或 data URL */
+  data: string
+  mime_type: string
+  name?: string
+  /** 仅前端展示用的本地或接口预览 URL */
+  preview_url?: string
+}
+
+export type AgentToolCategory = 'native' | 'ui' | 'bash'
+
+export type AgentToolStatus = 'running' | 'pending_confirm' | 'done' | 'error' | 'denied'
+
+export interface AgentToolCall {
+  call_id: string
+  name: string
+  label?: string
+  category: AgentToolCategory
+  args?: Record<string, unknown>
+  status: AgentToolStatus
+  started_at: number
+  ended_at?: number
+  duration_ms?: number
+  partial_output?: string
+  result?: unknown
+  error?: string
+  images?: AgentImageAttachment[]
+}
+
+export interface AgentMessage {
+  id: string
+  role: 'user' | 'assistant' | 'system' | 'tool'
+  text: string
+  thinking?: string
+  thinking_collapsed?: boolean
+  images?: AgentImageAttachment[]
+  tool_calls?: AgentToolCall[]
+  timestamp: number
+  streaming?: boolean
+  aborted?: boolean
+  error?: string
+  /** 对应的树节点 ID（用于版本回溯分叉） */
+  entry_id?: string
+}
+
+export interface AgentSessionSummary {
+  id: string
+  title: string
+  created_at: number | string
+  updated_at: number | string
+  mode: AgentMode
+  provider: string
+  model: string
+  thinking: AgentThinkingLevel
+  running?: boolean
+  message_count?: number
+}
+
+export interface AgentTreeNode {
+  id: string
+  parent_id: string | null
+  type: string
+  timestamp: number | string
+  role?: 'user' | 'assistant' | 'toolResult' | string
+  preview: string
+  label?: string
+  is_on_active_branch: boolean
+  children_count: number
+}
+
+export interface AgentTreeResponse {
+  leaf_id: string | null
+  nodes: AgentTreeNode[]
+}
+
+export interface AgentContextStats {
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  total_cost?: number
+  message_count?: number
+  tool_call_count?: number
+  ttft_ms?: number
+  tokens_per_second?: number
+  duration_ms?: number
+}
+
+export interface AgentContextUsage {
+  tokens: number | null
+  context_window: number
+  percent: number | null
+  stats?: AgentContextStats
+}
+
+export interface AgentQueuedMessages {
+  steering: string[]
+  follow_up: string[]
+}
+
+export interface AgentStatusNotice {
+  kind: 'compacting' | 'retrying'
+  text?: string
+  attempt?: number
+  max_attempts?: number
+}
+
+export interface AgentSessionDetail {
+  session: AgentSessionSummary & {
+    messages?: AgentMessage[]
+    tree?: AgentTreeNode[] | AgentTreeResponse
+    leaf_id?: string | null
+    running?: boolean
+    context_usage?: AgentContextUsage | null
+    queued?: AgentQueuedMessages | null
+  }
+  messages?: AgentMessage[]
+  leaf_id?: string | null
+  tree?: AgentTreeNode[] | AgentTreeResponse
+  running?: boolean
+  last_seq?: number
+  context_usage?: AgentContextUsage | null
+  queued?: AgentQueuedMessages | null
+}
+
+export interface AgentPendingConfirm {
+  call_id: string
+  session_id: string
+  tool: string
+  label?: string
+  category: AgentToolCategory
+  args?: Record<string, unknown>
+  summary?: string
+  created_at: number
+  submitting?: boolean
+}
+
+export interface AgentTakeoverState {
+  active: boolean
+  session_id: string | null
+  summary: string
+  started_at: number | null
+}
+
+export type AgentSseEventType =
+  | 'run_start'
+  | 'user_message'
+  | 'thinking_delta'
+  | 'text_delta'
+  | 'tool_start'
+  | 'tool_update'
+  | 'tool_end'
+  | 'ui_tool_call'
+  | 'confirm_request'
+  | 'takeover_state'
+  | 'message_complete'
+  | 'context_usage'
+  | 'compaction_start'
+  | 'compaction_end'
+  | 'auto_retry_start'
+  | 'auto_retry_end'
+  | 'queue_update'
+  | 'session_title_updated'
+  | 'run_error'
+  | 'run_end'
+
+export interface AgentSseEvent {
+  seq?: number
+  type: AgentSseEventType | string
+  data: Record<string, unknown>
+}

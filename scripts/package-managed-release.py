@@ -33,7 +33,7 @@ INCLUDE_TREES = ("comfycarry", "comfycarry_ws_broadcast")
 # release.yml 的应用白名单 (单文件) + 托管包启动所需文件
 INCLUDE_FILES = ("workspace_manager.py", "favicon.ico", "bootstrap.sh", "docker/entrypoint.sh")
 
-EXCLUDE_DIRS = {"__pycache__", ".pytest_cache", ".git", "node_modules", ".comfycarry-agent"}
+EXCLUDE_DIRS = {"__pycache__", ".pytest_cache", ".git", "node_modules", ".comfycarry-agent", ".Pi_Agent"}
 EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".log")
 EXCLUDE_NAMES = {".env", ".civitai_config.json", ".dashboard_env", ".DS_Store"}
 
@@ -99,6 +99,12 @@ def _require_build() -> None:
     dist = REPO_ROOT / "static" / "dist"
     if not (dist / "index.html").is_file() or not (dist / "wizard.html").is_file():
         sys.exit("static/dist 缺少构建产物, 请先在 frontend/ 运行 npm run build 后再打包")
+    agent_dist = REPO_ROOT / "comfycarry" / "agent"
+    if not (agent_dist / "server.mjs").is_file() or not (agent_dist / "photon_rs_bg.wasm").is_file():
+        sys.exit(
+            "comfycarry/agent 缺少构建产物 (server.mjs / photon_rs_bg.wasm), "
+            "请先运行 cd agent && npm ci && npm run build 后再打包"
+        )
 
 
 def build(output_dir: Path, *, tar_name: str | None = None) -> Path:

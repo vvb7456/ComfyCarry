@@ -65,6 +65,7 @@ const navGroups: NavGroup[] = [
     items: [
       { page: 'comfyui', service: 'comfyui', label: 'ComfyUI' },
       { page: 'jupyter', service: 'jupyter', label: 'Jupyter' },
+      { page: 'agent',   service: 'agent',   labelKey: 'nav.agent' },
     ],
   },
   {

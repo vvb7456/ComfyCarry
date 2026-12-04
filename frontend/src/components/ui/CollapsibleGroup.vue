@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useId } from 'vue'
+import { computed, ref, useId } from 'vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import type { IconName } from '@/config/icon-codepoints'
 
@@ -11,15 +11,27 @@ const props = withDefaults(defineProps<{
   icon?: IconName
   suffix?: string
   defaultOpen?: boolean
+  /** 受控展开态；未传时由组件内部管理 */
+  expanded?: boolean
 }>(), {
   defaultOpen: true,
+  expanded: undefined,
 })
 
-const expanded = ref(props.defaultOpen)
+const emit = defineEmits<{
+  'update:expanded': [value: boolean]
+}>()
+
+const internalExpanded = ref(props.defaultOpen)
+const isExpanded = computed(() => props.expanded ?? internalExpanded.value)
 const bodyId = useId()
 
 function toggle() {
-  expanded.value = !expanded.value
+  const next = !isExpanded.value
+  if (props.expanded === undefined) {
+    internalExpanded.value = next
+  }
+  emit('update:expanded', next)
 }
 </script>
 
@@ -29,12 +41,12 @@ function toggle() {
       <button
         type="button"
         class="collapsible-group__toggle"
-        :aria-expanded="expanded"
+        :aria-expanded="isExpanded"
         :aria-controls="bodyId"
         @click="toggle"
       >
-        <MsIcon name="expand_more" size="sm" color="none" class="collapsible-group__arrow" :class="{ 'collapsible-group__arrow--collapsed': !expanded }" />
-        <slot name="header" :expanded="expanded">
+        <MsIcon name="expand_more" size="sm" color="none" class="collapsible-group__arrow" :class="{ 'collapsible-group__arrow--collapsed': !isExpanded }" />
+        <slot name="header" :expanded="isExpanded">
           <MsIcon v-if="icon" :name="icon" size="xs" color="none" class="collapsible-group__icon" />
           <span class="collapsible-group__title">{{ title }}</span>
           <span v-if="count != null" class="collapsible-group__count">{{ count }}</span>
@@ -45,7 +57,7 @@ function toggle() {
         <slot name="title-right" />
       </span>
     </div>
-    <div v-show="expanded" :id="bodyId" class="collapsible-group__body">
+    <div v-show="isExpanded" :id="bodyId" class="collapsible-group__body">
       <slot />
     </div>
   </div>

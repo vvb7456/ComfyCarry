@@ -106,9 +106,7 @@
     "negative_label": "Negative",
     "tools": {
       "interrogate": "Interrogate",
-      "llm_assist": "AI Prompt",
       "interrogate_title": "Interrogate tags from image (WD14 Tagger)",
-      "llm_assist_title": "Generate or refine prompts with AI",
       "prompt_editor": "Tag Editor",
       "prompt_editor_title": "Visual tag editor with autocomplete and tag library"
     },
@@ -638,30 +636,6 @@
     "modal_title": "Interrogate",
     "start_btn": "Start Interrogation"
   },
-  "llm_modal": {
-    "title": "AI Prompt",
-    "text_mode": "Text Description",
-    "image_mode": "Image Interrogation",
-    "text_placeholder": "Describe the scene you want in natural language, e.g.:\nA red-haired girl quietly reading in a library, with sunlight streaming through the window",
-    "generate": "Generate",
-    "reverse": "Interrogate",
-    "empty_input": "Please enter a description",
-    "need_image": "Please select an image first",
-    "error": "AI generation error",
-    "failed": "AI generation failed",
-    "not_configured": "AI prompt feature requires LLM service configuration",
-    "go_settings": "Configure LLM Service",
-    "no_vision": "Current LLM does not support Vision",
-    "result_hint": "Describe your scene, AI will generate corresponding prompts",
-    "used_all": "All prompts applied",
-    "used": "Prompt applied",
-    "model_label": "Model: {model}",
-    "generating": "Generating…",
-    "use_prompt": "Use Prompt",
-    "use_all_prompts": "Use All Prompts",
-    "image_load_failed": "Image load failed",
-    "config_refreshed": "LLM service ready"
-  },
   "embedding": {
     "title": "Embedding Selection",
     "to_positive": "→ Positive",
@@ -971,7 +945,7 @@
       },
       "prompt_tools": {
         "title": "Prompt Tools",
-        "body": "Compose prompts visually with the Tag Editor, or generate prompts via image interrogation and AI assistance."
+        "body": "Compose prompts visually with the Tag Editor, or extract tags from images via interrogation."
       },
       "basic": {
         "title": "Basic Settings",

@@ -1,0 +1,389 @@
+{
+  "title": "Pi Agent",
+  "launcher_label": "Open Pi Agent",
+  "minimize": "Minimize",
+  "reset_position": "Reset position & size",
+  "sessions_btn": "Sessions",
+  "new_session": "New session",
+  "tree_btn": "Version & branch history",
+  "service_manage_btn": "Service management",
+  "unread_badge": "{count} new replies",
+  "service": {
+    "tabs": {
+      "overview": "Console",
+      "config": "Prompts & Tools"
+    },
+    "hero": {
+      "running": {
+        "title": "Pi Agent Running",
+        "subtitle": "Models are ready. Open the chat panel or use tools anytime."
+      },
+      "unconfigured": {
+        "title": "No Model Configured",
+        "subtitle": "Service is online. Add at least one model provider to start chatting."
+      },
+      "starting": {
+        "title": "Starting Pi Agent",
+        "subtitle": "Launching the built-in agent service and loading configuration."
+      },
+      "stopped": {
+        "title": "Pi Agent Stopped",
+        "subtitle": "Start the service to use the floating chat assistant and tools."
+      },
+      "failed": {
+        "title": "Pi Agent Failed",
+        "subtitle": "The service exited unexpectedly. Check the logs or retry."
+      },
+      "action": {
+        "open_chat": "Open Chat",
+        "start": "Start Service"
+      }
+    },
+    "facts": {
+      "port": "Port",
+      "default_model": "Default Model",
+      "sessions": "Sessions",
+      "restarts": "Restarts",
+      "unconfigured": "Not configured"
+    },
+    "confirm": {
+      "stop": {
+        "title": "Stop Pi Agent",
+        "message": "Active runs will be aborted and the service will stay stopped until started manually. Continue?"
+      },
+      "restart": {
+        "title": "Restart Pi Agent",
+        "message": "Active runs will be briefly interrupted while the service reloads. Continue?"
+      }
+    },
+    "msg": {
+      "starting": "Starting Pi Agent...",
+      "stopped": "Pi Agent stopped",
+      "restarting": "Restarting Pi Agent...",
+      "action_failed": "Service action failed"
+    },
+    "models": {
+      "title": "Models"
+    },
+    "sessions": {
+      "title": "Sessions",
+      "title_label": "Title",
+      "open_in_chat": "Open in chat",
+      "clear_idle": "Clear Idle",
+      "clear_idle_confirm_title": "Clear Idle Sessions",
+      "clear_idle_confirm_msg": "Delete all {count} idle sessions? Running sessions will be kept.",
+      "cleared_idle": "Cleared {count} idle sessions",
+      "messages_count": "{count} messages",
+      "rename_failed": "Failed to rename session"
+    },
+    "log": {
+      "title": "Runtime Logs"
+    },
+    "reset_default": "Reset Default",
+    "prompts": {
+      "title": "System Prompt",
+      "placeholder": "Enter system prompt",
+      "saved": "System prompt saved",
+      "reset_done": "Restored default system prompt",
+      "offline_hint": "Pi Agent service is stopped. Start it to inspect default prompts and the full tool list."
+    },
+    "tools": {
+      "title": "Tools",
+      "empty": "No tool metadata available. Make sure the Pi Agent service is running.",
+      "no_match": "No matching tools",
+      "reset_done": "Restored default tool toggles",
+      "groups": {
+        "generate": "Generation",
+        "models_downloads": "Models & Downloads",
+        "system": "System Info",
+        "ui": "UI Control",
+        "bash": "Shell & Files"
+      }
+    }
+  },
+  "empty": {
+    "title": "How can I help?",
+    "not_configured_title": "No model configured",
+    "not_configured_desc": "Add at least one model provider on the Pi Agent service page to get started.",
+    "go_configure": "Configure Models",
+    "unavailable_title": "Pi Agent is not running",
+    "unavailable_desc": "The backend agent service is stopped or unreachable. Retry or start it on the service page.",
+    "retry": "Retry",
+    "prompt_1": "Check current GPU VRAM, free disk space, and ComfyUI service status",
+    "prompt_2": "Draft a cinematic cyberpunk rainy night prompt and fill it into the canvas",
+    "prompt_3": "Search popular photorealistic SDXL / Flux models on CivitAI"
+  },
+  "sessions": {
+    "title": "Sessions",
+    "empty": "No conversation history yet",
+    "untitled": "Untitled chat",
+    "running": "Running",
+    "rename": "Rename",
+    "rename_placeholder": "Enter session title",
+    "delete": "Delete session",
+    "delete_confirm_title": "Delete Session",
+    "delete_confirm_msg": "Delete \"{title}\"? This action cannot be undone.",
+    "created_just_now": "Just now"
+  },
+  "tree": {
+    "title": "Session Versions & Branches",
+    "empty": "No history nodes yet",
+    "checkout_done": "Switched to selected version. New messages will fork a new branch.",
+    "refresh": "Refresh"
+  },
+  "composer": {
+    "placeholder": "Type a message (Enter to send, Shift+Enter for newline)",
+    "placeholder_running": "Type a message (Enter to send)",
+    "placeholder_ctrl_enter": "Type a message ({key} to send, Enter for newline)",
+    "placeholder_running_ctrl_enter": "Type a message ({key} to send)",
+    "attach": "Attach image",
+    "remove_attachment": "Remove attachment",
+    "send": "Send",
+    "stop": "Stop now",
+    "model_select": "Select model",
+    "mode_select": "Select mode",
+    "no_model": "No model",
+    "search_model": "Search",
+    "no_configured_models": "No enabled models yet. Add a provider on the Pi Agent service page.",
+    "manage_models": "Manage models & service",
+    "vision_unsupported": "The selected model does not support vision/image inputs. Switch to a vision-capable model first.",
+    "image_limit": "Only PNG / JPEG / WebP images up to 8 MB are supported.",
+    "new_messages": "New replies",
+    "scroll_bottom": "Scroll to bottom",
+    "queued_label": "Queued ({count})",
+    "queued_steer": "Steer",
+    "queued_followup": "Follow-up",
+    "clear_queue": "Clear queued messages"
+  },
+  "context": {
+    "title": "Context",
+    "ring_title": "Context {percent}",
+    "tokens": "Used / Limit",
+    "io": "Input / Output",
+    "cache_hit": "Cache hit",
+    "speed": "Speed",
+    "ttft": "TTFT",
+    "messages": "Messages",
+    "cost": "Cost",
+    "compact_btn": "Compact context",
+    "compact_done": "Context compacted",
+    "compact_failed": "Compaction failed: {error}"
+  },
+  "status": {
+    "compacting": "Compacting context...",
+    "retrying": "Service busy, retrying...",
+    "retrying_progress": "Service busy, retrying ({attempt}/{max})..."
+  },
+  "mode": {
+    "title": "Execution Mode",
+    "default": "default",
+    "bash": "bash",
+    "desc": {
+      "default": "Built-in app tools for generation and management",
+      "bash": "Adds shell and file tools for debugging and maintenance"
+    }
+  },
+  "settings": {
+    "title": "Pi Agent Settings",
+    "group_behavior": "Behavior & Permissions",
+    "default_mode": "Default Mode",
+    "default_mode_hint": "Mode applied when creating a new session",
+    "bash_confirm": "Approval",
+    "bash_confirm_hint": "Ask before sensitive actions in bash mode (Request) or auto-run (YOLO)",
+    "approval_request": "Request",
+    "approval_yolo": "YOLO",
+    "queue_mode": "Queue Mode",
+    "queue_mode_hint": "How messages sent during an active run are queued",
+    "queue_steer": "Steer",
+    "queue_followup": "Follow-up",
+    "auto_compaction": "Auto Compact",
+    "auto_compaction_hint": "Summarize earlier messages when context approaches the limit",
+    "group_ui": "Interface & Alerts",
+    "send_key": "Send Key",
+    "send_key_hint": "Shortcut used to send messages vs newline",
+    "sound_enabled": "Sound",
+    "sound_enabled_hint": "Play a subtle tone on reply completion or error",
+    "sound_test": "Preview",
+    "notify_enabled": "Notifications",
+    "notify_enabled_hint": "Show system notifications when hidden or minimized",
+    "notify_unsupported": "Desktop notifications are not supported by this browser",
+    "notify_denied": "Notification permission is blocked; allow it in browser site settings first",
+    "notify_dismissed": "Notification permission was not granted; desktop notifications stay off",
+    "window_size": "Window Size",
+    "size_compact": "Compact",
+    "size_standard": "Standard",
+    "size_wide": "Wide",
+    "font_size": "Font Size",
+    "font_sm": "Small",
+    "font_md": "Standard",
+    "font_lg": "Large",
+    "saved": "Settings saved; takes effect on the next message"
+  },
+  "notify": {
+    "done_title": "Pi Agent Finished",
+    "done_body": "Reply ready in \"{session}\"",
+    "error_title": "Pi Agent Failed",
+    "error_body": "Run failed in \"{session}\"",
+    "confirm_title": "Pi Agent Needs Confirmation",
+    "confirm_body": "Confirm execution of: {tool}"
+  },
+  "thinking": {
+    "label": "Thinking",
+    "running": "Thinking..."
+  },
+  "tool": {
+    "status_running": "Running",
+    "status_pending": "Awaiting confirmation",
+    "status_error": "Failed",
+    "status_denied": "Denied",
+    "args": "Arguments",
+    "command": "Command",
+    "output": "Output",
+    "error": "Error",
+    "confirm_allow": "Allow",
+    "confirm_deny": "Deny",
+    "confirm_hint": "This is a mutating action. Confirm to proceed.",
+    "group_done": "Completed {count} steps",
+    "group_running": "Running · {done}/{total} steps",
+    "group_pending": "Awaiting approval · {count} steps",
+    "group_error": "{total} steps ({failed} failed)"
+  },
+  "takeover": {
+    "badge": "AI is controlling the UI",
+    "default_summary": "AI is interacting with the current page...",
+    "stop_btn": "Stop & Take Over",
+    "esc_hint": "Press Esc anytime"
+  },
+  "message": {
+    "aborted": "Stopped by user",
+    "copy_code": "Copy",
+    "copy_reply": "Copy",
+    "copied": "Copied",
+    "view_image": "View full image",
+    "rollback_here": "Branch from here",
+    "rollback_confirm": "Branch here?",
+    "confirm": "Confirm",
+    "cancel": "Cancel"
+  },
+  "config": {
+    "search": "Search",
+    "add_provider": "Add Provider",
+    "edit_provider": "Edit Provider",
+    "custom_provider": "Custom Provider",
+    "builtin_providers": "Built-in Providers",
+    "back_to_providers": "Back to providers",
+    "added_badge": "Added",
+    "empty_providers": "No providers added yet",
+    "empty_models": "No models available",
+    "no_matching_providers": "No matching providers",
+    "refresh_catalog": "Refresh Catalog",
+    "refresh_catalog_done": "Model catalog refreshed",
+    "search_provider": "Search providers",
+    "key_configured": "API Key Set",
+    "api_key": "API Key",
+    "api_key_placeholder": "Enter API Key",
+    "base_url": "Base URL",
+    "base_url_optional": "Base URL (optional)",
+    "base_url_placeholder": "https://api.example.com/v1",
+    "default_badge": "Default",
+    "set_default": "Set as default model",
+    "set_default_short": "Set default",
+    "is_default": "Default model",
+    "remove_model": "Remove model",
+    "edit_btn": "Edit",
+    "delete_btn": "Delete",
+    "delete_provider_confirm_title": "Delete Provider",
+    "delete_provider_confirm_msg": "Remove provider \"{name}\" and its credentials?",
+    "cap_tools": "Tools",
+    "cap_vision": "Vision",
+    "cap_reasoning": "Reasoning",
+    "need_api_key_or_url": "Please enter an API Key or Base URL",
+    "auth": {
+      "sa_json_tab": "Service Account JSON",
+      "api_key_tab": "API Key",
+      "iam_tab": "IAM Keys",
+      "sa_json": "Service Account JSON",
+      "sa_json_placeholder": "Paste service account JSON or upload a .json file",
+      "sa_upload": "Upload .json",
+      "sa_configured": "Configured",
+      "sa_invalid": "Please provide a valid service account JSON object",
+      "sa_required": "Please paste or upload a service account JSON",
+      "project_id": "Project ID",
+      "project_id_placeholder": "my-gcp-project",
+      "project_id_required": "Please enter Project ID",
+      "location": "Location",
+      "aws_region": "AWS Region",
+      "aws_access_key_id": "Access Key ID",
+      "aws_access_key_id_placeholder": "AKIA...",
+      "aws_secret_access_key": "Secret Access Key",
+      "aws_secret_access_key_placeholder": "Enter Secret Access Key",
+      "aws_session_token": "Session Token (optional)",
+      "aws_session_token_placeholder": "Enter Session Token",
+      "aws_iam_required": "Please enter Access Key ID and Secret Access Key",
+      "secret_configured": "Configured",
+      "azure_required": "Please enter both API Key and Base URL",
+      "cf_account_id": "Account ID",
+      "cf_account_id_placeholder": "Enter Cloudflare Account ID",
+      "cf_gateway_id": "Gateway ID",
+      "cf_gateway_id_placeholder": "Enter AI Gateway ID",
+      "cf_account_required": "Please enter API Key and Account ID",
+      "cf_gateway_required": "Please enter API Key, Account ID, and Gateway ID",
+      "api_key_required": "Please enter an API Key"
+    },
+    "custom": {
+      "name": "Name",
+      "name_placeholder": "Enter name",
+      "api": "Protocol",
+      "api_openai_completions": "OpenAI Chat Completions",
+      "api_openai_responses": "OpenAI Responses",
+      "api_anthropic": "Anthropic Messages",
+      "api_google": "Google Generative AI",
+      "base_url": "Base URL",
+      "base_url_placeholder": "https://api.example.com/v1",
+      "base_url_required": "Please enter a Base URL",
+      "models": "Models",
+      "add_model": "Add Model",
+      "fetch_models": "Fetch Models",
+      "fetching_models": "Fetching...",
+      "fetched_models_count": "{count} models fetched",
+      "fetch_empty": "No models returned by endpoint",
+      "fetch_failed": "Failed to fetch models: {error}",
+      "model_id_placeholder": "Enter model ID",
+      "model_name_placeholder": "Enter name",
+      "context_window": "Context",
+      "context_window_hint": "Context window in tokens (default 128000)",
+      "max_tokens": "Max Output",
+      "max_tokens_hint": "Max output tokens per reply (default 8192)",
+      "no_models": "Please add at least one model"
+    },
+    "test_btn": "Test Connection",
+    "test_need_model": "Enable at least one model to test connection",
+    "test_success": "Connected ({ms}ms)",
+    "test_failed": "Connection failed: {error}",
+    "test_failed_short": "Failed",
+    "saved": "Configuration applied",
+    "save_failed": "Failed to save: {error}",
+    "load_failed": "Failed to load configuration"
+  },
+  "lock": {
+    "disconnected_title": "Connection Lost",
+    "disconnected_desc": "The live connection to this running session was interrupted. Click Refresh to resync.",
+    "in_use_title": "Session Active in Another Window",
+    "in_use_desc": "An active session can only be connected to one window at a time. Refresh once the other window finishes or closes.",
+    "refresh_btn": "Refresh"
+  },
+  "err": {
+    "unavailable": "Built-in Pi Agent service is temporarily unavailable",
+    "invalid_config": "Invalid Pi Agent configuration format",
+    "invalid_mode": "Unsupported execution mode (expected default or bash)",
+    "invalid_thinking": "Unsupported thinking level",
+    "invalid_providers": "Invalid provider credentials format",
+    "invalid_service_account": "Invalid service account JSON format",
+    "invalid_custom_endpoints": "Invalid custom endpoints list format",
+    "invalid_custom_endpoint_id": "Custom endpoint ID must be non-empty and unique",
+    "invalid_custom_endpoint_api": "Unsupported custom endpoint protocol type",
+    "custom_endpoint_base_url_required": "Custom endpoint requires a valid Base URL",
+    "timeout": "Pi Agent service timed out, please try again",
+    "forbidden": "Forbidden access to internal Pi Agent endpoint"
+  }
+}

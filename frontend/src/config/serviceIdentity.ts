@@ -14,6 +14,7 @@ const SERVICE_IDENTITY: Record<string, ServiceIdentity> = {
   comfy: { brand: 'comfyui' },
   jupyter: { brand: 'jupyter' },
   jupyterlab: { brand: 'jupyter' },
+  agent: { brand: 'pi' },
   sync: { icon: 'cloud_sync' },
   'sync-worker': { icon: 'cloud_sync' },
   tunnel: { icon: 'vpn_lock' },

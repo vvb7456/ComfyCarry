@@ -44,6 +44,8 @@ const props = withDefaults(defineProps<{
   closeOnOverlay?: boolean
   closeOnEsc?: boolean
   showClose?: boolean
+  showBack?: boolean
+  backLabel?: string
   persistent?: boolean
   tone?: 'default' | 'info' | 'danger'
   footerAlign?: 'start' | 'end' | 'between'
@@ -58,6 +60,7 @@ const props = withDefaults(defineProps<{
   closeOnOverlay: true,
   closeOnEsc: true,
   showClose: true,
+  showBack: false,
   persistent: false,
   tone: 'default',
   footerAlign: 'end',
@@ -65,6 +68,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
+  back: []
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
@@ -194,7 +198,17 @@ const footerClass = computed(() => {
           <div v-if="title || $slots.header" class="modal-header">
             <slot name="header">
               <div class="modal-header__title-group">
-                <MsIcon v-if="icon" :name="icon" :style="iconColor ? { color: iconColor } : undefined" />
+                <button
+                  v-if="showBack"
+                  type="button"
+                  class="modal-back"
+                  :aria-label="backLabel || t('common.btn.back')"
+                  :title="backLabel || t('common.btn.back')"
+                  @click="emit('back')"
+                >
+                  <MsIcon name="arrow_back" />
+                </button>
+                <MsIcon v-else-if="icon" :name="icon" :style="iconColor ? { color: iconColor } : undefined" />
                 <div>
                   <h3 :id="title ? titleId : undefined" class="modal-title">
                     {{ title }}
@@ -325,7 +339,8 @@ const footerClass = computed(() => {
   margin: 2px 0 0;
 }
 
-.modal-close {
+.modal-close,
+.modal-back {
   background: none;
   border: none;
   color: var(--t3);
@@ -336,8 +351,13 @@ const footerClass = computed(() => {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  transition: color .14s ease, background .14s ease;
 }
-.modal-close:hover { color: var(--t1); background: var(--bg3); }
+.modal-back { margin-left: -4px; }
+.modal-close:hover,
+.modal-back:hover { color: var(--t1); background: var(--bg4); }
+.modal-close:focus-visible,
+.modal-back:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
 
 .modal-body {
   padding: 12px 16px;

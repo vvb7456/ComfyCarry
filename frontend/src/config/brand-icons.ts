@@ -16,6 +16,8 @@ import hfMono from '@/assets/brand/hf-mono.svg'
 import jupyterColor from '@/assets/brand/jupyter-color.svg'
 import jupyterMono from '@/assets/brand/jupyter-mono.svg'
 import oneDriveColor from '@/assets/brand/onedrive-color.svg'
+import piColor from '@/assets/brand/pi-color.svg'
+import piMono from '@/assets/brand/pi-mono.svg'
 
 export interface BrandAsset {
   /** 品牌显示名, 仅用于可读性与排查 */
@@ -29,6 +31,7 @@ export interface BrandAsset {
 export const BRAND_ASSETS = {
   comfyui: { label: 'ComfyUI', mono: comfyuiMono, color: comfyuiColor },
   jupyter: { label: 'Jupyter', mono: jupyterMono, color: jupyterColor },
+  pi: { label: 'Pi', mono: piMono, color: piColor },
   hf: { label: 'Hugging Face', mono: hfMono },
   civitai: { label: 'CivitAI', mono: civitaiMono },
   googledrive: { label: 'Google Drive', color: googleDriveColor },

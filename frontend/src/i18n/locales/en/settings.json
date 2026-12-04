@@ -3,7 +3,8 @@
   "restart_btn": "Restart",
   "domains": {
     "auth": "Login & Authentication",
-    "configmgmt": "Configuration"
+    "configmgmt": "Configuration",
+    "agent": "Pi Agent"
   },
   "err": {
     "invalid_config": "Invalid configuration file",

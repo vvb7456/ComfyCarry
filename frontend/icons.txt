@@ -10,6 +10,7 @@
 # 格式: 一行一个图标名; # 开头为注释。
 
 accessibility_new
+account_tree
 add
 add_circle
 add_photo_alternate
@@ -17,6 +18,7 @@ arrow_back
 arrow_downward
 arrow_forward
 arrow_upward
+attach_file
 auto_awesome
 auto_fix_high
 autorenew
@@ -28,6 +30,7 @@ cancel
 casino
 category
 celebration
+chat_bubble
 check
 check_box
 check_box_outline_blank
@@ -36,6 +39,7 @@ checklist
 chevron_left
 chevron_right
 close
+close_fullscreen
 cloud
 cloud_download
 cloud_off
@@ -54,7 +58,9 @@ description
 developer_board
 devices
 dns
+dock_to_right
 download
+drag_indicator
 eco
 edit
 edit_note
@@ -107,7 +113,9 @@ movie
 music_note
 new_releases
 notes
+open_in_full
 open_in_new
+pan_tool
 pause
 pending
 play_arrow
@@ -125,9 +133,13 @@ schedule
 search
 search_off
 sell
+send
 settings
+shield
 shuffle
 skip_next
+smart_toy
+star
 stop
 stop_circle
 storage

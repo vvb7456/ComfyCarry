@@ -6,6 +6,7 @@ import BackgroundRunBar from '@/components/layout/BackgroundRunBar.vue'
 import ToastContainer from '@/components/ui/ToastContainer.vue'
 import ConfirmProvider from '@/components/ui/ConfirmProvider.vue'
 import TunnelSwitchOverlay from '@/components/ui/TunnelSwitchOverlay.vue'
+import AgentWidget from '@/components/agent/AgentWidget.vue'
 import { provideToast } from '@/composables/useToast'
 import { useExecNotifications } from '@/composables/useExecNotifications'
 import { useTheme } from '@/composables/useTheme'
@@ -59,5 +60,6 @@ function onOverlayClick() {
   <ToastContainer />
   <BackgroundRunBar />
   <TunnelSwitchOverlay />
+  <AgentWidget />
   </ConfirmProvider>
 </template>

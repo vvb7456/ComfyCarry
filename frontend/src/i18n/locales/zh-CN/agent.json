@@ -1,0 +1,389 @@
+{
+  "title": "Pi Agent",
+  "launcher_label": "打开 Pi Agent",
+  "minimize": "收起窗口",
+  "reset_position": "复位默认位置与尺寸",
+  "sessions_btn": "会话列表",
+  "new_session": "新建会话",
+  "tree_btn": "版本与分支历史",
+  "service_manage_btn": "服务管理",
+  "unread_badge": "{count} 条新回复",
+  "service": {
+    "tabs": {
+      "overview": "控制台",
+      "config": "提示词与工具"
+    },
+    "hero": {
+      "running": {
+        "title": "Pi Agent 运行中",
+        "subtitle": "模型已就绪，可随时打开对话或通过工具操控面板。"
+      },
+      "unconfigured": {
+        "title": "Pi Agent 尚未配置模型",
+        "subtitle": "服务已在线，请先添加至少一个模型提供商以启用对话。"
+      },
+      "starting": {
+        "title": "Pi Agent 启动中",
+        "subtitle": "正在启动内置 Agent 服务并同步模型配置。"
+      },
+      "stopped": {
+        "title": "Pi Agent 已停止",
+        "subtitle": "启动服务后即可使用右下角浮窗对话与工具调用。"
+      },
+      "failed": {
+        "title": "Pi Agent 运行异常",
+        "subtitle": "服务进程异常退出，请查看运行日志或重试启动。"
+      },
+      "action": {
+        "open_chat": "打开对话",
+        "start": "启动服务"
+      }
+    },
+    "facts": {
+      "port": "端口",
+      "default_model": "默认模型",
+      "sessions": "会话",
+      "restarts": "重启",
+      "unconfigured": "未配置"
+    },
+    "confirm": {
+      "stop": {
+        "title": "停止 Pi Agent",
+        "message": "停止后将中止正在运行的对话且不会自动拉起，确认停止吗？"
+      },
+      "restart": {
+        "title": "重启 Pi Agent",
+        "message": "重启会短暂中断当前活跃对话并重新加载配置，确认重启吗？"
+      }
+    },
+    "msg": {
+      "starting": "正在启动 Pi Agent...",
+      "stopped": "Pi Agent 已停止",
+      "restarting": "正在重启 Pi Agent...",
+      "action_failed": "服务操作失败"
+    },
+    "models": {
+      "title": "模型"
+    },
+    "sessions": {
+      "title": "会话",
+      "title_label": "会话标题",
+      "open_in_chat": "在浮窗中打开",
+      "clear_idle": "清空空闲会话",
+      "clear_idle_confirm_title": "清空空闲会话",
+      "clear_idle_confirm_msg": "确定删除全部 {count} 个空闲会话吗？正在运行的会话会保留。",
+      "cleared_idle": "已清空 {count} 个空闲会话",
+      "messages_count": "{count} 条消息",
+      "rename_failed": "重命名失败"
+    },
+    "log": {
+      "title": "运行日志"
+    },
+    "reset_default": "恢复默认",
+    "prompts": {
+      "title": "系统提示词",
+      "placeholder": "输入系统提示词",
+      "saved": "系统提示词已保存并生效",
+      "reset_done": "已恢复默认系统提示词",
+      "offline_hint": "Pi Agent 服务未运行，启动服务后可查看默认提示词与完整工具清单。"
+    },
+    "tools": {
+      "title": "工具",
+      "empty": "暂无可用工具元数据，请确认 Pi Agent 服务已启动。",
+      "no_match": "未找到匹配的工具",
+      "reset_done": "已恢复默认工具开关",
+      "groups": {
+        "generate": "生图创作",
+        "models_downloads": "模型与下载",
+        "system": "系统信息",
+        "ui": "页面操控",
+        "bash": "容器终端与文件"
+      }
+    }
+  },
+  "empty": {
+    "title": "有什么可以帮你？",
+    "not_configured_title": "尚未配置模型",
+    "not_configured_desc": "请先前往 Pi Agent 服务页添加至少一个模型提供商。",
+    "go_configure": "前往配置模型",
+    "unavailable_title": "Pi Agent 服务未运行",
+    "unavailable_desc": "后端 Agent 服务已停止或暂时不可用，请重试或前往服务页启动。",
+    "retry": "重新检查",
+    "prompt_1": "检查当前 GPU 显存、磁盘剩余空间与 ComfyUI 服务状态",
+    "prompt_2": "帮我构思一段电影感赛博朋克雨夜提示词，并填入生图画布",
+    "prompt_3": "搜索 CivitAI 上热门的 SDXL / Flux 写实风格模型"
+  },
+  "sessions": {
+    "title": "会话列表",
+    "empty": "暂无历史会话",
+    "untitled": "未命名对话",
+    "running": "运行中",
+    "rename": "重命名",
+    "rename_placeholder": "输入会话标题",
+    "delete": "删除会话",
+    "delete_confirm_title": "删除会话",
+    "delete_confirm_msg": "确定要删除「{title}」吗？该操作不可恢复。",
+    "created_just_now": "刚刚"
+  },
+  "tree": {
+    "title": "会话版本与分支",
+    "empty": "当前会话暂无历史节点",
+    "checkout_done": "已切换到所选版本节点，继续发送消息将自动创建新分支",
+    "refresh": "刷新"
+  },
+  "composer": {
+    "placeholder": "输入消息（Enter 发送，Shift+Enter 换行）",
+    "placeholder_running": "输入消息（Enter 发送）",
+    "placeholder_ctrl_enter": "输入消息（{key} 发送，Enter 换行）",
+    "placeholder_running_ctrl_enter": "输入消息（{key} 发送）",
+    "attach": "添加参考图",
+    "remove_attachment": "移除附件",
+    "send": "发送",
+    "stop": "立即停止",
+    "model_select": "选择模型",
+    "mode_select": "选择模式",
+    "no_model": "未选择模型",
+    "search_model": "搜索",
+    "no_configured_models": "暂无已启用模型，请前往 Pi Agent 服务页添加提供商。",
+    "manage_models": "管理模型与服务",
+    "vision_unsupported": "当前所选模型不支持图片视觉输入，请切换带视觉能力的模型后再发送图片。",
+    "image_limit": "仅支持 PNG / JPEG / WebP 图片，单张不超过 8 MB。",
+    "new_messages": "有新回复",
+    "scroll_bottom": "回到底部",
+    "queued_label": "待发 ({count})",
+    "queued_steer": "插话",
+    "queued_followup": "追问",
+    "clear_queue": "清空排队消息"
+  },
+  "context": {
+    "title": "上下文",
+    "ring_title": "上下文 {percent}",
+    "tokens": "已用 / 上限",
+    "io": "输入 / 输出",
+    "cache_hit": "缓存命中",
+    "speed": "生成速度",
+    "ttft": "首字延迟",
+    "messages": "消息数",
+    "cost": "累计费用",
+    "compact_btn": "压缩上下文",
+    "compact_done": "上下文已压缩",
+    "compact_failed": "压缩失败：{error}"
+  },
+  "status": {
+    "compacting": "正在压缩上下文…",
+    "retrying": "接口繁忙，正在重试…",
+    "retrying_progress": "接口繁忙，正在第 {attempt}/{max} 次重试…"
+  },
+  "mode": {
+    "title": "执行模式",
+    "default": "default",
+    "bash": "bash",
+    "desc": {
+      "default": "调用面板原生工具，用于日常生图与管理",
+      "bash": "开放容器终端与文件工具，用于排错与维护"
+    }
+  },
+  "settings": {
+    "title": "Pi Agent 设置",
+    "group_behavior": "行为与权限",
+    "default_mode": "默认模式",
+    "default_mode_hint": "新建会话时默认采用的模式",
+    "bash_confirm": "审批模式",
+    "bash_confirm_hint": "Bash 模式下敏感操作前询问（Request）或自动放行（YOLO）",
+    "approval_request": "Request",
+    "approval_yolo": "YOLO",
+    "queue_mode": "运行中发送",
+    "queue_mode_hint": "回复过程中再次发送消息时的排队策略",
+    "queue_steer": "插话",
+    "queue_followup": "排队",
+    "auto_compaction": "自动压缩",
+    "auto_compaction_hint": "上下文接近上限时自动摘要压缩早期对话",
+    "group_ui": "界面与提醒",
+    "send_key": "发送键",
+    "send_key_hint": "发送消息与换行的按键方式",
+    "sound_enabled": "提示音",
+    "sound_enabled_hint": "回复完成或运行失败时播放提示音",
+    "sound_test": "试听",
+    "notify_enabled": "桌面通知",
+    "notify_enabled_hint": "后台或收起浮窗时弹出系统通知",
+    "notify_unsupported": "当前浏览器不支持桌面通知",
+    "notify_denied": "浏览器已拦截通知权限，请在站点设置中允许后再开启",
+    "notify_dismissed": "未授予通知权限，桌面通知保持关闭",
+    "window_size": "浮窗尺寸",
+    "size_compact": "紧凑",
+    "size_standard": "标准",
+    "size_wide": "宽大",
+    "font_size": "字号",
+    "font_sm": "小",
+    "font_md": "标准",
+    "font_lg": "大",
+    "saved": "设置已保存，将在下一条生效"
+  },
+  "notify": {
+    "done_title": "Pi Agent 回复完成",
+    "done_body": "「{session}」已生成回复",
+    "error_title": "Pi Agent 运行失败",
+    "error_body": "「{session}」执行出现异常",
+    "confirm_title": "Pi Agent 等待确认",
+    "confirm_body": "请确认是否允许执行：{tool}"
+  },
+  "thinking": {
+    "label": "思考过程",
+    "running": "正在思考..."
+  },
+  "tool": {
+    "status_running": "执行中",
+    "status_pending": "等待确认",
+    "status_error": "执行失败",
+    "status_denied": "已拒绝",
+    "args": "参数",
+    "command": "命令",
+    "output": "结果",
+    "error": "错误",
+    "confirm_allow": "允许执行",
+    "confirm_deny": "拒绝",
+    "confirm_hint": "该操作属于变更类动作，请确认是否继续执行",
+    "group_done": "已完成 {count} 项操作",
+    "group_running": "正在执行 · {done}/{total} 步",
+    "group_pending": "等待确认 · 共 {count} 项操作",
+    "group_error": "执行 {total} 项操作（{failed} 项异常）"
+  },
+  "takeover": {
+    "badge": "AI 正在操作界面",
+    "default_summary": "AI 正在自动操作当前页面...",
+    "stop_btn": "停止并接管",
+    "esc_hint": "按 Esc 随时接管"
+  },
+  "message": {
+    "aborted": "已手动中止",
+    "copy_code": "复制",
+    "copy_reply": "复制内容",
+    "copied": "已复制",
+    "view_image": "查看大图",
+    "rollback_here": "回到此版本",
+    "rollback_confirm": "回到此处？",
+    "confirm": "确认",
+    "cancel": "取消"
+  },
+  "config": {
+    "search": "搜索",
+    "add_provider": "添加提供商",
+    "edit_provider": "编辑提供商",
+    "custom_provider": "自定义提供商",
+    "builtin_providers": "内置提供商",
+    "back_to_providers": "返回选择提供商",
+    "added_badge": "已添加",
+    "empty_providers": "暂未添加提供商",
+    "empty_models": "暂无模型",
+    "no_matching_providers": "未找到匹配的提供商",
+    "refresh_catalog": "刷新模型目录",
+    "refresh_catalog_done": "模型目录已更新",
+    "search_provider": "搜索提供商",
+    "key_configured": "API Key 已配置",
+    "api_key": "API Key",
+    "api_key_placeholder": "请输入 API Key",
+    "base_url": "Base URL",
+    "base_url_optional": "Base URL（可选）",
+    "base_url_placeholder": "https://api.example.com/v1",
+    "default_badge": "默认",
+    "set_default": "设为默认模型",
+    "set_default_short": "设为默认",
+    "is_default": "当前默认模型",
+    "remove_model": "移除模型",
+    "edit_btn": "编辑",
+    "delete_btn": "删除",
+    "delete_provider_confirm_title": "删除提供商",
+    "delete_provider_confirm_msg": "确定移除提供商「{name}」及其凭据配置吗？",
+    "cap_tools": "工具",
+    "cap_vision": "视觉",
+    "cap_reasoning": "思考",
+    "need_api_key_or_url": "请输入 API Key 或 Base URL",
+    "auth": {
+      "sa_json_tab": "服务账号 JSON",
+      "api_key_tab": "API Key",
+      "iam_tab": "IAM 密钥",
+      "sa_json": "服务账号 JSON",
+      "sa_json_placeholder": "粘贴服务账号 JSON 内容，或点击上传 .json 文件",
+      "sa_upload": "上传 .json",
+      "sa_configured": "已配置",
+      "sa_invalid": "请输入有效的服务账号 JSON 对象",
+      "sa_required": "请粘贴或上传服务账号 JSON",
+      "project_id": "Project ID",
+      "project_id_placeholder": "my-gcp-project",
+      "project_id_required": "请输入 Project ID",
+      "location": "Location",
+      "aws_region": "AWS Region",
+      "aws_access_key_id": "Access Key ID",
+      "aws_access_key_id_placeholder": "AKIA...",
+      "aws_secret_access_key": "Secret Access Key",
+      "aws_secret_access_key_placeholder": "请输入 Secret Access Key",
+      "aws_session_token": "Session Token（可选）",
+      "aws_session_token_placeholder": "请输入 Session Token",
+      "aws_iam_required": "请输入 Access Key ID 和 Secret Access Key",
+      "secret_configured": "已配置",
+      "azure_required": "请输入 API Key 和 Base URL",
+      "cf_account_id": "Account ID",
+      "cf_account_id_placeholder": "请输入 Cloudflare Account ID",
+      "cf_gateway_id": "Gateway ID",
+      "cf_gateway_id_placeholder": "请输入 AI Gateway ID",
+      "cf_account_required": "请输入 API Key 和 Account ID",
+      "cf_gateway_required": "请输入 API Key、Account ID 和 Gateway ID",
+      "api_key_required": "请输入 API Key"
+    },
+    "custom": {
+      "name": "名称",
+      "name_placeholder": "请输入名称",
+      "api": "接口协议",
+      "api_openai_completions": "OpenAI Chat Completions",
+      "api_openai_responses": "OpenAI Responses",
+      "api_anthropic": "Anthropic Messages",
+      "api_google": "Google Generative AI",
+      "base_url": "Base URL",
+      "base_url_placeholder": "https://api.example.com/v1",
+      "base_url_required": "请输入 Base URL",
+      "models": "模型列表",
+      "add_model": "添加模型",
+      "fetch_models": "获取模型",
+      "fetching_models": "拉取中...",
+      "fetched_models_count": "已获取 {count} 个模型",
+      "fetch_empty": "接口未返回任何模型",
+      "fetch_failed": "获取模型失败：{error}",
+      "model_id_placeholder": "请输入模型 ID",
+      "model_name_placeholder": "请输入名称",
+      "context_window": "上下文",
+      "context_window_hint": "上下文上限（tokens，留空默认 128000）",
+      "max_tokens": "最大输出",
+      "max_tokens_hint": "最大回复长度（tokens，留空默认 8192）",
+      "no_models": "请至少添加一个模型"
+    },
+    "test_btn": "测试连接",
+    "test_need_model": "请先启用至少一个模型再测试连接",
+    "test_success": "连接成功（{ms}ms）",
+    "test_failed": "连接失败：{error}",
+    "test_failed_short": "连接失败",
+    "saved": "配置已生效",
+    "save_failed": "保存失败：{error}",
+    "load_failed": "加载配置失败"
+  },
+  "lock": {
+    "disconnected_title": "连接已断开",
+    "disconnected_desc": "与当前运行会话的实时连接已中断，点击刷新重新同步最新状态。",
+    "in_use_title": "会话正在其他窗口运行",
+    "in_use_desc": "每个运行中的会话同一时刻仅支持单个窗口连接，待原窗口结束或关闭后点击刷新。",
+    "refresh_btn": "刷新"
+  },
+  "err": {
+    "unavailable": "内置 Pi Agent 服务暂不可用，请检查服务状态或稍后重试",
+    "invalid_config": "Pi Agent 配置格式无效",
+    "invalid_mode": "不支持的执行模式（仅支持 default 或 bash）",
+    "invalid_thinking": "不支持的思考强度档位",
+    "invalid_providers": "供应商凭据表格式无效",
+    "invalid_service_account": "服务账号 JSON 格式无效",
+    "invalid_custom_endpoints": "自定义端点列表格式无效",
+    "invalid_custom_endpoint_id": "自定义端点 ID 不能为空且不能重复",
+    "invalid_custom_endpoint_api": "不支持的自定义端点协议类型",
+    "custom_endpoint_base_url_required": "自定义端点必须填写有效的 Base URL",
+    "timeout": "Pi Agent 服务响应超时，请稍后重试",
+    "forbidden": "无权访问该 Pi Agent 内部接口"
+  }
+}

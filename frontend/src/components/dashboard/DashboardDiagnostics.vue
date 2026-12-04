@@ -43,6 +43,7 @@ const SVC_IDENTITY: Record<string, { nameKey: string; to?: string }> = {
   'cf-tunnel': { nameKey: 'tunnel', to: '/tunnel' },
   'cf-tunnel-next': { nameKey: 'tunnel', to: '/tunnel' },
   jupyter: { nameKey: 'jupyter', to: '/jupyter' },
+  agent: { nameKey: 'agent', to: '/agent' },
   'sync-worker': { nameKey: 'sync', to: '/sync' },
   dashboard: { nameKey: 'dashboard' },
 }

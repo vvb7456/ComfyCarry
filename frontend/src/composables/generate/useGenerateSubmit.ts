@@ -17,12 +17,26 @@ interface SubmitResponse {
   status: string
 }
 
+export interface ValidateDetailedResult {
+  ok: boolean
+  errors: string[]
+  warnings: string[]
+}
+
+export interface SubmitDetailedResult {
+  ok: boolean
+  prompt_id?: string
+  errors: string[]
+  warnings: string[]
+  error?: string
+}
+
 export function useGenerateSubmit(
   execState: Ref<ExecState | null>,
   options: GenerateOptionsReturn,
   onInvalid?: () => void,
 ) {
-  const { post: apiPost } = useApiFetch()
+  const { post: apiPost, postResult: apiPostResult } = useApiFetch()
   const { t } = useI18n({ useScope: 'global' })
   const { confirm } = useConfirm()
   const { toast } = useToast()
@@ -68,22 +82,35 @@ export function useGenerateSubmit(
     return false
   }
 
-  async function validate(): Promise<boolean> {
+  async function validateDetailed(opts?: { skipConfirm?: boolean; silent?: boolean }): Promise<ValidateDetailedResult> {
+    const skipConfirm = opts?.skipConfirm ?? false
+    const silent = opts?.silent ?? false
     const state = store.currentState
+    const errors: string[] = []
+    const warnings: string[] = []
 
     if (execState.value) {
-      toast(t('generate.msg.wait_workflow'), 'warning')
-      return false
+      const msg = t('generate.msg.wait_workflow')
+      if (!silent) toast(msg, 'warning')
+      errors.push(msg)
+      return { ok: false, errors, warnings }
     }
 
     const { activeConfig, selectedPackaging } = resolvePackaging()
 
     if (activeConfig) {
       const readinessErr = validateBaseReadiness(state, activeConfig, selectedPackaging, t)
-      if (readinessErr) return fail(readinessErr)
+      if (readinessErr) {
+        if (!silent) fail(readinessErr)
+        errors.push(readinessErr)
+        return { ok: false, errors, warnings }
+      }
     }
     if (!state.positive.trim()) {
-      return fail(t('generate.error.no_prompt'))
+      const msg = t('generate.error.no_prompt')
+      if (!silent) fail(msg)
+      errors.push(msg)
+      return { ok: false, errors, warnings }
     }
 
     const isCnSupported = (type: string) => Boolean(
@@ -103,41 +130,63 @@ export function useGenerateSubmit(
     }
 
     if (inactiveModules.length > 0) {
-      const proceed = await confirm({
-        title: t('generate.confirm.modules_not_enabled.title'),
-        message: t('generate.confirm.modules_not_enabled.message', { modules: inactiveModules.join(', ') }),
-        confirmText: t('generate.confirm.modules_not_enabled.button'),
-        dontAskKey: 'gen_skip_inactive_warn',
-      })
-      if (!proceed) return false
+      const warnMsg = t('generate.confirm.modules_not_enabled.message', { modules: inactiveModules.join(', ') })
+      warnings.push(warnMsg)
+      if (!skipConfirm) {
+        const proceed = await confirm({
+          title: t('generate.confirm.modules_not_enabled.title'),
+          message: warnMsg,
+          confirmText: t('generate.confirm.modules_not_enabled.button'),
+          dontAskKey: 'gen_skip_inactive_warn',
+        })
+        if (!proceed) return { ok: false, errors: [warnMsg], warnings }
+      }
     }
 
     for (const [type, cn] of Object.entries(state.controlNets)) {
       if (isCnSupported(type) && cn.enabled) {
         if (!cn.model) {
-          return fail(t('generate.error.cn_no_model', { type }))
+          const msg = t('generate.error.cn_no_model', { type })
+          if (!silent) fail(msg)
+          errors.push(msg)
+          return { ok: false, errors, warnings }
         }
         if (!cn.image) {
-          return fail(t('generate.error.cn_no_ref', { type }))
+          const msg = t('generate.error.cn_no_ref', { type })
+          if (!silent) fail(msg)
+          errors.push(msg)
+          return { ok: false, errors, warnings }
         }
       }
     }
 
     if (isI2iSupported && state.i2i.enabled && !state.i2i.image) {
-      return fail(t('generate.error.i2i_no_ref'))
+      const msg = t('generate.error.i2i_no_ref')
+      if (!silent) fail(msg)
+      errors.push(msg)
+      return { ok: false, errors, warnings }
     }
 
     if (isI2iSupported && state.i2i.enabled && state.i2i.image && state.i2i.mode === 'inpaint' && !state.i2i.mask) {
-      const proceed = await confirm({
-        title: t('generate.confirm.inpaint_no_mask.title'),
-        message: t('generate.confirm.inpaint_no_mask.message'),
-        confirmText: t('generate.confirm.inpaint_no_mask.button'),
-        dontAskKey: 'gen_inpaint_no_mask_warn',
-      })
-      if (!proceed) return false
+      const warnMsg = t('generate.confirm.inpaint_no_mask.message')
+      warnings.push(warnMsg)
+      if (!skipConfirm) {
+        const proceed = await confirm({
+          title: t('generate.confirm.inpaint_no_mask.title'),
+          message: warnMsg,
+          confirmText: t('generate.confirm.inpaint_no_mask.button'),
+          dontAskKey: 'gen_inpaint_no_mask_warn',
+        })
+        if (!proceed) return { ok: false, errors: [warnMsg], warnings }
+      }
     }
 
-    return true
+    return { ok: true, errors, warnings }
+  }
+
+  async function validate(): Promise<boolean> {
+    const res = await validateDetailed({ skipConfirm: false, silent: false })
+    return res.ok
   }
 
   function buildPayload(opts?: { randomSeedWriteback?: boolean }): Record<string, unknown> {
@@ -436,11 +485,52 @@ export function useGenerateSubmit(
     }
   }
 
+  async function submitDetailed(opts?: { skipConfirm?: boolean; silent?: boolean }): Promise<SubmitDetailedResult> {
+    if (submitting.value) {
+      return { ok: false, errors: ['A submission is already in progress.'], warnings: [] }
+    }
+    const check = await validateDetailed({
+      skipConfirm: opts?.skipConfirm ?? true,
+      silent: opts?.silent ?? true,
+    })
+    if (!check.ok) {
+      return {
+        ok: false,
+        errors: check.errors,
+        warnings: check.warnings,
+        error: check.errors.join('; '),
+      }
+    }
+    submitting.value = true
+    try {
+      const res = await apiPostResult<SubmitResponse>('/api/generate/submit', buildPayload(), {
+        silent: opts?.silent ?? true,
+      })
+      if (!res.ok || !res.data) {
+        const err = res.error || `HTTP ${res.status}`
+        return { ok: false, errors: [err], warnings: check.warnings, error: err }
+      }
+      if (!res.data.prompt_id) {
+        const err = t('generate.error.prompt_id_missing')
+        return { ok: false, errors: [err], warnings: check.warnings, error: err }
+      }
+      if (!opts?.silent) toast(t('generate.msg.queued'), 'success')
+      return {
+        ok: true,
+        prompt_id: res.data.prompt_id,
+        errors: [],
+        warnings: check.warnings,
+      }
+    } finally {
+      submitting.value = false
+    }
+  }
+
   async function submit(): Promise<string | null> {
     if (submitting.value) return null
     if (!(await validate())) return null
     return post(buildPayload())
   }
 
-  return { submitting, submit, validate, buildPayload, post }
+  return { submitting, submit, submitDetailed, validate, validateDetailed, buildPayload, post }
 }

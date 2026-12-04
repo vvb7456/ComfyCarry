@@ -3,6 +3,7 @@ import { ref, computed, watch, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import { useToast } from '@/composables/useToast'
+import { useBottomObstruction } from '@/composables/useBottomObstruction'
 import { useBackgroundRunStore } from '@/stores/backgroundRun'
 import { apiErrorText } from '@/utils/apiError'
 
@@ -19,6 +20,7 @@ async function onStop() {
 }
 
 const barRef = ref<HTMLElement | null>(null)
+useBottomObstruction(barRef)
 const elapsedMin = ref(0)
 let tickTimer: ReturnType<typeof setInterval> | null = null
 let ro: ResizeObserver | null = null

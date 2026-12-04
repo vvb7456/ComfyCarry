@@ -3,7 +3,8 @@
   "restart_btn": "重启",
   "domains": {
     "auth": "登录与认证",
-    "configmgmt": "配置管理"
+    "configmgmt": "配置管理",
+    "agent": "Pi Agent"
   },
   "err": {
     "invalid_config": "无效的配置文件",

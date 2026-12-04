@@ -46,6 +46,7 @@
     "title": "服务与连接",
     "comfyui": "ComfyUI",
     "jupyter": "Jupyter",
+    "agent": "Pi Agent",
     "sync": "云同步",
     "tunnel": "隧道",
     "dashboard": "ComfyCarry 面板",

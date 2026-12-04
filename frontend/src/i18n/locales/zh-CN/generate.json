@@ -106,9 +106,7 @@
     "negative_label": "负面提示词",
     "tools": {
       "interrogate": "提示词反推",
-      "llm_assist": "AI 提示词",
       "interrogate_title": "从图片反推提示词标签 (WD14 Tagger)",
-      "llm_assist_title": "使用 AI 生成或优化提示词",
       "prompt_editor": "提示词编辑器",
       "prompt_editor_title": "可视化提示词编辑器，支持自动补全和标签库"
     },
@@ -638,30 +636,6 @@
     "modal_title": "提示词反推",
     "start_btn": "开始反推"
   },
-  "llm_modal": {
-    "title": "AI 提示词",
-    "text_mode": "文字描述",
-    "image_mode": "图片反推",
-    "text_placeholder": "用自然语言描述你想要的画面，例如：\n一个红发少女在图书馆里安静地看书，阳光从窗户照进来",
-    "generate": "生成",
-    "reverse": "反推",
-    "empty_input": "请输入描述",
-    "need_image": "请先选择图片",
-    "error": "AI 生成出错",
-    "failed": "AI 生成失败",
-    "not_configured": "AI 提示词功能需要先配置 LLM 服务",
-    "go_settings": "配置 LLM 服务",
-    "no_vision": "当前 LLM 不支持 Vision",
-    "result_hint": "描述你想要的画面，AI 将生成对应的提示词",
-    "used_all": "已使用全部提示词",
-    "used": "已使用提示词",
-    "model_label": "模型：{model}",
-    "generating": "正在生成…",
-    "use_prompt": "使用提示词",
-    "use_all_prompts": "使用全部提示词",
-    "image_load_failed": "图片加载失败",
-    "config_refreshed": "LLM 服务已就绪"
-  },
   "embedding": {
     "title": "插入 Embedding",
     "search_placeholder": "搜索 Embedding...",
@@ -971,7 +945,7 @@
       },
       "prompt_tools": {
         "title": "提示词工具",
-        "body": "使用可视化标签编辑器编写提示词，或通过图片反推、AI 辅助生成提示词。"
+        "body": "使用可视化标签编辑器编写提示词，或通过图片反推提取标签。"
       },
       "basic": {
         "title": "基础设置",

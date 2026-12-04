@@ -235,16 +235,11 @@ def build_export_config_dict(*, include_timestamp: bool = True) -> dict:
     if cf_protocol:
         config["cf_protocol"] = cf_protocol
 
-    # LLM 配置 (仅导出 provider + provider_keys + 全局参数，不导出冗余的 flat key/model/url)
-    llm_provider = _get_config("llm_provider", "")
-    if llm_provider:
-        config["llm_provider"] = llm_provider
-        config["llm_temperature"] = _get_config("llm_temperature", 0.7)
-        config["llm_max_tokens"] = _get_config("llm_max_tokens", 2000)
-        config["llm_stream"] = _get_config("llm_stream", False)
-    llm_provider_keys = _get_config("llm_provider_keys", {})
-    if llm_provider_keys:
-        config["llm_provider_keys"] = llm_provider_keys
+    # AI 助手配置 (完整导出未脱敏配置，用于本地导出与托管云端备份还原)
+    from .agent import DEFAULT_AGENT_CONFIG, get_agent_config
+    agent_cfg = get_agent_config(mask_secrets=False)
+    if agent_cfg != DEFAULT_AGENT_CONFIG:
+        config["agent_config"] = agent_cfg
 
     prompt_settings = _get_config("prompt_settings", {})
     if prompt_settings:
@@ -414,22 +409,13 @@ def api_settings_import_config():
         else:
             errors.append(f"SSH 密码跟随: {err['error_key']}")
 
-    if data.get("llm_provider"):
+    if isinstance(data.get("agent_config"), dict):
         try:
-            provider = data["llm_provider"]
-            _set_config("llm_provider", provider)
-            _set_config("llm_temperature", data.get("llm_temperature", 0.7))
-            _set_config("llm_max_tokens", data.get("llm_max_tokens", 2000))
-            _set_config("llm_stream", data.get("llm_stream", False))
-            applied.append("LLM 配置")
+            from .agent import save_agent_config
+            save_agent_config(data["agent_config"], notify=True, replace=True)
+            applied.append("AI 助手配置")
         except Exception as e:
-            errors.append(f"LLM 配置: {e}")
-    if data.get("llm_provider_keys"):
-        try:
-            _set_config("llm_provider_keys", data["llm_provider_keys"])
-            applied.append("LLM Provider Keys")
-        except Exception as e:
-            errors.append(f"LLM Provider Keys: {e}")
+            errors.append(f"AI 助手配置: {e}")
 
     try:
         state = _load_setup_state()

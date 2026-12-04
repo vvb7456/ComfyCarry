@@ -1,13 +1,16 @@
 from functools import partial
 import os
+from pathlib import Path
 import re
 import subprocess
+import threading
 import time
 
 from flask import Blueprint, jsonify, request, Response
 
 import requests as req_lib
 
+from .. import config as cfg
 from ..config import SCRIPT_DIR, COMFYUI_URL, APP_VERSION, WORKSPACE_ROOT
 from ..utils import _run_cmd, get_pm2_procs, api_err
 from ..services import system_monitor
@@ -93,6 +96,248 @@ def get_version():
 @bp.route("/api/system/stats")
 def api_system_stats():
     return jsonify(system_monitor.get_stats())
+
+
+_VIRTUAL_FSTYPES = frozenset({
+    "proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "cgroup", "cgroup2",
+    "mqueue", "hugetlbfs", "debugfs", "tracefs", "securityfs", "pstore",
+    "autofs", "configfs", "efivarfs", "squashfs", "nsfs", "ramfs",
+    "rpc_pipefs", "binfmt_misc", "fusectl", "bpf", "shm", "sockfs",
+    "pipefs", "anon_inodefs", "selinuxfs", "cpuset", "devfs",
+    "lxcfs", "fuse.lxcfs", "fuse.portal", "fuse.gvfsd-fuse", "fuse.snapfuse",
+})
+_SKIP_MOUNT_EXACT = frozenset({"/proc", "/sys", "/dev", "/run", "/etc", "/snap"})
+_SKIP_MOUNT_PREFIXES = ("/proc/", "/sys/", "/dev/", "/run/", "/etc/", "/snap/")
+_STORAGE_CACHE_TTL = 30.0
+_DIR_SCAN_BUDGET_SECONDS = 1.5
+_storage_dir_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+_storage_dir_cache_lock = threading.Lock()
+
+
+def _mount_priority(mp_norm: str, workspace_str: str) -> tuple[int, int, str]:
+    if mp_norm == "/":
+        rank = 0
+    elif mp_norm == workspace_str:
+        rank = 1
+    elif workspace_str.startswith(mp_norm + "/"):
+        rank = 2
+    else:
+        rank = 3
+    return (rank, len(mp_norm), mp_norm)
+
+
+def _collect_disk_mounts() -> list[dict]:
+    import psutil
+
+    try:
+        # all=False 会排除 Linux nodev 文件系统，导致 Docker/WSL 容器内
+        # overlay、9p、nfs、virtiofs、fuse.* 等真实挂载点全部丢失。
+        partitions = psutil.disk_partitions(all=True)
+    except Exception:
+        return []
+
+    workspace_str = str(cfg.WORKSPACE_ROOT).rstrip("/") or "/"
+    candidates: list[dict] = []
+    seen_mountpoints: set[str] = set()
+
+    for part in partitions:
+        fstype = (part.fstype or "").lower()
+        mp = part.mountpoint or ""
+        if not mp:
+            continue
+        mp_norm = mp.rstrip("/") or "/"
+        if mp_norm in seen_mountpoints:
+            continue
+        if fstype in _VIRTUAL_FSTYPES:
+            continue
+        if mp_norm in _SKIP_MOUNT_EXACT or mp_norm.startswith(_SKIP_MOUNT_PREFIXES):
+            continue
+        # 跳过 docker bind-mount 单文件（如 /etc/hosts, /usr/bin/nvidia-smi）
+        if not os.path.isdir(mp):
+            continue
+        try:
+            usage = psutil.disk_usage(mp)
+        except OSError:
+            continue
+        if usage.total <= 0:
+            continue
+        try:
+            st_dev: int | None = os.stat(mp).st_dev
+        except OSError:
+            st_dev = None
+
+        seen_mountpoints.add(mp_norm)
+        candidates.append({
+            "mountpoint": mp,
+            "mp_norm": mp_norm,
+            "device": part.device or "",
+            "fstype": part.fstype or "",
+            "total": usage.total,
+            "used": usage.used,
+            "free": usage.free,
+            "percent": usage.percent,
+            "st_dev": st_dev,
+        })
+
+    # 优先保留 `/` 与 WORKSPACE_DIR 所在挂载点，其次保留最短路径，避免同一设备的重复 bind mount
+    candidates.sort(key=lambda c: _mount_priority(c["mp_norm"], workspace_str))
+
+    mounts: list[dict] = []
+    seen_devices: set[tuple[str, int]] = set()
+    seen_st_devs: dict[int, str] = {}
+
+    for item in candidates:
+        device = item["device"]
+        dev_key = (device, int(item["total"]))
+        st_dev = item["st_dev"]
+
+        if device and dev_key in seen_devices:
+            continue
+        if st_dev is not None and st_dev in seen_st_devs:
+            prev_dev = seen_st_devs[st_dev]
+            if not device or not prev_dev or device == prev_dev:
+                continue
+
+        if device:
+            seen_devices.add(dev_key)
+        if st_dev is not None:
+            seen_st_devs.setdefault(st_dev, device)
+
+        mounts.append({
+            "mountpoint": item["mountpoint"],
+            "device": device,
+            "fstype": item["fstype"],
+            "total": item["total"],
+            "used": item["used"],
+            "free": item["free"],
+            "percent": item["percent"],
+        })
+
+    return mounts
+
+
+def _scan_dir_bytes(root: Path, budget_seconds: float = _DIR_SCAN_BUDGET_SECONDS) -> tuple[int, bool]:
+    """统计目录总字节数，带时间预算防止 FUSE/网络挂载阻塞。"""
+    if not root.exists() or not root.is_dir():
+        return 0, False
+    deadline = time.monotonic() + budget_seconds
+    total = 0
+    truncated = False
+    stack = [str(root)]
+    while stack:
+        if time.monotonic() >= deadline:
+            truncated = True
+            break
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    if time.monotonic() >= deadline:
+                        truncated = True
+                        break
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                        elif entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total, truncated
+
+
+def _query_models_by_category() -> dict[str, dict]:
+    try:
+        from ..db import db
+        rows = db.fetch_all(
+            "SELECT category, COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS total_bytes "
+            "FROM models GROUP BY category ORDER BY total_bytes DESC"
+        )
+        return {
+            str(r["category"]): {
+                "count": int(r["cnt"] or 0),
+                "size_bytes": int(r["total_bytes"] or 0),
+            }
+            for r in rows
+            if r["category"]
+        }
+    except Exception:
+        return {}
+
+
+def _get_workspace_dir_sizes(*, force_refresh: bool = False) -> dict:
+    workspace_dir = str(cfg.WORKSPACE_ROOT)
+    comfy_dir = str(cfg.COMFYUI_DIR)
+    cache_key = (workspace_dir, comfy_dir)
+    now = time.monotonic()
+    if not force_refresh:
+        with _storage_dir_cache_lock:
+            cached = _storage_dir_cache.get(cache_key)
+            if cached and (now - cached[0]) < _STORAGE_CACHE_TTL:
+                return dict(cached[1])
+
+    try:
+        output_dir = cfg.get_comfyui_output_dir()
+    except Exception:
+        output_dir = Path(comfy_dir) / "output"
+    input_dir = Path(comfy_dir) / "input"
+    custom_nodes_dir = Path(comfy_dir) / "custom_nodes"
+
+    output_bytes, output_trunc = _scan_dir_bytes(output_dir)
+    input_bytes, input_trunc = _scan_dir_bytes(input_dir)
+    custom_nodes_bytes, nodes_trunc = _scan_dir_bytes(custom_nodes_dir)
+
+    payload = {
+        "output_bytes": output_bytes,
+        "input_bytes": input_bytes,
+        "custom_nodes_bytes": custom_nodes_bytes,
+        "scan_truncated": bool(output_trunc or input_trunc or nodes_trunc),
+    }
+    with _storage_dir_cache_lock:
+        _storage_dir_cache[cache_key] = (now, payload)
+    return dict(payload)
+
+
+@bp.route("/api/system/storage")
+def api_system_storage():
+    import psutil
+
+    force_refresh = request.args.get("refresh") == "1"
+    mounts = _collect_disk_mounts()
+
+    ws_path = str(cfg.WORKSPACE_ROOT)
+    usage_path = ws_path if os.path.exists(ws_path) else "/"
+    try:
+        ws_disk = psutil.disk_usage(usage_path)
+        disk_total, disk_used, disk_free, disk_percent = (
+            ws_disk.total, ws_disk.used, ws_disk.free, ws_disk.percent,
+        )
+    except OSError:
+        disk_total = disk_used = disk_free = 0
+        disk_percent = 0.0
+
+    models_by_category = _query_models_by_category()
+    models_total_bytes = sum(v["size_bytes"] for v in models_by_category.values())
+    models_total_count = sum(v["count"] for v in models_by_category.values())
+    dir_sizes = _get_workspace_dir_sizes(force_refresh=force_refresh)
+
+    return jsonify({
+        "mounts": mounts,
+        "workspace": {
+            "path": ws_path,
+            "disk_total": disk_total,
+            "disk_used": disk_used,
+            "disk_free": disk_free,
+            "disk_percent": disk_percent,
+            "models_by_category": models_by_category,
+            "models_total_bytes": models_total_bytes,
+            "models_total_count": models_total_count,
+            **dir_sizes,
+        },
+    })
 
 
 def get_services():
@@ -200,6 +445,30 @@ def api_overview():
     result["system"] = system_monitor.get_stats()
 
     result["services"] = get_services()
+    try:
+        from ..services import agent_serve
+        agent_st = agent_serve.status()
+        agent_running = bool(agent_st.get("running"))
+        agent_started_at = agent_st.get("started_at")
+        agent_uptime_ms = int(agent_started_at * 1000) if (agent_running and agent_started_at) else 0
+        agent_pid = agent_st.get("pid") if agent_running else None
+        agent_cpu = 0.0
+        agent_mem = 0
+        if agent_running and agent_pid:
+            agent_cpu, agent_mem = agent_serve.get_process_metrics(int(agent_pid))
+        services_list = result["services"].setdefault("services", [])
+        if not any(s.get("name") == "agent" for s in services_list):
+            services_list.append({
+                "name": "agent",
+                "status": "online" if agent_running else "stopped",
+                "pid": agent_pid,
+                "uptime": agent_uptime_ms,
+                "restarts": int(agent_st.get("restarts") or 0),
+                "cpu": agent_cpu,
+                "memory": agent_mem,
+            })
+    except Exception:
+        pass
 
     comfyui = {"online": False, "version": "", "pytorch_version": "",
                "python_version": "", "queue_pending": 0, "queue_running": 0,
