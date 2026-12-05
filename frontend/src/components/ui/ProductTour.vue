@@ -19,6 +19,7 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useFloating, offset, flip, shift, type VirtualElement } from '@floating-ui/vue'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 import BaseButton from './BaseButton.vue'
 
 defineOptions({ name: 'ProductTour' })
@@ -226,12 +227,16 @@ function finish() {
   close('finish')
 }
 
+useEscapeLayer({
+  priority: 'tour',
+  enabled: () => props.modelValue,
+  elements: () => [bubbleRef.value],
+  onEscape: skip,
+})
+
 function onKeydown(e: KeyboardEvent) {
   if (!props.modelValue) return
-  if (e.key === 'Escape') {
-    e.preventDefault()
-    skip()
-  } else if (e.key === 'ArrowRight') {
+  if (e.key === 'ArrowRight') {
     e.preventDefault()
     nextStep()
   } else if (e.key === 'ArrowLeft') {
@@ -329,13 +334,13 @@ const badgeNumber = computed(() => index.value)
 .tour-mask {
   position: fixed;
   inset: 0;
-  z-index: 10098;
+  z-index: calc(var(--z-tour) - 2);
   background: transparent;
 }
 
 .tour-spot {
   position: fixed;
-  z-index: 10099;
+  z-index: calc(var(--z-tour) - 1);
   border-radius: calc(var(--r-lg) + 2px);
   /* 本体透明, 四周压暗: 2px ac 高亮环 + 200vmax 遮罩 (保证任意滚动位置全覆盖) */
   box-shadow: 0 0 0 2px var(--ac), 0 0 0 200vmax var(--overlay-dark);
@@ -348,7 +353,7 @@ const badgeNumber = computed(() => index.value)
 
 .tour-bubble {
   /* position: fixed 由 floatingStyles 覆写 */
-  z-index: 10100; /* --z-float(10000) 之上, 先例 HelpTip 硬编码 10000 */
+  z-index: var(--z-tour);
   width: min(92vw, 356px);
   background: var(--bg2);
   border: 1px solid var(--bd);

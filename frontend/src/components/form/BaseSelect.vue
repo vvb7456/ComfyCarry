@@ -13,10 +13,12 @@ export interface SelectOption {
 </script>
 
 <script setup lang="ts" generic="T extends SelectValue | SelectValue[] = SelectValue">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useFloating, autoUpdate, offset, flip, shift, size as floatingSize } from '@floating-ui/vue'
 import MsIcon from '../ui/MsIcon.vue'
+import { isEscapeImeEvent, useEscapeLayer } from '@/composables/useEscapeStack'
+import { usePopoverDismiss } from '@/composables/usePopoverDismiss'
 import type { IconName } from '@/config/icon-codepoints'
 import { isIconName } from '@/config/icons'
 
@@ -118,15 +120,35 @@ const { floatingStyles, placement } = useFloating(triggerRef, panelRef, {
   whileElementsMounted: autoUpdate,
 })
 
+const popoverDismiss = usePopoverDismiss({
+  enabled: open,
+  elements: () => [triggerRef.value, panelRef.value],
+  onDismiss: () => {
+    open.value = false
+  },
+})
+
+useEscapeLayer({
+  priority: 'popover',
+  enabled: open,
+  elements: () => [triggerRef.value, panelRef.value],
+  onEscape: () => {
+    open.value = false
+    triggerRef.value?.focus()
+  },
+})
+
 /**
  * 面板挂在 <body>, CSS `min-width: 100%` 会解析到视口宽 —— 必须内联
- * 显式设为触发器的实际宽度。
+ * 显式设为触发器的实际宽度。嵌套在父 popover 内时自动抬升 z-index。
  */
 const panelStyle = computed(() => {
   const tw = triggerRef.value?.offsetWidth
+  const depth = popoverDismiss.depth.value
   return {
     ...floatingStyles.value,
     minWidth: tw ? `${tw}px` : undefined,
+    zIndex: depth > 0 ? `calc(var(--z-popover) + ${depth * 10})` : undefined,
   }
 })
 
@@ -288,7 +310,7 @@ function clearAll(e: Event) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (props.disabled) return
+  if (props.disabled || isEscapeImeEvent(e)) return
   const opts = filteredOptions.value
   if (!open.value) {
     if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) {
@@ -319,11 +341,6 @@ function onKeydown(e: KeyboardEvent) {
         commitCustomValue()
       }
       break
-    case 'Escape':
-      e.preventDefault()
-      open.value = false
-      triggerRef.value?.focus()
-      break
   }
 }
 
@@ -333,19 +350,12 @@ function scrollToHighlighted() {
   })
 }
 
-function onClickOutside(e: MouseEvent) {
-  if (triggerRef.value && !triggerRef.value.contains(e.target as Node)) {
-    if (panelRef.value?.contains(e.target as Node)) return
-    open.value = false
-  }
-}
-
 /**
  * 面板打开期间在 document 上接管键盘。
  *
  * 不能只依赖模板上 `.base-select` 的 @keydown: openPanel() 会把焦点移进面板
  * (searchable → search input, 否则 → list), 而面板挂在 <body>,
- * keydown 的冒泡路径不经过 .base-select —— 方向键/Enter/Esc 会全部失效。
+ * keydown 的冒泡路径不经过 .base-select —— 方向键/Enter 会全部失效。
  */
 function onTriggerKeydown(e: KeyboardEvent) {
   // 打开期间一律走 document 监听 —— 触发器上的事件同样会冒泡到这里,
@@ -367,11 +377,7 @@ watch(open, (isOpen) => {
   else document.removeEventListener('keydown', onDocKeydown)
 })
 
-onMounted(() => {
-  document.addEventListener('click', onClickOutside)
-})
 onBeforeUnmount(() => {
-  document.removeEventListener('click', onClickOutside)
   document.removeEventListener('keydown', onDocKeydown)
 })
 </script>
@@ -559,17 +565,14 @@ onBeforeUnmount(() => {
 .base-select__text--ph { color: var(--t3); }
 .base-select__text--muted { color: var(--t3); opacity: .7; }
 
-/* Position is handled by floatingStyles (inline). Only visual properties here.
-   面板 Teleport 到 body 后 data-v 属性仍在, scoped 规则照常命中;
-   z-index 必须压过 BaseModal 遮罩 (1000) 与其他浮层 (--z-float) ——
-   下拉可能嵌在同为 --z-float 的浮层内展开 (如 CivitaiFilterPopover 里的下拉)。 */
+/* Position is handled by floatingStyles (inline). Only visual properties here. */
 .base-select__panel {
   width: max-content;
   background: var(--bg2);
   border: 1px solid var(--bd);
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0,0,0,.25);
-  z-index: calc(var(--z-float) + 1);
+  z-index: var(--z-popover);
   overflow: hidden;
 }
 

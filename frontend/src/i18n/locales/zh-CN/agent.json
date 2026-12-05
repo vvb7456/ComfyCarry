@@ -2,12 +2,20 @@
   "title": "Pi Agent",
   "launcher_label": "打开 Pi Agent",
   "minimize": "收起窗口",
-  "reset_position": "复位默认位置与尺寸",
   "sessions_btn": "会话列表",
   "new_session": "新建会话",
   "tree_btn": "版本与分支历史",
   "service_manage_btn": "服务管理",
   "unread_badge": "{count} 条新回复",
+  "shell": {
+    "chat_tab": "对话",
+    "files_tab": "文件",
+    "review_tab": "变更",
+    "panel_tab": "扩展栏",
+    "view_switcher": "视图切换",
+    "resize_sidebar": "调整会话栏宽度",
+    "resize_panel": "调整扩展栏宽度"
+  },
   "service": {
     "tabs": {
       "overview": "控制台",
@@ -81,11 +89,25 @@
     },
     "reset_default": "恢复默认",
     "prompts": {
-      "title": "系统提示词",
+      "title": "内置系统提示词（只读）",
+      "show_builtin": "查看内置提示词",
+      "hide_builtin": "收起内置提示词",
       "placeholder": "输入系统提示词",
       "saved": "系统提示词已保存并生效",
       "reset_done": "已恢复默认系统提示词",
-      "offline_hint": "Pi Agent 服务未运行，启动服务后可查看默认提示词与完整工具清单。"
+      "offline_hint": "Pi Agent 服务未运行，启动服务后可编辑 AGENTS.md 并查看内置提示词与完整工具清单。"
+    },
+    "agents_md": {
+      "title": "AGENTS.md",
+      "hint": "填写个人偏好、画风规范或工作区约定，对原生与 Bash 模式同时生效。留空时不会创建文件，也不会向对话注入空提示。",
+      "workspace_extra": "同时检测到工作区根目录 AGENTS.md，将一并加载。",
+      "placeholder": "例如：\n- 默认使用简体中文回复\n- 画风偏好二次元赛璐璐，优先使用本地已有的 Illustrious 底模\n- 生成图前先简要确认构图方向",
+      "status_active": "已生效",
+      "status_empty": "未启用",
+      "clear": "清空",
+      "saved": "AGENTS.md 已保存并生效",
+      "cleared": "已清空并移除 AGENTS.md",
+      "too_large": "内容超过 {max} KB 上限，请精简后再保存"
     },
     "tools": {
       "title": "工具",
@@ -146,8 +168,7 @@
     "search_model": "搜索",
     "no_configured_models": "暂无已启用模型，请前往 Pi Agent 服务页添加提供商。",
     "manage_models": "管理模型与服务",
-    "vision_unsupported": "当前所选模型不支持图片视觉输入，请切换带视觉能力的模型后再发送图片。",
-    "image_limit": "仅支持 PNG / JPEG / WebP 图片，单张不超过 8 MB。",
+    "image_limit": "仅支持 PNG / JPEG / WebP / BMP 图片，单张不超过 20 MB。",
     "new_messages": "有新回复",
     "scroll_bottom": "回到底部",
     "queued_label": "待发 ({count})",
@@ -176,8 +197,8 @@
   },
   "mode": {
     "title": "执行模式",
-    "default": "default",
-    "bash": "bash",
+    "default": "Native",
+    "bash": "Bash",
     "desc": {
       "default": "调用面板原生工具，用于日常生图与管理",
       "bash": "开放容器终端与文件工具，用于排错与维护"
@@ -189,7 +210,7 @@
     "default_mode": "默认模式",
     "default_mode_hint": "新建会话时默认采用的模式",
     "bash_confirm": "审批模式",
-    "bash_confirm_hint": "Bash 模式下敏感操作前询问（Request）或自动放行（YOLO）",
+    "bash_confirm_hint": "破坏性操作前请求许可（Request）或始终自动放行（YOLO）",
     "approval_request": "Request",
     "approval_yolo": "YOLO",
     "queue_mode": "运行中发送",
@@ -240,22 +261,23 @@
     "command": "命令",
     "output": "结果",
     "error": "错误",
-    "confirm_allow": "允许执行",
-    "confirm_deny": "拒绝",
-    "confirm_hint": "该操作属于变更类动作，请确认是否继续执行",
-    "group_done": "已完成 {count} 项操作",
-    "group_running": "正在执行 · {done}/{total} 步",
-    "group_pending": "等待确认 · 共 {count} 项操作",
-    "group_error": "执行 {total} 项操作（{failed} 项异常）"
+    "confirm_title": "需要许可",
+    "confirm_allow": "允许",
+    "confirm_allow_always": "始终允许",
+    "confirm_deny": "拒绝"
+  },
+  "question": {
+    "custom_placeholder": "补充说明或输入其他选项…",
+    "submit": "提交",
+    "cancel": "取消"
   },
   "takeover": {
-    "badge": "AI 正在操作界面",
-    "default_summary": "AI 正在自动操作当前页面...",
-    "stop_btn": "停止并接管",
-    "esc_hint": "按 Esc 随时接管"
+    "label": "Agent 正在操作",
+    "stop_btn": "停止"
   },
   "message": {
     "aborted": "已手动中止",
+    "retry": "重试",
     "copy_code": "复制",
     "copy_reply": "复制内容",
     "copied": "已复制",
@@ -375,7 +397,7 @@
   "err": {
     "unavailable": "内置 Pi Agent 服务暂不可用，请检查服务状态或稍后重试",
     "invalid_config": "Pi Agent 配置格式无效",
-    "invalid_mode": "不支持的执行模式（仅支持 default 或 bash）",
+    "invalid_mode": "不支持的执行模式（仅支持 Native 或 Bash）",
     "invalid_thinking": "不支持的思考强度档位",
     "invalid_providers": "供应商凭据表格式无效",
     "invalid_service_account": "服务账号 JSON 格式无效",

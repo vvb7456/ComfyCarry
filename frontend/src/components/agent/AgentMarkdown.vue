@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
+  LinkRenderer,
   Markdown,
   type CodeOptions,
   type ControlsConfig,
@@ -10,6 +11,8 @@ import {
   type UIComponents,
 } from 'vue-stream-markdown'
 import 'vue-stream-markdown/index.css'
+import { useFileViewerStore } from '@/stores/fileViewer'
+import { isAbsoluteFilePath, parseFileLink, resolveRelativePath } from './viewer/artifactUtils'
 import AgentMarkdownModal from './AgentMarkdownModal.vue'
 
 defineOptions({ name: 'AgentMarkdown' })
@@ -17,11 +20,17 @@ defineOptions({ name: 'AgentMarkdown' })
 const props = withDefaults(defineProps<{
   content: string
   streaming?: boolean
+  /** 预览独立 Markdown 文件时传入其所在目录，供相对链接（如 ./sub.md）解析跳转。 */
+  baseDir?: string
 }>(), {
   streaming: false,
+  baseDir: undefined,
 })
 
 const { locale } = useI18n({ useScope: 'global' })
+const fileViewerStore = useFileViewerStore()
+
+const rootRef = ref<HTMLDivElement | null>(null)
 
 const markdownLocale = computed<'zh-CN' | 'en-US'>(() =>
   String(locale.value || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US',
@@ -69,13 +78,441 @@ const controls: ControlsConfig = {
   },
 }
 
+const EmptySpin = defineComponent({
+  name: 'EmptySpin',
+  render: () => null,
+})
+
 const uiComponents: Partial<UIComponents> = {
   Modal: AgentMarkdownModal,
+  Spin: EmptySpin,
 }
+
+function isLocalMarkdownHref(rawHref: string): boolean {
+  const href = rawHref.trim()
+  if (!href || href.startsWith('#')) return false
+  if (/^(?:https?|mailto|tel|irc|ircs|xmpp|javascript|vbscript|data|blob):/i.test(href)) {
+    return false
+  }
+  return true
+}
+
+// 接管 Markdown <a> 渲染：在 hardenOptions 拦截 file:// 或改写相对路径之前识别本地链接，
+// 剥离原生 href 跳转并打上 data-local-link，外部链接与页内锚点原样交回 LinkRenderer。
+const LocalAwareLink = defineComponent({
+  name: 'AgentMarkdownLocalAwareLink',
+  inheritAttrs: false,
+  props: {
+    href: { type: String, default: '' },
+    node: { type: Object, required: true },
+    nodeKey: { type: String, required: true },
+    loading: { type: Boolean, default: false },
+  },
+  setup(linkProps, { slots }) {
+    return () => {
+      const rawHref = (linkProps.href || '').trim()
+      if (!isLocalMarkdownHref(rawHref)) {
+        return h(
+          LinkRenderer as unknown as Component,
+          {
+            node: linkProps.node,
+            nodeKey: linkProps.nodeKey,
+            loading: linkProps.loading,
+          },
+          slots,
+        )
+      }
+
+      const openLocal = () => {
+        if (linkProps.loading) return
+        void fileViewerStore.openFileLink(rawHref, { baseDir: props.baseDir })
+      }
+
+      return h(
+        'a',
+        {
+          class: 'agent-md-local-link',
+          'data-local-link': rawHref,
+          role: 'link',
+          tabindex: 0,
+          title: rawHref,
+          onClick: (event: MouseEvent) => {
+            if (event.defaultPrevented || event.button !== 0 || linkProps.loading) return
+            event.preventDefault()
+            event.stopPropagation()
+            openLocal()
+          },
+          onKeydown: (event: KeyboardEvent) => {
+            if (event.key !== 'Enter' || event.defaultPrevented || linkProps.loading) return
+            event.preventDefault()
+            event.stopPropagation()
+            openLocal()
+          },
+        },
+        slots.default?.(),
+      )
+    }
+  },
+})
+
+const markdownComponents: Record<string, Component> = {
+  a: LocalAwareLink,
+}
+
+// 对齐 OpenCode markdown-inline-code-kind.ts：常见无后缀文件名白名单
+const EXTENSIONLESS_FILENAMES = new Set([
+  'CHANGELOG',
+  'CODEOWNERS',
+  'Containerfile',
+  'Dockerfile',
+  'Gemfile',
+  'Justfile',
+  'LICENSE',
+  'Makefile',
+  'Procfile',
+  'README',
+  'Rakefile',
+  'Vagrantfile',
+])
+
+function inlineCodeKind(text: string): 'path' | 'url' | undefined {
+  if (/^https?:\/\//i.test(text)) return 'url'
+  if (!text || /\s/.test(text)) return undefined
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text) && !/^file:\/\//i.test(text)) return undefined
+  if (/[{}<>"'`;=|&*,]/.test(text)) return undefined
+  if (/^[\\/]{2}/.test(text)) return undefined
+
+  const parsed = parseFileLink(text)
+  if (!parsed.path || parsed.isExternal) return undefined
+  if (EXTENSIONLESS_FILENAMES.has(parsed.path)) return 'path'
+  if (/[./\\]/.test(parsed.path) && /[a-z]/i.test(parsed.path)) return 'path'
+  return undefined
+}
+
+// 仅保守匹配明确以 /workspace/ 或 /content/ 开头的裸文本绝对路径，不误伤普通口语文本（无 lookbehind，兼容全版本 Safari）。
+const BARE_ABS_PATH_RE = /(^|[\s(\[（【《“"'])(\/(?:workspace|content)\/[^\s<>()[\]{}"'`,;!?，。；！？、]+)/g
+
+function trimBarePathMatch(raw: string): string {
+  return raw.replace(/[.)\]}>]+$/, '')
+}
+
+function toCheckPath(rawText: string, baseDir?: string): string | null {
+  const parsed = parseFileLink(rawText)
+  if (!parsed.path || parsed.isExternal) return null
+  if (isAbsoluteFilePath(parsed.path)) return parsed.path
+  return baseDir ? resolveRelativePath(baseDir, parsed.path) : parsed.path
+}
+
+let scanSeq = 0
+let scanAbort: AbortController | null = null
+let scanRaf: number | undefined
+let domObserver: MutationObserver | null = null
+let decoratingDom = false
+
+function stopDomObserver(): void {
+  if (domObserver) {
+    domObserver.disconnect()
+    domObserver = null
+  }
+}
+
+function startDomObserver(): void {
+  stopDomObserver()
+  const root = rootRef.value
+  if (!root || props.streaming || typeof MutationObserver === 'undefined') return
+  domObserver = new MutationObserver(() => {
+    if (decoratingDom || props.streaming) return
+    schedulePathScan()
+  })
+  domObserver.observe(root, { childList: true, subtree: true })
+}
+
+function cancelPathScan(): void {
+  scanSeq += 1
+  if (scanRaf !== undefined) {
+    cancelAnimationFrame(scanRaf)
+    scanRaf = undefined
+  }
+  scanAbort?.abort()
+  scanAbort = null
+}
+
+function collectBarePathTextNodes(root: HTMLElement): Array<{ node: Text; matches: Array<{ start: number; end: number; raw: string; checkPath: string }> }> {
+  const results: Array<{ node: Text; matches: Array<{ start: number; end: number; raw: string; checkPath: string }> }> = []
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement
+      if (!parent) return NodeFilter.FILTER_REJECT
+      if (parent.closest('pre, code, a, button, script, style, [data-local-path]')) {
+        return NodeFilter.FILTER_REJECT
+      }
+      if (!parent.closest('p, li, td, th, blockquote')) {
+        return NodeFilter.FILTER_SKIP
+      }
+      return NodeFilter.FILTER_ACCEPT
+    },
+  })
+
+  let current = walker.nextNode()
+  while (current) {
+    const textNode = current as Text
+    const value = textNode.nodeValue ?? ''
+    if (value.includes('/workspace/') || value.includes('/content/')) {
+      BARE_ABS_PATH_RE.lastIndex = 0
+      const matches: Array<{ start: number; end: number; raw: string; checkPath: string }> = []
+      let match = BARE_ABS_PATH_RE.exec(value)
+      while (match) {
+        const prefixLen = match[1]?.length ?? 0
+        const raw = trimBarePathMatch(match[2] ?? '')
+        const checkPath = raw ? toCheckPath(raw, props.baseDir) : null
+        if (raw && checkPath) {
+          const start = match.index + prefixLen
+          matches.push({
+            start,
+            end: start + raw.length,
+            raw,
+            checkPath,
+          })
+        }
+        match = BARE_ABS_PATH_RE.exec(value)
+      }
+      if (matches.length > 0) results.push({ node: textNode, matches })
+    }
+    current = walker.nextNode()
+  }
+
+  return results
+}
+
+function decorateBarePathNode(
+  textNode: Text,
+  matches: Array<{ start: number; end: number; raw: string; checkPath: string }>,
+  existingSet: ReadonlySet<string>,
+): void {
+  const valid = matches.filter((m) => existingSet.has(m.checkPath))
+  if (valid.length === 0 || !textNode.parentNode) return
+
+  const value = textNode.nodeValue ?? ''
+  const frag = document.createDocumentFragment()
+  let cursor = 0
+
+  for (const item of valid) {
+    if (item.start < cursor) continue
+    if (item.start > cursor) {
+      frag.appendChild(document.createTextNode(value.slice(cursor, item.start)))
+    }
+    const span = document.createElement('span')
+    span.className = 'agent-md-bare-path'
+    span.dataset.localPath = item.raw
+    span.setAttribute('role', 'link')
+    span.setAttribute('tabindex', '0')
+    span.title = item.raw
+    span.textContent = item.raw
+    frag.appendChild(span)
+    cursor = item.end
+  }
+
+  if (cursor < value.length) {
+    frag.appendChild(document.createTextNode(value.slice(cursor)))
+  }
+
+  textNode.parentNode.replaceChild(frag, textNode)
+}
+
+async function runPathScan(): Promise<void> {
+  const root = rootRef.value
+  if (!root || props.streaming) return
+
+  cancelPathScan()
+  const seq = scanSeq
+  const controller = new AbortController()
+  scanAbort = controller
+
+  // 1. 扫描反引号行内代码片段（命中缓存则同步标记，避免重复扫描闪烁）
+  const codeTargets: Array<{ el: HTMLElement; raw: string; checkPath: string }> = []
+  const uncachedSet = new Set<string>()
+  const cachedExisting = new Set<string>()
+
+  const codeNodes = root.querySelectorAll<HTMLElement>(':not(pre) > code')
+  for (const codeEl of codeNodes) {
+    if (codeEl.closest('a')) {
+      delete codeEl.dataset.localPath
+      codeEl.removeAttribute('role')
+      codeEl.removeAttribute('tabindex')
+      continue
+    }
+
+    const raw = (codeEl.textContent ?? '').trim()
+    if (inlineCodeKind(raw) !== 'path') {
+      delete codeEl.dataset.localPath
+      codeEl.removeAttribute('role')
+      codeEl.removeAttribute('tabindex')
+      continue
+    }
+
+    const checkPath = toCheckPath(raw, props.baseDir)
+    if (!checkPath) continue
+
+    const cached = fileViewerStore.getCachedExists(checkPath, props.baseDir)
+    if (cached) {
+      if (cached.exists && cached.is_file !== false) {
+        codeEl.dataset.localPath = raw
+        codeEl.setAttribute('role', 'link')
+        codeEl.setAttribute('tabindex', '0')
+        codeEl.title = raw
+        cachedExisting.add(checkPath)
+      } else {
+        delete codeEl.dataset.localPath
+        codeEl.removeAttribute('role')
+        codeEl.removeAttribute('tabindex')
+      }
+      continue
+    }
+
+    codeTargets.push({ el: codeEl, raw, checkPath })
+    uncachedSet.add(checkPath)
+  }
+
+  // 2. 保守扫描段落内明确的 /workspace/ 与 /content/ 裸路径
+  const bareTargets = collectBarePathTextNodes(root)
+  for (const item of bareTargets) {
+    for (const m of item.matches) {
+      const cached = fileViewerStore.getCachedExists(m.checkPath, props.baseDir)
+      if (cached) {
+        if (cached.exists && cached.is_file !== false) cachedExisting.add(m.checkPath)
+      } else {
+        uncachedSet.add(m.checkPath)
+      }
+    }
+  }
+
+  if (cachedExisting.size > 0) {
+    decoratingDom = true
+    try {
+      for (const target of bareTargets) {
+        if (target.node.isConnected) {
+          decorateBarePathNode(target.node, target.matches, cachedExisting)
+        }
+      }
+    } finally {
+      decoratingDom = false
+    }
+  }
+
+  if (uncachedSet.size === 0) return
+
+  const candidates = Array.from(uncachedSet)
+  try {
+    const results = await fileViewerStore.checkPathsExist(candidates, props.baseDir, controller.signal)
+    if (seq !== scanSeq || controller.signal.aborted || !rootRef.value) return
+
+    const existing = new Set<string>(cachedExisting)
+    for (const [key, res] of Object.entries(results)) {
+      if (res.exists && res.is_file !== false) existing.add(key)
+    }
+    if (existing.size === 0) return
+
+    for (const target of codeTargets) {
+      if (!target.el.isConnected || target.el.closest('a')) continue
+      if (!existing.has(target.checkPath)) continue
+      target.el.dataset.localPath = target.raw
+      target.el.setAttribute('role', 'link')
+      target.el.setAttribute('tabindex', '0')
+      target.el.title = target.raw
+    }
+
+    decoratingDom = true
+    try {
+      for (const target of bareTargets) {
+        if (!target.node.isConnected) continue
+        decorateBarePathNode(target.node, target.matches, existing)
+      }
+    } finally {
+      decoratingDom = false
+    }
+  } catch {
+    // AbortError 或网络异常静默跳过，不干扰正文渲染。
+  } finally {
+    if (scanAbort === controller) scanAbort = null
+  }
+}
+
+function schedulePathScan(): void {
+  if (props.streaming) {
+    cancelPathScan()
+    return
+  }
+  if (scanRaf !== undefined) cancelAnimationFrame(scanRaf)
+  scanRaf = requestAnimationFrame(() => {
+    scanRaf = undefined
+    void runPathScan()
+  })
+}
+
+function handleRootClick(event: MouseEvent): void {
+  if (event.defaultPrevented || event.button !== 0) return
+  const target = event.target
+  if (!(target instanceof Element)) return
+
+  const pathEl = target.closest<HTMLElement>('[data-local-path]')
+  if (!pathEl || pathEl.closest('a')) return
+
+  const rawPath = pathEl.dataset.localPath?.trim()
+  if (!rawPath) return
+
+  event.preventDefault()
+  event.stopPropagation()
+  void fileViewerStore.openFileLink(rawPath, { baseDir: props.baseDir })
+}
+
+function handleRootKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || event.defaultPrevented) return
+  const target = event.target
+  if (!(target instanceof HTMLElement)) return
+  if (!target.hasAttribute('data-local-path') || target.closest('a')) return
+
+  const rawPath = target.dataset.localPath?.trim()
+  if (!rawPath) return
+
+  event.preventDefault()
+  event.stopPropagation()
+  void fileViewerStore.openFileLink(rawPath, { baseDir: props.baseDir })
+}
+
+watch(
+  [() => props.content, () => props.streaming, () => props.baseDir],
+  async ([, streaming]) => {
+    if (streaming) {
+      stopDomObserver()
+      cancelPathScan()
+      return
+    }
+    await nextTick()
+    startDomObserver()
+    schedulePathScan()
+  },
+)
+
+onMounted(() => {
+  if (!props.streaming) {
+    startDomObserver()
+    schedulePathScan()
+  }
+})
+
+onBeforeUnmount(() => {
+  stopDomObserver()
+  cancelPathScan()
+})
 </script>
 
 <template>
-  <div class="agent-markdown">
+  <div
+    ref="rootRef"
+    class="agent-markdown"
+    @click="handleRootClick"
+    @keydown="handleRootKeydown"
+  >
     <Markdown
       :content="props.content"
       :mode="props.streaming ? 'streaming' : 'static'"
@@ -84,9 +521,11 @@ const uiComponents: Partial<UIComponents> = {
       :link-options="linkOptions"
       :code-options="codeOptions"
       :controls="controls"
+      :components="markdownComponents"
       :ui-components="uiComponents"
       :previewers="false"
       :enable-animate="false"
+      @end="schedulePathScan"
     />
   </div>
 </template>
@@ -168,6 +607,22 @@ const uiComponents: Partial<UIComponents> = {
   margin-block: 0.55em;
 }
 
+.agent-markdown .stream-markdown [data-stream-markdown="list-item-content"] > p:first-child,
+.agent-markdown .stream-markdown li > p:first-child,
+.agent-markdown .stream-markdown blockquote > p:first-child {
+  margin-top: 0;
+}
+
+.agent-markdown .stream-markdown [data-stream-markdown="list-item-content"] > p:last-child,
+.agent-markdown .stream-markdown li > p:last-child,
+.agent-markdown .stream-markdown blockquote > p:last-child {
+  margin-bottom: 0;
+}
+
+.agent-markdown .stream-markdown [data-stream-markdown="list-marker"] {
+  line-height: 1.65;
+}
+
 .agent-markdown .stream-markdown h1,
 .agent-markdown .stream-markdown h2,
 .agent-markdown .stream-markdown h3,
@@ -219,6 +674,42 @@ const uiComponents: Partial<UIComponents> = {
   font-size: 0.88em;
   padding: 1px 5px;
   border-radius: var(--r-xs);
+}
+
+/* 本地文件链接与经后端确认存在的可点击路径 */
+.agent-markdown .agent-md-local-link,
+.agent-markdown .agent-md-bare-path {
+  color: var(--msg-link, var(--primary));
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--msg-link, var(--primary)) 45%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: color 0.12s ease, text-decoration-color 0.12s ease;
+}
+
+.agent-markdown .agent-md-local-link:hover,
+.agent-markdown .agent-md-bare-path:hover {
+  color: var(--msg-link, var(--primary));
+  text-decoration-color: currentColor;
+}
+
+.agent-markdown .stream-markdown :not(pre) > code[data-local-path] {
+  color: var(--msg-link, var(--primary));
+  background: transparent;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--msg-link, var(--primary)) 45%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color 0.12s ease, text-decoration-color 0.12s ease;
+}
+
+.agent-markdown .stream-markdown :not(pre) > code[data-local-path]:hover {
+  color: var(--msg-link, var(--primary));
+  text-decoration-color: currentColor;
 }
 
 /* 工具按钮更紧凑，适配聊天窄栏 */
@@ -352,8 +843,13 @@ const uiComponents: Partial<UIComponents> = {
 
 /* ── 浮层 Tooltip 与下拉菜单（teleport 到 body，直接按 data 属性修饰） ── */
 .stream-markdown[data-stream-markdown="tooltip"] {
+  z-index: var(--z-tooltip, 950) !important;
   box-shadow: var(--sh);
   border-radius: var(--r-sm);
+}
+
+.stream-markdown[data-stream-markdown="dropdown"] {
+  z-index: var(--z-popover, 700) !important;
 }
 
 .stream-markdown [data-stream-markdown="tooltip-overlay"] {

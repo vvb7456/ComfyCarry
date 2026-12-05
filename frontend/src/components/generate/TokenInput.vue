@@ -318,7 +318,7 @@ function updateIndicator(rows: ChipRow[], dropIdx: number) {
     background: 'var(--ac)',
     borderRadius: '1px',
     pointerEvents: 'none',
-    zIndex: 'var(--z-float)',
+    zIndex: 'var(--z-popover)',
   }
 }
 
@@ -430,6 +430,7 @@ onUnmounted(() => {
         :position-style="acPosition"
         @select="onAcSelect"
         @hover="ac.activeIndex.value = $event"
+        @dismiss="ac.dismiss()"
       />
     </div>
 

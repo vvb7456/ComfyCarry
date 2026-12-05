@@ -5,6 +5,7 @@
 import { ref, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useConfirm } from '@/composables/useConfirm'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 import { useToast } from '@/composables/useToast'
 import type { UseWildcardManagerReturn, WildcardItem } from '@/composables/generate/useWildcardManager'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -188,6 +189,22 @@ function onInsert(item: WildcardItem) {
   emit('insert', token)
   toast(t('generate.wildcard.inserted', { name: item.name }), 'success')
 }
+
+useEscapeLayer({
+  priority: 'modal',
+  enabled: editVisible,
+  onEscape: () => {
+    editVisible.value = false
+  },
+})
+
+useEscapeLayer({
+  priority: 'modal',
+  enabled: newFolderVisible,
+  onEscape: () => {
+    newFolderVisible.value = false
+  },
+})
 </script>
 
 <template>
@@ -232,6 +249,7 @@ function onInsert(item: WildcardItem) {
             <input
               ref="renameInputEl"
               v-model="renameInput"
+              data-owns-escape
               class="wc-rename-input"
               @blur="commitRename(item)"
               @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
@@ -406,11 +424,11 @@ function onInsert(item: WildcardItem) {
 }
 .wc-new-row:hover { opacity: 1; }
 
-/* ── Overlay (sub-modals, above BaseModal z-1000 but below ConfirmDialog) ── */
+/* Sub-modals stacked one layer above BaseModal (--z-modal-base) */
 .wc-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1001;
+  z-index: calc(var(--z-modal-base) + 10);
   background: var(--overlay);
   display: flex;
   align-items: center;

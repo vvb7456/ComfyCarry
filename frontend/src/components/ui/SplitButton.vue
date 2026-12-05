@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useFloating, autoUpdate, offset, flip, shift } from '@floating-ui/vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
+import { usePopoverDismiss } from '@/composables/usePopoverDismiss'
 import type { IconName } from '@/config/icon-codepoints'
 
 defineOptions({ name: 'SplitButton' })
@@ -62,12 +64,22 @@ function select(key: string) {
   open.value = false
 }
 
-function onDocClick() {
-  open.value = false
-}
+usePopoverDismiss({
+  enabled: open,
+  elements: () => [anchorRef.value, menuRef.value],
+  onDismiss: () => {
+    open.value = false
+  },
+})
 
-onMounted(() => document.addEventListener('click', onDocClick))
-onUnmounted(() => document.removeEventListener('click', onDocClick))
+useEscapeLayer({
+  priority: 'popover',
+  enabled: open,
+  elements: () => [anchorRef.value, menuRef.value],
+  onEscape: () => {
+    open.value = false
+  },
+})
 </script>
 
 <template>
@@ -202,7 +214,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   border-radius: var(--r);
   box-shadow: 0 4px 16px rgba(0, 0, 0, .35);
   min-width: 170px;
-  z-index: calc(var(--z-float) + 1);
+  z-index: var(--z-popover);
   padding: 4px 0;
 }
 

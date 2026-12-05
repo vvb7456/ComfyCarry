@@ -70,7 +70,7 @@ function updateToolbarPos() {
     left: `${rect.left}px`,
     top: `${rect.top - 4}px`,
     transform: 'translateY(-100%)',
-    zIndex: 'var(--z-float)',
+    zIndex: 'var(--z-popover)',
   }
 }
 

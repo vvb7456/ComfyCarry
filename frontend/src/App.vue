@@ -7,9 +7,10 @@ import ToastContainer from '@/components/ui/ToastContainer.vue'
 import ConfirmProvider from '@/components/ui/ConfirmProvider.vue'
 import TunnelSwitchOverlay from '@/components/ui/TunnelSwitchOverlay.vue'
 import AgentWidget from '@/components/agent/AgentWidget.vue'
-import { provideToast } from '@/composables/useToast'
+import { provideToast, setToastSuppressor } from '@/composables/useToast'
 import { useExecNotifications } from '@/composables/useExecNotifications'
 import { useTheme } from '@/composables/useTheme'
+import { useAgentStore } from '@/stores/agent'
 import { useAppStore } from '@/stores/app'
 import { useBackgroundRunStore } from '@/stores/backgroundRun'
 
@@ -21,14 +22,17 @@ useTheme()
 useExecNotifications()
 
 const app = useAppStore()
+const agentStore = useAgentStore()
 const backgroundRun = useBackgroundRunStore()
 
 onMounted(() => {
+  setToastSuppressor(() => agentStore.isTakeoverActive)
   app.loadVersion()
   backgroundRun.refresh()
 })
 
 onUnmounted(() => {
+  setToastSuppressor(null)
   backgroundRun.dispose()
 })
 

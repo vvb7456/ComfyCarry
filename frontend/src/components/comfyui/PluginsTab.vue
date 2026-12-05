@@ -128,27 +128,47 @@ async function installPlugin(id: string, version = 'latest') {
   submitOp('install', title, '/api/plugins/install', payload)
 }
 
-async function uninstallPlugin(p: PluginData) {
-  submitOp('uninstall', p.title || p.id, '/api/plugins/uninstall', {
-    id: p.id,
+function buildInstalledOpPayload(p: PluginData): Record<string, unknown> {
+  const isGitSha = /^[0-9a-f]{7,40}$/i.test(p.ver || '')
+  if (!p.cnrId || !p.ver || p.ver === 'unknown') {
+    const dirName = p.dirName || p.id
+    const repoBase = (p.repository || '').replace(/\/+$/, '').replace(/\.git$/i, '').split('/').pop()
+    const fileRef = repoBase && repoBase === dirName ? p.repository : dirName
+    return {
+      id: dirName,
+      version: 'unknown',
+      files: [fileRef],
+    }
+  }
+  if (isGitSha || p.ver === 'nightly') {
+    const payload: Record<string, unknown> = {
+      id: p.cnrId,
+      version: 'nightly',
+    }
+    if (p.repository) payload.repository = p.repository
+    return payload
+  }
+  return {
+    id: p.cnrId,
     version: p.ver,
-    // Manager 在 version=="unknown" 时用 files[0] 的 basename 推导目录名;
-    // 传目录名/仓库地址兜底, 避免上游 KeyError
-    files: p.ver === 'unknown' ? [p.repository || p.dirName] : undefined,
-  })
+  }
+}
+
+async function uninstallPlugin(p: PluginData) {
+  submitOp('uninstall', p.title || p.id, '/api/plugins/uninstall', buildInstalledOpPayload(p))
 }
 
 async function updatePlugin(p: PluginData) {
-  submitOp('update', p.title || p.id, '/api/plugins/update', { id: p.id, version: p.ver })
+  submitOp('update', p.title || p.id, '/api/plugins/update', buildInstalledOpPayload(p))
 }
 
 async function togglePlugin(p: PluginData) {
   const target = p.enabled ? 'disable' : 'enable'
-  submitOp('toggle', p.title || p.id, `/api/plugins/${target}`, {
-    id: p.id,
-    version: p.ver,
-    files: p.ver === 'unknown' ? [p.repository || p.dirName] : undefined,
-  })
+  const payload = buildInstalledOpPayload(p)
+  if (target === 'enable' && (payload.version === 'unknown' || payload.version === 'nightly')) {
+    payload.selected_version = payload.version
+  }
+  submitOp('toggle', p.title || p.id, `/api/plugins/${target}`, payload)
 }
 
 async function openVersionModal(id: string, title: string) {

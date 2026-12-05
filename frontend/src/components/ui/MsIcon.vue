@@ -65,5 +65,34 @@ const iconStyle = computed(() => {
 </script>
 
 <template>
-  <span class="ms" :class="sizeClass" :style="iconStyle" aria-hidden="true">{{ iconChar }}</span>
+  <svg
+    v-if="name === 'progress_activity'"
+    class="ms ms-svg-spinner"
+    :class="sizeClass"
+    :style="iconStyle"
+    viewBox="0 0 24 24"
+    fill="none"
+    aria-hidden="true"
+  >
+    <circle
+      cx="12"
+      cy="12"
+      r="9"
+      stroke="currentColor"
+      stroke-width="2.4"
+      stroke-linecap="round"
+      stroke-dasharray="40 20"
+    />
+  </svg>
+  <svg
+    v-else-if="name === 'stop'"
+    class="ms ms-svg-icon"
+    :class="sizeClass"
+    :style="iconStyle"
+    viewBox="0 0 24 24"
+    aria-hidden="true"
+  >
+    <rect x="5" y="5" width="14" height="14" rx="2.8" fill="currentColor" />
+  </svg>
+  <span v-else class="ms" :class="sizeClass" :style="iconStyle" aria-hidden="true">{{ iconChar }}</span>
 </template>

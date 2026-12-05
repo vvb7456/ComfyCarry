@@ -15,6 +15,7 @@ import { useI18n } from 'vue-i18n'
 import MsIcon from './MsIcon.vue'
 import { lockBodyScroll, unlockBodyScroll } from './BaseModal.vue'
 import { useModalFocus, queryFocusable } from './useModalFocus'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 import type { IconName } from '@/config/icon-codepoints'
 
 defineOptions({ name: 'Drawer' })
@@ -40,6 +41,7 @@ const show = computed({
 })
 
 const hasBodyLock = ref(false)
+const overlayRef = ref<HTMLElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
 const { captureTrigger, restoreTrigger, trapTab } = useModalFocus()
 
@@ -74,6 +76,13 @@ function close() {
   show.value = false
 }
 
+useEscapeLayer({
+  priority: 'drawer',
+  enabled: () => props.modelValue,
+  elements: () => [overlayRef.value],
+  onEscape: close,
+})
+
 // Track mousedown origin to prevent drag-close
 const mouseDownOnOverlay = ref(false)
 
@@ -87,11 +96,6 @@ function onOverlayClick(e: MouseEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') {
-    e.stopPropagation()
-    close()
-    return
-  }
   // Tab 圈定: 焦点在抽屉内 (含容器本身) 时循环; 在外部浮层时不干预
   if (e.key === 'Tab' && panelRef.value) {
     const active = document.activeElement
@@ -106,6 +110,7 @@ function onKeydown(e: KeyboardEvent) {
   <Teleport to="body">
     <!-- 遮罩: 打开/关闭淡入淡出; 内容常驻挂载 (visibility 控制) -->
     <div
+      ref="overlayRef"
       class="drawer-overlay"
       :class="{ 'drawer-overlay--open': show }"
       @mousedown="onOverlayMousedown"
@@ -147,11 +152,7 @@ function onKeydown(e: KeyboardEvent) {
   inset: 0;
   height: 100vh;
   background: var(--overlay);
-  /* 990: 高于页面内一切浮层 (BackgroundRunBar 900), 但**低于 BaseModal 的 1000**。
-     抽屉里会弹模态 (批量添加 / 下载目录裁决), 两者都 Teleport 到 body, 同层时
-     只靠挂载先后决胜负 —— 而抽屉是常驻挂载的, 同层会永远压住后弹的模态。
-     差一级把这件事变成结构性保证, 不再依赖组件在模板里的书写顺序。 */
-  z-index: 990;
+  z-index: var(--z-drawer);
   visibility: hidden;
   opacity: 0;
   transition: opacity .26s ease, visibility .26s ease;

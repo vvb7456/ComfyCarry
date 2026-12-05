@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from './MsIcon.vue'
 import { lockBodyScroll, unlockBodyScroll } from './BaseModal.vue'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 
 defineOptions({ name: 'ImagePreview' })
 
@@ -18,6 +19,8 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ 'update:modelValue': [boolean] }>()
 
+const overlayRef = ref<HTMLElement | null>(null)
+const hasBodyLock = ref(false)
 const idx = ref(0)
 const loaded = ref(false)
 
@@ -31,13 +34,28 @@ watch(() => props.modelValue, (open) => {
   if (open) {
     idx.value = Math.max(0, Math.min(props.initialIndex, total.value - 1))
     loaded.value = false
-    lockBodyScroll()
+    if (!hasBodyLock.value) {
+      lockBodyScroll()
+      hasBodyLock.value = true
+    }
+    window.addEventListener('keydown', onKey)
   } else {
-    unlockBodyScroll()
+    window.removeEventListener('keydown', onKey)
+    if (hasBodyLock.value) {
+      unlockBodyScroll()
+      hasBodyLock.value = false
+    }
   }
-})
+}, { immediate: true })
 
 function close() { emit('update:modelValue', false) }
+
+useEscapeLayer({
+  priority: 'lightbox',
+  enabled: () => props.modelValue,
+  elements: () => [overlayRef.value],
+  onEscape: close,
+})
 
 // Track mousedown origin to prevent drag-close (selecting text/dragging inside the frame)
 const mouseDownOnOverlay = ref(false)
@@ -59,22 +77,23 @@ function next() {
 
 function onKey(e: KeyboardEvent) {
   if (!props.modelValue) return
-  if (e.key === 'Escape') close()
-  else if (e.key === 'ArrowLeft') prev()
+  if (e.key === 'ArrowLeft') prev()
   else if (e.key === 'ArrowRight') next()
 }
 
-onMounted(() => window.addEventListener('keydown', onKey))
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
-  if (props.modelValue) unlockBodyScroll()
+  if (hasBodyLock.value) {
+    unlockBodyScroll()
+    hasBodyLock.value = false
+  }
 })
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="ip-fade">
-      <div v-if="modelValue" class="ip-overlay" @mousedown="onOverlayMousedown" @click="onOverlayClick">
+      <div v-if="modelValue" ref="overlayRef" class="ip-overlay" @mousedown="onOverlayMousedown" @click="onOverlayClick">
         <button type="button" class="ip-close" :aria-label="t('common.btn.close')" :title="t('common.btn.close')" @click="close">
           <MsIcon name="close" />
         </button>
@@ -138,7 +157,7 @@ onUnmounted(() => {
 .ip-overlay {
   position: fixed;
   inset: 0;
-  z-index: 9999;
+  z-index: var(--z-lightbox);
   display: flex;
   align-items: center;
   justify-content: center;

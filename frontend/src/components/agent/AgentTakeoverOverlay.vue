@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import BaseButton from '@/components/ui/BaseButton.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
+import Spinner from '@/components/ui/Spinner.vue'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 import { useAgentStore } from '@/stores/agent'
 
 defineOptions({ name: 'AgentTakeoverOverlay' })
@@ -9,51 +12,109 @@ defineOptions({ name: 'AgentTakeoverOverlay' })
 const { t } = useI18n({ useScope: 'global' })
 const agentStore = useAgentStore()
 
-function onKeydown(event: KeyboardEvent) {
-  if (!agentStore.isTakeoverActive || event.defaultPrevented) return
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    void agentStore.stopAndTakeOver()
+function isAllowedTarget(target: EventTarget | null): boolean {
+  if (target instanceof Element) {
+    return Boolean(target.closest('[data-agent-takeover-allow]'))
+  }
+  const active = document.activeElement
+  return active instanceof Element && Boolean(active.closest('[data-agent-takeover-allow]'))
+}
+
+function evictBackgroundFocus(): void {
+  if (typeof document === 'undefined') return
+  const active = document.activeElement
+  if (
+    active instanceof HTMLElement
+    && active !== document.body
+    && active !== document.documentElement
+    && !active.closest('[data-agent-takeover-allow]')
+  ) {
+    active.blur()
   }
 }
 
-function blockInteraction(event: Event) {
+function onCaptureKeyboard(event: KeyboardEvent): void {
+  if (!agentStore.isTakeoverActive) return
+  if (event.key === 'Escape') return
+  if (isAllowedTarget(event.target)) return
   event.preventDefault()
   event.stopPropagation()
 }
+
+function onCaptureBeforeInput(event: Event): void {
+  if (!agentStore.isTakeoverActive) return
+  if (isAllowedTarget(event.target)) return
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+function blockInteraction(event: Event): void {
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+let captureInstalled = false
+
+function installCaptureGuards(): void {
+  if (captureInstalled || typeof window === 'undefined') return
+  window.addEventListener('keydown', onCaptureKeyboard, true)
+  window.addEventListener('keypress', onCaptureKeyboard, true)
+  window.addEventListener('keyup', onCaptureKeyboard, true)
+  window.addEventListener('beforeinput', onCaptureBeforeInput, true)
+  captureInstalled = true
+}
+
+function removeCaptureGuards(): void {
+  if (!captureInstalled || typeof window === 'undefined') return
+  window.removeEventListener('keydown', onCaptureKeyboard, true)
+  window.removeEventListener('keypress', onCaptureKeyboard, true)
+  window.removeEventListener('keyup', onCaptureKeyboard, true)
+  window.removeEventListener('beforeinput', onCaptureBeforeInput, true)
+  captureInstalled = false
+}
+
+useEscapeLayer({
+  priority: 'takeover',
+  enabled: () => agentStore.isTakeoverActive,
+  onEscape: () => {
+    void agentStore.stopAndTakeOver()
+  },
+})
 
 watch(
   () => agentStore.isTakeoverActive,
   (active) => {
     if (active) {
-      window.addEventListener('keydown', onKeydown)
+      evictBackgroundFocus()
+      installCaptureGuards()
     } else {
-      window.removeEventListener('keydown', onKeydown)
+      removeCaptureGuards()
     }
   },
-  { immediate: true },
+  { immediate: true, flush: 'sync' },
 )
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown)
+  removeCaptureGuards()
 })
 </script>
 
 <template>
   <Teleport to="body">
-    <!-- 过渡放在内层元素上，避免根容器在 opacity < 1 时形成临时 z-index: 0 层叠上下文导致闪层 -->
-    <Transition name="agent-takeover-fade" :duration="200">
+    <!-- 根容器保持 position: static 且无 opacity/transform，避免建立层叠上下文把 shield(500)/bar(530) 锁死在同一层，
+         确保 AgentWidget(520) 精确夹在 shield(500)/glow(501) 与 bar(530) 之间 -->
+    <Transition name="agent-takeover-fade" :duration="180">
       <div v-if="agentStore.isTakeoverActive" class="agent-takeover-root">
         <div
           class="agent-takeover-shield"
           aria-hidden="true"
-          @mousedown.capture="blockInteraction"
           @pointerdown.capture="blockInteraction"
+          @mousedown.capture="blockInteraction"
           @click.capture="blockInteraction"
           @dblclick.capture="blockInteraction"
           @contextmenu.capture="blockInteraction"
           @wheel.capture.prevent="blockInteraction"
+          @touchstart.capture.prevent="blockInteraction"
           @touchmove.capture.prevent="blockInteraction"
         />
 
@@ -61,28 +122,22 @@ onBeforeUnmount(() => {
 
         <div
           class="agent-takeover-bar"
+          data-agent-takeover-allow
           role="status"
           aria-live="assertive"
         >
-          <span class="agent-takeover-dot" aria-hidden="true" />
-          <span class="agent-takeover-badge">{{ t('agent.takeover.badge') }}</span>
-          <span class="agent-takeover-sep" aria-hidden="true" />
-          <span
-            class="agent-takeover-summary"
-            :title="agentStore.takeover.summary || t('agent.takeover.default_summary')"
-          >
-            {{ agentStore.takeover.summary || t('agent.takeover.default_summary') }}
-          </span>
-          <button
-            type="button"
+          <Spinner size="sm" />
+          <span class="agent-takeover-label">{{ t('agent.takeover.label') }}</span>
+          <BaseButton
+            variant="default"
+            size="sm"
+            icon-only
             class="agent-takeover-stop"
-            :title="t('agent.takeover.esc_hint')"
+            :aria-label="t('agent.takeover.stop_btn')"
             @click="agentStore.stopAndTakeOver()"
           >
-            <MsIcon name="pan_tool" size="xs" />
-            <span>{{ t('agent.takeover.stop_btn') }}</span>
-            <kbd class="agent-takeover-kbd">Esc</kbd>
-          </button>
+            <MsIcon name="stop" color="var(--red)" />
+          </BaseButton>
         </div>
       </div>
     </Transition>
@@ -91,165 +146,91 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .agent-takeover-root {
-  position: fixed;
-  inset: 0;
   pointer-events: none;
 }
 
 .agent-takeover-shield {
   position: fixed;
   inset: 0;
-  z-index: 940;
-  background: transparent;
+  z-index: var(--z-takeover-shield);
+  background: rgba(6, 8, 16, 0.22);
   pointer-events: auto;
   cursor: not-allowed;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+:global([data-theme="light"]) .agent-takeover-shield {
+  background: rgba(15, 23, 42, 0.08);
 }
 
 .agent-takeover-glow {
   position: fixed;
   inset: 0;
-  z-index: 941;
+  z-index: var(--z-takeover-glow);
   pointer-events: none;
-  border: 1.5px solid color-mix(in srgb, var(--ac) 52%, transparent);
-  box-shadow: inset 0 0 18px color-mix(in srgb, var(--ac) 16%, transparent);
-  animation: agent-takeover-breathe 2.6s ease-in-out infinite;
+  box-shadow:
+    inset 0 0 6px 1px color-mix(in srgb, var(--ac) 72%, transparent),
+    inset 0 0 22px 2px color-mix(in srgb, var(--ac) 34%, transparent),
+    inset 0 0 56px 0 color-mix(in srgb, var(--ac) 14%, transparent);
+  animation: agent-takeover-breathe 4.6s ease-in-out infinite;
 }
 
 :global([data-theme="light"]) .agent-takeover-glow {
-  border-color: color-mix(in srgb, var(--ac) 44%, transparent);
-  box-shadow: inset 0 0 14px color-mix(in srgb, var(--ac) 10%, transparent);
+  box-shadow:
+    inset 0 0 6px 1px color-mix(in srgb, var(--ac) 60%, transparent),
+    inset 0 0 20px 2px color-mix(in srgb, var(--ac) 24%, transparent),
+    inset 0 0 48px 0 color-mix(in srgb, var(--ac) 10%, transparent);
 }
 
 @keyframes agent-takeover-breathe {
   0%, 100% {
-    opacity: 0.72;
+    opacity: 0.62;
   }
   50% {
     opacity: 1;
   }
 }
 
+/* 对齐 BackgroundRunBar / ToastContainer 的卡片风格：--bg3 底、--ac 细边、--r 圆角、--sh 阴影 */
 .agent-takeover-bar {
   position: fixed;
-  top: max(12px, env(safe-area-inset-top));
+  top: max(14px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
-  z-index: 960;
+  z-index: var(--z-takeover-bar);
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  max-width: min(620px, calc(100vw - 32px));
+  gap: var(--sp-2);
   padding: 5px 6px 5px 12px;
-  border-radius: var(--r-pill);
-  background: color-mix(in srgb, var(--bg3) 96%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ac) 34%, var(--bd));
+  border-radius: var(--r);
+  background: var(--bg3);
+  border: 1px solid color-mix(in srgb, var(--ac) 65%, var(--bd));
   box-shadow: var(--sh);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
   color: var(--t1);
+  font-size: var(--text-sm);
 }
 
-:global([data-theme="light"]) .agent-takeover-bar {
-  background: color-mix(in srgb, var(--bg3) 96%, transparent);
-  border-color: color-mix(in srgb, var(--ac) 26%, var(--bd));
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--t1) 10%, transparent), var(--sh);
-}
-
-.agent-takeover-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--ac);
-  animation: agent-takeover-dot 2s ease-in-out infinite;
-}
-
-@keyframes agent-takeover-dot {
-  0%, 100% {
-    opacity: 0.5;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-.agent-takeover-badge {
-  flex-shrink: 0;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--ac2);
+.agent-takeover-label {
+  font-weight: 500;
   white-space: nowrap;
-}
-
-:global([data-theme="light"]) .agent-takeover-badge {
-  color: var(--ac);
-}
-
-.agent-takeover-sep {
-  width: 1px;
-  height: 12px;
-  flex-shrink: 0;
-  background: color-mix(in srgb, var(--bd) 75%, transparent);
-}
-
-.agent-takeover-summary {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-xs);
-  color: var(--t2);
 }
 
 .agent-takeover-stop {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: var(--red);
-  color: var(--t-inv);
-  font: inherit;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: filter .15s ease, transform .12s ease;
-}
-
-.agent-takeover-stop:hover {
-  filter: brightness(1.08);
-}
-
-.agent-takeover-stop:active {
-  transform: scale(0.97);
-}
-
-.agent-takeover-kbd {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 5px;
-  border-radius: var(--r-xs);
-  background: color-mix(in srgb, var(--t-inv) 20%, transparent);
-  font-family: var(--font-mono);
-  font-size: var(--text-xxs);
-  font-weight: 500;
-  line-height: 1.2;
+  margin-left: var(--sp-1);
 }
 
 .agent-takeover-fade-enter-active .agent-takeover-shield,
 .agent-takeover-fade-leave-active .agent-takeover-shield,
 .agent-takeover-fade-enter-active .agent-takeover-glow,
 .agent-takeover-fade-leave-active .agent-takeover-glow {
-  transition: opacity .2s ease;
+  transition: opacity .18s ease;
 }
 
 .agent-takeover-fade-enter-active .agent-takeover-bar,
 .agent-takeover-fade-leave-active .agent-takeover-bar {
-  transition: opacity .2s ease, transform .2s cubic-bezier(.22, 1, .36, 1);
+  transition: opacity .18s ease, transform .18s cubic-bezier(.22, 1, .36, 1);
 }
 
 .agent-takeover-fade-enter-from .agent-takeover-shield,
@@ -262,24 +243,11 @@ onBeforeUnmount(() => {
 .agent-takeover-fade-enter-from .agent-takeover-bar,
 .agent-takeover-fade-leave-to .agent-takeover-bar {
   opacity: 0;
-  transform: translateX(-50%) translateY(-8px);
-}
-
-@media (max-width: 600px) {
-  .agent-takeover-badge,
-  .agent-takeover-sep,
-  .agent-takeover-kbd {
-    display: none;
-  }
-  .agent-takeover-bar {
-    gap: 6px;
-    padding: 5px 5px 5px 10px;
-  }
+  transform: translateX(-50%) translateY(-6px);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-takeover-glow,
-  .agent-takeover-dot {
+  .agent-takeover-glow {
     animation: none;
   }
 }

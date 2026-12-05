@@ -8,7 +8,7 @@
             top: 0;
             left: 0;
             bottom: 0;
-            z-index: 50;
+            z-index: var(--z-sidebar);
             transition: width .25s ease
         }
 
@@ -88,7 +88,7 @@
             align-items: center;
             justify-content: center;
             padding: 0;
-            z-index: 51;
+            z-index: calc(var(--z-sidebar) + 1);
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
             transition: opacity .2s ease, background .15s ease, border-color .15s ease, color .15s ease;
             opacity: 0;
@@ -428,7 +428,7 @@
             position: fixed;
             inset: 0;
             background: rgba(0, 0, 0, .5);
-            z-index: 49
+            z-index: calc(var(--z-sidebar) - 1)
         }
 
         .mobile-overlay.active {

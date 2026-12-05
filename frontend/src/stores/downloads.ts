@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { useI18n } from 'vue-i18n'
+import i18n from '@/i18n/vue-i18n'
 import { useToast } from '@/composables/useToast'
 import { apiErrorText, apiMessageText } from '@/utils/apiError'
 import { errorMessage } from '@/utils/errorMessage'
@@ -189,7 +189,8 @@ function resourceKeyFor(modelId: number | string, versionId: number | string): s
 
 export const useDownloadsStore = defineStore('downloads', () => {
   const { toast } = useToast()
-  const { t } = useI18n({ useScope: 'global' })
+  // 使用全局实例而非 useI18n()，确保在组件 setup 外（如 Agent 异步 UI 工具回调）首次实例化时不抛 vue-i18n 错误码 26
+  const t = i18n.global.t
 
   const favorites = ref<Map<string, FavoriteItem>>(new Map())
 

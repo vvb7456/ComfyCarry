@@ -57,6 +57,7 @@ export interface InstalledPlugin {
 
 export interface PluginData {
   id: string
+  cnrId: string
   dirName: string
   title: string
   description: string

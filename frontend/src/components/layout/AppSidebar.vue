@@ -4,6 +4,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { switchLanguage } from '@/i18n/vue-i18n'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 import MsIcon from '../ui/MsIcon.vue'
 import ServiceIdentityIcon from '../ui/ServiceIdentityIcon.vue'
 // 主题切换是全局偏好, 与页面无关, 和同为全局偏好的语言切换放在一起
@@ -25,6 +26,12 @@ function onViewportChange(event: MediaQueryListEvent) {
 }
 onMounted(() => mobileQuery.addEventListener('change', onViewportChange))
 onUnmounted(() => mobileQuery.removeEventListener('change', onViewportChange))
+
+useEscapeLayer({
+  priority: 'drawer',
+  enabled: () => app.mobileSidebarOpen,
+  onEscape: () => app.closeMobileSidebar(),
+})
 const isCollapsed = computed(() => app.sidebarCollapsed && !isMobile.value)
 
 const shortCommit = computed(() => (app.commit || '').substring(0, 7))

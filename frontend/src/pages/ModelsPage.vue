@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onActivated, onDeactivated, watch } from 'vue'
+import { ref, computed, onMounted, onActivated, onDeactivated, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import TabSwitcher from '@/components/ui/TabSwitcher.vue'
@@ -58,11 +58,12 @@ const civitaiInitialType = computed(() => {
 // 组件不会重新挂载, 必须在 query 变化时手动同步 tab 与预选类型。仅在本页为当前
 // 路由时响应 —— 缓存后本 watch 在离开本页后仍然存活, 否则会误吃别的页面的 query。
 watch(
-  [() => route.query.tab, () => route.query.type],
-  ([tab, type]) => {
+  [() => route.query.tab, () => route.query.type, () => route.query.panel],
+  ([tab, type, panel]) => {
     if (route.name !== 'models') return
     if (typeof tab === 'string' && validTabs.has(tab)) activeTab.value = tab
     if (type) civitaiKey.value++
+    if (panel === 'downloads') openDrawer()
   },
 )
 
@@ -107,10 +108,19 @@ function openDrawer() {
   seenFailedIds.value = new Set(dlFailedTasks.value.map(x => x.download_id))
 }
 
+onMounted(() => {
+  if (route.name === 'models' && route.query.panel === 'downloads') {
+    openDrawer()
+  }
+})
+
 // KeepAlive 页面重新激活时复核磁盘；实时订阅的生命周期由 useDownloads 管理。
 onActivated(() => {
   pageActive.value = true
   void dlRefreshStatus()
+  if (route.query.panel === 'downloads') {
+    openDrawer()
+  }
 })
 
 // 后端判不出文件用途时返回 409, store 把载荷放进 pendingClassification。

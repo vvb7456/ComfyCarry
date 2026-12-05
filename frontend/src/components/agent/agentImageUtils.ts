@@ -1,7 +1,7 @@
 import type { AgentImageAttachment } from '@/types/agent'
 
-export const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
-export const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+export const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp'])
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 export function resolveImageSrc(img: AgentImageAttachment | string): string {
   if (typeof img === 'string') return img
@@ -90,6 +90,19 @@ export function revokeAttachmentPreviews(
   if (!list?.length) return
   for (const item of list) {
     revokeAttachmentPreview(item)
+  }
+}
+
+export function fileToPendingUpload(file: File): AgentImageAttachment {
+  const previewUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+    ? URL.createObjectURL(file)
+    : undefined
+  return {
+    data: previewUrl || '',
+    mime_type: file.type || 'image/png',
+    name: file.name || 'image.png',
+    file,
+    ...(previewUrl ? { preview_url: previewUrl } : {}),
   }
 }
 

@@ -193,7 +193,8 @@ export function useGeneratePreview() {
     deriveStageSegment(_execState?.value ?? null, mediaType.value),
   )
 
-  async function fetchOutputImages(promptId: string): Promise<void> {
+  async function fetchOutputImages(promptId: string, opts?: { silentIfEmpty?: boolean }): Promise<void> {
+    const silentIfEmpty = Boolean(opts?.silentIfEmpty)
     loading.value = true
     currentPreview.value = null
 
@@ -216,6 +217,10 @@ export function useGeneratePreview() {
             loading.value = false
             return
           }
+          if (silentIfEmpty && entry) {
+            loading.value = false
+            return
+          }
         }
       } catch { /* retry */ }
 
@@ -224,7 +229,9 @@ export function useGeneratePreview() {
       }
     }
 
-    toast(t('generate.msg.no_output'), 'warning')
+    if (!silentIfEmpty) {
+      toast(t('generate.msg.no_output'), 'warning')
+    }
     loading.value = false
   }
 

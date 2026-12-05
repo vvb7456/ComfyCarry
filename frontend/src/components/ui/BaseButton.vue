@@ -143,6 +143,10 @@ function onClick(e: MouseEvent) {
   flex-shrink: 0;
 }
 
+.base-btn--icon-only :deep(.ms) {
+  vertical-align: 0;
+}
+
 .base-btn--xs.base-btn--icon-only :deep(.ms) {
   font-size: 14px;
   font-variation-settings: 'FILL' 0, 'wght' 300, 'GRAD' 0, 'opsz' 14;
@@ -244,6 +248,7 @@ function onClick(e: MouseEvent) {
 .base-btn__content {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: inherit;
 }
 

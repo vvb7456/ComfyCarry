@@ -194,7 +194,6 @@ watch(() => props.modelValue, (open) => {
     :title="t('settings.config.new_slot_btn')"
     icon="add"
     size="sm"
-    :z-index="1010"
   >
     <FormField :label="t('settings.config.new_slot_placeholder')">
       <BaseInput

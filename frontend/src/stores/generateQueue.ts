@@ -24,7 +24,7 @@ export const useGenerateQueueStore = defineStore('generateQueue', () => {
   const queueCount = computed(() => queueRunning.value.length + queuePending.value.length)
 
   async function loadQueue() {
-    const d = await get<ComfyQueueResponse>('/api/comfyui/queue')
+    const d = await get<ComfyQueueResponse>('/api/comfyui/queue', { silent: true })
     if (!d) return
     queueRunning.value = (d.queue_running || []) as QueueItem[]
     queuePending.value = (d.queue_pending || []) as QueueItem[]
@@ -43,7 +43,7 @@ export const useGenerateQueueStore = defineStore('generateQueue', () => {
     if (loadHistoryPromise) return loadHistoryPromise
     loadHistoryPromise = (async () => {
       try {
-        const d = await get<ComfyHistoryResponse>('/api/comfyui/history?limit=200')
+        const d = await get<ComfyHistoryResponse>('/api/comfyui/history?limit=200', { silent: true })
         if (!d || d.error_key) {
           historyFailed.value = true
           return

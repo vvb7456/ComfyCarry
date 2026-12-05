@@ -350,7 +350,6 @@ function confirmSelect() {
     :subtitle="currentPath"
     size="sm"
     density="compact"
-    :z-index="1100"
   >
     <input
       ref="mkdirInputRef"

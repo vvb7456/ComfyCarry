@@ -75,6 +75,31 @@ export function getGenerateExecutor(): GenerateExecutor | null {
   return generateExecutor
 }
 
+export function getTurnContextHint(): { route?: string; tab?: string; model_type?: string } | undefined {
+  try {
+    const cur = router.currentRoute.value
+    const rawPath = (cur?.path || '').replace(/^\/+/, '').trim()
+    const route = rawPath || (typeof cur?.name === 'string' ? cur.name : '')
+    const rawTab = cur?.query?.tab
+    const tab = typeof rawTab === 'string' ? rawTab.trim() : ''
+    let modelType = ''
+    if (route === 'generate' || route.startsWith('generate/')) {
+      const genStore = useGenerateStore()
+      if (typeof genStore.activeModelType === 'string' && genStore.activeModelType.trim()) {
+        modelType = genStore.activeModelType.trim()
+      }
+    }
+    if (!route && !tab && !modelType) return undefined
+    return {
+      ...(route ? { route } : {}),
+      ...(tab ? { tab } : {}),
+      ...(modelType ? { model_type: modelType } : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
 async function waitForGenerateExecutorMount(timeoutMs: number): Promise<GenerateExecutor | null> {
   if (generateExecutor) return generateExecutor
   return new Promise<GenerateExecutor | null>((resolve) => {
@@ -144,6 +169,9 @@ function buildGenerateStateSummary() {
   const queue = useGenerateQueueStore()
   const bg = useBackgroundRunStore()
   const state = gen.currentState
+  if (!state) {
+    return null
+  }
   const activeCns: Record<string, unknown> = {}
   for (const [k, cn] of Object.entries(state.controlNets || {})) {
     if (cn.enabled || cn.image || cn.model) {
@@ -197,7 +225,16 @@ function buildGenerateStateSummary() {
     face_detailer: state.faceDetailer.enabled ? { ...state.faceDetailer } : { enabled: false },
     refs: state.refs,
     video: state.video ? { ...state.video } : undefined,
-    missing_refs: gen.missingRefs.map(m => ({ arch: m.arch, field: m.field, name: m.name, path: m.path })),
+    missing_refs: gen.missingRefs
+      .filter(m => m.arch === gen.activeModelType)
+      .map(m => ({ arch: m.arch, field: m.field, name: m.name, path: m.path })),
+    ...(gen.missingRefs.some(m => m.arch !== gen.activeModelType)
+      ? {
+          other_arch_missing_refs: gen.missingRefs
+            .filter(m => m.arch !== gen.activeModelType)
+            .map(m => ({ arch: m.arch, field: m.field, name: m.name, path: m.path })),
+        }
+      : {}),
     queue_count: queue.queueCount,
     background_run: {
       state: bg.state,
@@ -271,7 +308,9 @@ async function handleGetContext(): Promise<UiToolExecutionResult> {
   }
 }
 
-async function handleNavigate(args: Record<string, unknown>): Promise<UiToolExecutionResult> {
+let navigateQueue: Promise<unknown> = Promise.resolve()
+
+async function runNavigateNow(args: Record<string, unknown>): Promise<UiToolExecutionResult> {
   const rawTarget = (asString(args.route) ?? asString(args.page) ?? asString(args.path) ?? '').trim()
   if (!rawTarget) {
     return { ok: false, error: 'Missing required parameter: route (or page/path).' }
@@ -295,10 +334,14 @@ async function handleNavigate(args: Record<string, unknown>): Promise<UiToolExec
   }
   const tab = asString(args.tab)
   if (tab) query.tab = tab
+  else if (normalizedKey === 'plugins') query.tab = 'plugins'
+
   const type = asString(args.type)
   if (type) query.type = type
+
   const panel = asString(args.panel)
   if (panel) query.panel = panel
+  else if (normalizedKey === 'downloads') query.panel = 'downloads'
 
   await router.push({ path: targetPath, query })
   const current = router.currentRoute.value
@@ -314,6 +357,12 @@ async function handleNavigate(args: Record<string, unknown>): Promise<UiToolExec
       },
     },
   }
+}
+
+async function handleNavigate(args: Record<string, unknown>): Promise<UiToolExecutionResult> {
+  const next = navigateQueue.then(() => runNavigateNow(args), () => runNavigateNow(args))
+  navigateQueue = next.catch(() => undefined)
+  return next
 }
 
 async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promise<UiToolExecutionResult> {
@@ -336,6 +385,7 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
   // 1. 切换架构/任务/模式
   const modelType = asString(args.model_type) ?? asString(args.arch)
   const mode = asString(args.mode)
+  const task = asString(args.task)?.toLowerCase()
   if (modelType) {
     if (!MODEL_TYPES[modelType]) {
       return {
@@ -346,30 +396,36 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
     gen.switchModelType(modelType, mode)
     updated.push('model_type')
     if (mode !== undefined) updated.push('mode')
-  } else {
-    const task = asString(args.task)?.toLowerCase()
-    if (task === 'image' || task === 'video') {
+  }
+  if (task === 'image' || task === 'video') {
+    if (!modelType) {
       gen.activeTask = task
       updated.push('task')
-    } else if (task === 'txt2img' || task === 't2i') {
-      gen.activeTask = 'image'
+    }
+  } else if (task === 'txt2img' || task === 't2i') {
+    if (!modelType) gen.activeTask = 'image'
+    if (gen.activeTask === 'image') {
       gen.currentState.i2i.enabled = false
       updated.push('task', 'i2i.enabled')
-    } else if (task === 'img2img' || task === 'i2i') {
-      gen.activeTask = 'image'
+    }
+  } else if (task === 'img2img' || task === 'i2i') {
+    if (!modelType) gen.activeTask = 'image'
+    if (gen.activeTask === 'image') {
       gen.currentState.i2i.enabled = true
       gen.currentState.i2i.mode = 'i2i'
       updated.push('task', 'i2i')
-    } else if (task === 'inpaint') {
-      gen.activeTask = 'image'
+    }
+  } else if (task === 'inpaint') {
+    if (!modelType) gen.activeTask = 'image'
+    if (gen.activeTask === 'image') {
       gen.currentState.i2i.enabled = true
       gen.currentState.i2i.mode = 'inpaint'
       updated.push('task', 'i2i')
     }
-    if (mode !== undefined) {
-      gen.setMode(mode)
-      updated.push('mode')
-    }
+  }
+  if (!modelType && mode !== undefined) {
+    gen.setMode(mode)
+    updated.push('mode')
   }
 
   const fast = asBoolean(args.fast)
@@ -712,38 +768,76 @@ async function handleGenerateSubmit(args: Record<string, unknown>): Promise<UiTo
 
 async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<UiToolExecutionResult> {
   const target = asString(args.target) ?? 'auto'
+  const clearQueue = asBoolean(args.clear_queue) ?? false
+  const deleteIds = Array.isArray(args.delete_prompt_ids)
+    ? args.delete_prompt_ids.map(v => String(v).trim()).filter(Boolean)
+    : []
+
   const bg = useBackgroundRunStore()
+  const queue = useGenerateQueueStore()
   let stoppedBackground = false
   let stoppedComfyui = false
+  let clearedQueue = false
+  const deletedPromptIds: string[] = []
+  const deleteErrors: Record<string, string> = {}
 
-  if (target === 'background' || (target === 'auto' && bg.state === 'running')) {
-    stoppedBackground = await bg.stop()
-  }
+  if (target !== 'none') {
+    if (target === 'background' || (target === 'auto' && bg.state === 'running')) {
+      stoppedBackground = await bg.stop()
+    }
 
-  if (target === 'comfyui' || (target === 'auto' && !stoppedBackground)) {
-    if (generateExecutor) {
-      stoppedComfyui = await generateExecutor.interrupt()
-    } else {
-      const res = await fetch('/api/comfyui/interrupt', { method: 'POST' })
-      stoppedComfyui = res.ok
+    if (target === 'comfyui' || (target === 'auto' && !stoppedBackground)) {
+      if (generateExecutor) {
+        stoppedComfyui = await generateExecutor.interrupt()
+      } else {
+        const res = await fetch('/api/comfyui/interrupt', { method: 'POST' })
+        stoppedComfyui = res.ok
+      }
     }
   }
 
+  if (clearQueue) {
+    const res = await fetch('/api/comfyui/queue', { method: 'DELETE' })
+    clearedQueue = res.ok
+    if (!res.ok) {
+      deleteErrors._clear = `HTTP ${res.status}`
+    }
+  } else if (deleteIds.length > 0) {
+    for (const pid of deleteIds) {
+      const res = await fetch(`/api/comfyui/queue/${encodeURIComponent(pid)}`, { method: 'DELETE' })
+      if (res.ok) {
+        deletedPromptIds.push(pid)
+      } else {
+        deleteErrors[pid] = `HTTP ${res.status}`
+      }
+    }
+  }
+
+  if (clearQueue || deleteIds.length > 0 || stoppedComfyui) {
+    void queue.loadQueue().catch(() => {})
+  }
+
+  const anyActionRequested = target !== 'none' || clearQueue || deleteIds.length > 0
+  const anySucceeded = stoppedBackground || stoppedComfyui || clearedQueue || deletedPromptIds.length > 0
+  const ok = anyActionRequested ? (anySucceeded && Object.keys(deleteErrors).length === 0) : true
+
   return {
-    ok: stoppedBackground || stoppedComfyui,
+    ok,
     result: {
       stopped_background: stoppedBackground,
       stopped_comfyui: stoppedComfyui,
+      cleared_queue: clearedQueue,
+      ...(deletedPromptIds.length > 0 ? { deleted_prompt_ids: deletedPromptIds } : {}),
+      ...(Object.keys(deleteErrors).length > 0 ? { errors: deleteErrors } : {}),
     },
-    ...(stoppedBackground || stoppedComfyui ? {} : { error: 'Failed to interrupt generation.' }),
+    ...(ok ? {} : { error: 'Failed to interrupt generation or update queue.' }),
   }
 }
 
-async function handleRefreshView(args: Record<string, unknown>): Promise<UiToolExecutionResult> {
-  const rawTargets = args.scopes ?? args.targets ?? args.views ?? args.scope ?? 'all'
-  const list = Array.isArray(rawTargets)
-    ? rawTargets.map(v => String(v))
-    : [String(rawTargets)]
+export async function refreshViews(scopes: string[] | string = 'all'): Promise<UiToolExecutionResult> {
+  const list = Array.isArray(scopes)
+    ? scopes.map(v => String(v))
+    : [String(scopes)]
 
   const allTargets = [
     'queue',
@@ -819,8 +913,6 @@ export async function executeUiTool(
         return await handleGenerateSubmit(args)
       case 'ui_generate_interrupt':
         return await handleGenerateInterrupt(args)
-      case 'ui_refresh_view':
-        return await handleRefreshView(args)
       default:
         return { ok: false, error: `Unknown UI tool: ${tool}` }
     }

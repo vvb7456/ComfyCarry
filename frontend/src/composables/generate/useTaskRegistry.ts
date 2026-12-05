@@ -2,32 +2,25 @@ import { ref } from 'vue'
 import type { ComfyEvent } from '@/composables/useExecTracker'
 
 export type TaskType = 'main' | 'preprocess' | 'tag'
+export type TaskOrigin = 'user' | 'agent'
 
 export interface TaskEntry {
   promptId: string
   type: TaskType
   subtype?: string // e.g., 'pose', 'canny', 'depth' for preprocess
+  origin: TaskOrigin
   status: 'pending' | 'running' | 'done' | 'error'
   startedAt: number
 }
 
-/**
- * 多任务 prompt_id 注册表 + 事件路由。
- *
- * 模块级单例 (与 useToast 同一模式), 不再按调用方实例化。
- *
- * 原先状态挂在生成页的组件实例上; 现在 App 级的执行终态通知器
- * (useExecNotifications) 也必须能回答"这个 prompt_id 是主任务还是辅助任务
- * (预处理 / 打标)" —— 否则它会把这些辅助任务的完成误报成"生成完成"。
- * 生成页负责注册, 通知器负责查询, 两边共用这一份 Map。
- */
 const tasks = ref(new Map<string, TaskEntry>())
 
-function registerTask(promptId: string, type: TaskType, subtype?: string) {
+function registerTask(promptId: string, type: TaskType, subtype?: string, origin: TaskOrigin = 'user') {
   tasks.value.set(promptId, {
     promptId,
     type,
     subtype,
+    origin,
     status: 'pending',
     startedAt: Date.now(),
   })
@@ -62,11 +55,14 @@ function cleanup() {
   }
 }
 
-/** 该 prompt_id 的任务类型; 未注册 (ComfyUI 原生 UI 提交等) 返回 null。 */
 function taskType(promptId: string): TaskType | null {
   return tasks.value.get(promptId)?.type ?? null
 }
 
+function taskOrigin(promptId: string): TaskOrigin | null {
+  return tasks.value.get(promptId)?.origin ?? null
+}
+
 export function useTaskRegistry() {
-  return { tasks, registerTask, routeEvent, cleanup, taskType }
+  return { tasks, registerTask, routeEvent, cleanup, taskType, taskOrigin }
 }

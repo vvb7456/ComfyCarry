@@ -7,6 +7,13 @@ import MsIcon from '@/components/ui/MsIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import type { IconName } from '@/config/icon-codepoints'
 import { useToast } from '@/composables/useToast'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
+import { usePopoverDismiss } from '@/composables/usePopoverDismiss'
+import {
+  isImeEvent,
+  shouldHandlePasteAsAttachment,
+  useStopAfterSendGuard,
+} from '@/composables/agent/useArrivalGuard'
 import { useAgentStore } from '@/stores/agent'
 import { findCatalogModel, isMacPlatform } from '@/utils/agentConfig'
 import {
@@ -23,7 +30,7 @@ import {
 import {
   ALLOWED_IMAGE_MIME,
   MAX_IMAGE_BYTES,
-  fileToAttachment,
+  fileToPendingUpload,
   resolveImageSrc,
   revokeAttachmentPreview,
   revokeAttachmentPreviews,
@@ -49,6 +56,8 @@ const agentStore = useAgentStore()
 
 const text = ref('')
 const attachments = ref<AgentImageAttachment[]>([])
+const attachmentFingerprints = new WeakMap<AgentImageAttachment, string>()
+const stopGuard = useStopAfterSendGuard()
 const isMac = isMacPlatform()
 
 const queueMode = computed<AgentQueueMode>(() => agentStore.config.queue_mode ?? 'steer')
@@ -83,13 +92,13 @@ const draftModel = ref<string | null>(null)
 const draftMode = ref<AgentMode | null>(null)
 const draftThinking = ref<AgentThinkingLevel | null>(null)
 
-// 切换会话时清除未建会话草稿覆盖
 watch(() => agentStore.activeSessionId, () => {
   draftProvider.value = null
   draftModel.value = null
   draftMode.value = null
   draftThinking.value = null
   contextMenuOpen.value = false
+  stopGuard.reset()
 })
 
 const effectiveProvider = computed(() => draftProvider.value ?? agentStore.activeProviderId)
@@ -132,15 +141,9 @@ const modelDisplayName = computed(() => {
   return t('agent.composer.no_model')
 })
 
-const visionUnsupported = computed(() =>
-  attachments.value.length > 0
-  && Boolean(effectiveModelInfo.value)
-  && effectiveModelInfo.value?.vision === false,
-)
-
 const isRunning = computed(() => agentStore.activeSessionRunning)
 const hasDraftContent = computed(() => Boolean(text.value.trim() || attachments.value.length > 0))
-const canSend = computed(() => hasDraftContent.value && !visionUnsupported.value)
+const canSend = computed(() => hasDraftContent.value)
 
 // ── 模型选择器悬浮菜单（统一使用 @floating-ui/vue） ──────────
 const modelMenuOpen = ref(false)
@@ -258,10 +261,12 @@ const {
 
 const submenuCombinedStyle = computed(() => {
   const base = submenuStyles.value
-  if (submenuOpen.value && !submenuIsPositioned.value) {
-    return { ...base, visibility: 'hidden' as const }
+  const depth = Math.max(1, submenuPopover.depth.value)
+  return {
+    ...base,
+    zIndex: `calc(var(--z-popover) + ${depth * 10})`,
+    ...(submenuOpen.value && !submenuIsPositioned.value ? { visibility: 'hidden' as const } : {}),
   }
-  return base
 })
 
 function isModelSubmenuOpen(m: AgentCatalogModel): boolean {
@@ -696,49 +701,62 @@ function closeMenus() {
   closeContextMenu()
 }
 
-function onDocPointerDown(event: PointerEvent) {
-  const target = event.target as Node | null
-  if (modelMenuOpen.value) {
-    const insideModel = Boolean(
-      target
-      && (
-        modelMenuRef.value?.contains(target)
-        || submenuRef.value?.contains(target)
-        || modelTriggerRef.value?.contains(target)
-      ),
-    )
-    if (!insideModel) closeModelMenu()
-  }
-  if (modeMenuOpen.value) {
-    const insideMode = Boolean(
-      target
-      && (
-        modeMenuRef.value?.contains(target)
-        || modeTriggerRef.value?.contains(target)
-      ),
-    )
-    if (!insideMode) closeModeMenu()
-  }
-  if (contextMenuOpen.value) {
-    const insideContext = Boolean(
-      target
-      && (
-        contextMenuRef.value?.contains(target)
-        || contextTriggerRef.value?.contains(target)
-      ),
-    )
-    if (!insideContext) closeContextMenu()
-  }
-}
+const modelPopover = usePopoverDismiss({
+  enabled: modelMenuOpen,
+  elements: () => [modelTriggerRef.value, modelMenuRef.value],
+  onDismiss: closeModelMenu,
+  provideParent: false,
+})
 
-function onDocKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
-  if (modelMenuOpen.value || modeMenuOpen.value || contextMenuOpen.value) {
-    event.preventDefault()
-    event.stopPropagation()
-    closeMenus()
-  }
-}
+const submenuPopover = usePopoverDismiss({
+  enabled: submenuOpen,
+  parentId: modelPopover.id,
+  elements: () => [submenuAnchorRef.value, submenuRef.value],
+  onDismiss: closeSubmenuImmediate,
+  provideParent: false,
+})
+
+usePopoverDismiss({
+  enabled: modeMenuOpen,
+  elements: () => [modeTriggerRef.value, modeMenuRef.value],
+  onDismiss: closeModeMenu,
+  provideParent: false,
+})
+
+usePopoverDismiss({
+  enabled: contextMenuOpen,
+  elements: () => [contextTriggerRef.value, contextMenuRef.value],
+  onDismiss: closeContextMenu,
+  provideParent: false,
+})
+
+useEscapeLayer({
+  priority: 'popover',
+  enabled: modelMenuOpen,
+  elements: () => [modelTriggerRef.value, modelMenuRef.value],
+  onEscape: closeModelMenu,
+})
+
+useEscapeLayer({
+  priority: 'popover',
+  enabled: submenuOpen,
+  elements: () => [submenuAnchorRef.value, submenuRef.value],
+  onEscape: closeSubmenuImmediate,
+})
+
+useEscapeLayer({
+  priority: 'popover',
+  enabled: modeMenuOpen,
+  elements: () => [modeTriggerRef.value, modeMenuRef.value],
+  onEscape: closeModeMenu,
+})
+
+useEscapeLayer({
+  priority: 'popover',
+  enabled: contextMenuOpen,
+  elements: () => [contextTriggerRef.value, contextMenuRef.value],
+  onEscape: closeContextMenu,
+})
 
 async function selectModel(model: AgentCatalogModel) {
   closeModelMenu()
@@ -796,16 +814,39 @@ function goManageModels() {
   void router.push('/agent')
 }
 
-// ── 图片附件处理 ───────────────────────────────────────────
+async function computeFileFingerprint(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i]!
+    h1 ^= b
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= b
+    h2 = Math.imul(h2, 0x85ebca6b)
+  }
+  return `${file.type}:${file.size}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`
+}
+
 async function addFiles(files: FileList | File[]) {
   const list = Array.from(files)
+  const existingHashes = new Set<string>()
+  for (const att of attachments.value) {
+    const fp = attachmentFingerprints.get(att)
+    if (fp) existingHashes.add(fp)
+  }
+
   for (const file of list) {
     if (!ALLOWED_IMAGE_MIME.has(file.type) || file.size > MAX_IMAGE_BYTES) {
       toast(t('agent.composer.image_limit'), 'error')
       continue
     }
     try {
-      const att = await fileToAttachment(file)
+      const fp = await computeFileFingerprint(file)
+      if (existingHashes.has(fp)) continue
+      existingHashes.add(fp)
+      const att = fileToPendingUpload(file)
+      attachmentFingerprints.set(att, fp)
       attachments.value.push(att)
     } catch {
       toast(t('agent.composer.image_limit'), 'error')
@@ -827,14 +868,26 @@ function removeAttachment(idx: number) {
 }
 
 function onPaste(event: ClipboardEvent) {
-  const files = Array.from(event.clipboardData?.files ?? []).filter(f => f.type.startsWith('image/'))
+  const clipboard = event.clipboardData
+  if (!clipboard || !shouldHandlePasteAsAttachment(clipboard, false)) return
+
+  const files: File[] = []
+  for (const item of Array.from(clipboard.items ?? [])) {
+    if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
+    const file = item.getAsFile()
+    if (file) files.push(file)
+  }
+  if (!files.length) {
+    for (const file of Array.from(clipboard.files ?? [])) {
+      if (file.type.startsWith('image/')) files.push(file)
+    }
+  }
   if (files.length) {
     event.preventDefault()
     void addFiles(files)
   }
 }
 
-// ── 自适应输入框与发送 ─────────────────────────────────────
 function resizeTextarea() {
   const el = textareaRef.value
   if (!el) return
@@ -845,7 +898,7 @@ function resizeTextarea() {
 watch(text, () => nextTick(resizeTextarea))
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return
+  if (event.key !== 'Enter' || isImeEvent(event)) return
   if (sendKey.value === 'ctrl_enter') {
     if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return
   } else {
@@ -853,14 +906,11 @@ function onKeydown(event: KeyboardEvent) {
   }
   event.preventDefault()
   if (event.repeat) return
-  void submitInput()
+  void submitInput(event)
 }
 
-async function submitInput() {
+async function submitInput(event?: Event) {
   if (!canSend.value) {
-    if (visionUnsupported.value) {
-      toast(t('agent.composer.vision_unsupported'), 'warning')
-    }
     return
   }
 
@@ -887,6 +937,7 @@ async function submitInput() {
     return
   }
 
+  stopGuard.markSent(event?.timeStamp)
   text.value = ''
   attachments.value = []
   await nextTick(resizeTextarea)
@@ -916,7 +967,8 @@ async function submitInput() {
   }
 }
 
-function onStop() {
+function onStop(event?: MouseEvent) {
+  if (event && !stopGuard.canStop(event.timeStamp)) return
   void agentStore.abortRun()
 }
 
@@ -935,8 +987,6 @@ function focusInput() {
 defineExpose({ addFiles, setInputText, focusInput, closeMenus })
 
 onMounted(() => {
-  document.addEventListener('pointerdown', onDocPointerDown, true)
-  document.addEventListener('keydown', onDocKeydown, true)
   resizeTextarea()
 
   const el = textareaRef.value
@@ -958,8 +1008,6 @@ onBeforeUnmount(() => {
   textareaResizeObserver?.disconnect()
   textareaResizeObserver = null
   revokeAttachmentPreviews(attachments.value)
-  document.removeEventListener('pointerdown', onDocPointerDown, true)
-  document.removeEventListener('keydown', onDocKeydown, true)
 })
 </script>
 
@@ -1020,12 +1068,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 视觉不支持行内警告 -->
-      <div v-if="visionUnsupported" class="vision-warn" role="alert">
-        <MsIcon name="warning" size="xs" />
-        <span>{{ t('agent.composer.vision_unsupported') }}</span>
-      </div>
-
       <!-- 中部自适应多行输入 -->
       <textarea
         ref="textareaRef"
@@ -1045,7 +1087,7 @@ onBeforeUnmount(() => {
           <input
             ref="fileInputRef"
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/png,image/jpeg,image/webp,image/bmp"
             multiple
             hidden
             @change="onFileChange"
@@ -1091,7 +1133,7 @@ onBeforeUnmount(() => {
             @click="toggleModeMenu"
           >
             <MsIcon :name="MODE_ICONS[effectiveMode]" size="xs" class="toolbar-btn__icon" />
-            <span class="toolbar-btn__label">{{ effectiveMode }}</span>
+            <span class="toolbar-btn__label">{{ t(`agent.mode.${effectiveMode}`) }}</span>
             <MsIcon name="expand_more" size="xxs" class="toolbar-btn__caret" />
           </button>
 
@@ -1141,54 +1183,29 @@ onBeforeUnmount(() => {
             </svg>
           </button>
 
-          <template v-if="isRunning && hasDraftContent">
-            <button
-              type="button"
-              class="action-btn action-btn--stop-ghost"
-              :title="t('agent.composer.stop')"
-              :aria-label="t('agent.composer.stop')"
-              @pointerdown.prevent
-              @click="onStop"
-            >
-              <MsIcon name="stop" size="xs" />
-            </button>
-
-            <button
-              type="button"
-              class="action-btn action-btn--send"
-              :disabled="!canSend"
-              :title="runningSendLabel"
-              :aria-label="runningSendLabel"
-              @pointerdown.prevent
-              @click="submitInput"
-            >
-              <MsIcon name="arrow_upward" size="xs" />
-            </button>
-          </template>
-
           <button
-            v-else-if="isRunning"
+            v-if="hasDraftContent || !isRunning"
             type="button"
-            class="action-btn action-btn--stop"
-            :title="t('agent.composer.stop')"
-            :aria-label="t('agent.composer.stop')"
+            class="action-btn action-btn--send"
+            :disabled="!canSend"
+            :title="isRunning ? runningSendLabel : t('agent.composer.send')"
+            :aria-label="isRunning ? runningSendLabel : t('agent.composer.send')"
             @pointerdown.prevent
-            @click="onStop"
+            @click="submitInput($event)"
           >
-            <MsIcon name="stop" size="xs" />
+            <MsIcon name="arrow_upward" size="sm" />
           </button>
 
           <button
             v-else
             type="button"
-            class="action-btn action-btn--send"
-            :disabled="!canSend"
-            :title="t('agent.composer.send')"
-            :aria-label="t('agent.composer.send')"
+            class="action-btn action-btn--stop"
+            :title="t('agent.composer.stop')"
+            :aria-label="t('agent.composer.stop')"
             @pointerdown.prevent
-            @click="submitInput"
+            @click="onStop($event)"
           >
-            <MsIcon name="arrow_upward" size="xs" />
+            <MsIcon name="stop" size="sm" />
           </button>
         </div>
       </div>
@@ -1200,6 +1217,7 @@ onBeforeUnmount(() => {
         <div
           v-if="modelMenuOpen"
           ref="modelMenuRef"
+          data-agent-takeover-allow
           class="model-popover"
           :style="modelMenuCombinedStyle"
           role="dialog"
@@ -1280,6 +1298,7 @@ onBeforeUnmount(() => {
         <div
           v-if="submenuOpen && submenuModel"
           ref="submenuRef"
+          data-agent-takeover-allow
           class="model-submenu"
           :style="submenuCombinedStyle"
           role="menu"
@@ -1315,6 +1334,7 @@ onBeforeUnmount(() => {
         <div
           v-if="modeMenuOpen"
           ref="modeMenuRef"
+          data-agent-takeover-allow
           class="mode-popover"
           :style="modeMenuCombinedStyle"
           role="menu"
@@ -1357,6 +1377,7 @@ onBeforeUnmount(() => {
         <div
           v-if="contextMenuOpen"
           ref="contextMenuRef"
+          data-agent-takeover-allow
           class="context-popover"
           :style="contextMenuCombinedStyle"
           role="dialog"
@@ -1433,7 +1454,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .input-wrap {
   flex-shrink: 0;
-  padding: 4px 12px 12px;
+  padding: 4px 16px 12px;
   background: transparent;
   display: flex;
   flex-direction: column;
@@ -1445,7 +1466,7 @@ onBeforeUnmount(() => {
 
 .composer-box {
   width: 100%;
-  max-width: 780px;
+  max-width: var(--agent-chat-max-w, 100%);
   margin: 0 auto;
   border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
   border-radius: var(--r-lg);
@@ -1578,20 +1599,6 @@ onBeforeUnmount(() => {
 
 :global([data-theme="light"]) .att-remove:hover {
   background: var(--bg);
-}
-
-.vision-warn {
-  margin: 8px 10px 0;
-  padding: 6px 9px;
-  border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--amber) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--amber) 40%, var(--bd));
-  color: var(--amber);
-  font-size: var(--text-xs);
-  line-height: 1.4;
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
 }
 
 .composer-textarea {
@@ -1794,6 +1801,7 @@ onBeforeUnmount(() => {
 .action-btn {
   width: 28px;
   height: 28px;
+  padding: 0;
   flex-shrink: 0;
   border: 0;
   border-radius: 50%;
@@ -1802,6 +1810,11 @@ onBeforeUnmount(() => {
   justify-content: center;
   cursor: pointer;
   transition: filter .14s ease, background .14s ease, color .14s ease, transform .12s ease, opacity .14s ease;
+}
+
+.action-btn :deep(.ms) {
+  vertical-align: 0;
+  line-height: 1;
 }
 
 .action-btn:active:not(:disabled) {
@@ -1830,23 +1843,13 @@ onBeforeUnmount(() => {
 .action-btn--stop:hover {
   filter: brightness(1.08);
 }
-
-.action-btn--stop-ghost {
-  background: color-mix(in srgb, var(--red) 12%, transparent);
-  color: var(--red);
-}
-
-.action-btn--stop-ghost:hover {
-  background: var(--red);
-  color: var(--t-inv);
-}
 </style>
 
 <style>
 /* Teleport 到 body 的模型与模式弹出菜单样式 */
 .model-popover {
   position: fixed;
-  z-index: 10001;
+  z-index: var(--z-popover);
   width: max-content;
   min-width: 220px;
   max-width: calc(100vw - 16px);
@@ -1990,7 +1993,7 @@ onBeforeUnmount(() => {
 
 .model-submenu {
   position: fixed;
-  z-index: 10002;
+  z-index: calc(var(--z-popover) + 10);
   min-width: 128px;
   max-width: min(200px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
@@ -2061,7 +2064,7 @@ onBeforeUnmount(() => {
 
 .mode-popover {
   position: fixed;
-  z-index: 10001;
+  z-index: var(--z-popover);
   min-width: 260px;
   max-width: min(300px, calc(100vw - 16px));
   padding: 6px;
@@ -2202,7 +2205,7 @@ onBeforeUnmount(() => {
 
 .context-popover {
   position: fixed;
-  z-index: 10001;
+  z-index: var(--z-popover);
   width: min(252px, calc(100vw - 16px));
   padding: 12px;
   display: flex;

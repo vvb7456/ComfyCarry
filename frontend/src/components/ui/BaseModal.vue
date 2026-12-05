@@ -1,10 +1,16 @@
 <script lang="ts">
-// Module-level singleton — shared across ALL BaseModal instances.
-// Must be in a plain <script> block (not <script setup>) so that
-// Vue compiler puts it outside the per-instance setup() function.
+import { reactive } from 'vue'
+
+interface ModalLayerEntry {
+  id: number
+  layer: number
+}
+
+// Module-level singletons shared across ALL BaseModal instances.
 let bodyLockCount = 0
 let previousBodyOverflow = ''
 let modalIdCounter = 0
+const openModalStack = reactive<ModalLayerEntry[]>([])
 
 export function lockBodyScroll() {
   if (bodyLockCount === 0) previousBodyOverflow = document.body.style.overflow
@@ -17,6 +23,21 @@ export function unlockBodyScroll() {
   bodyLockCount -= 1
   if (bodyLockCount === 0) document.body.style.overflow = previousBodyOverflow
 }
+
+function pushModalLayer(id: number): number {
+  const existing = openModalStack.find((item) => item.id === id)
+  if (existing) return existing.layer
+  const maxLayer = openModalStack.reduce((max, item) => Math.max(max, item.layer), -1)
+  // Cap at +90 (690) so stacked modals stay strictly below --z-popover (700).
+  const layer = Math.min(maxLayer + 1, 9)
+  openModalStack.push({ id, layer })
+  return layer
+}
+
+function removeModalLayer(id: number): void {
+  const idx = openModalStack.findIndex((item) => item.id === id)
+  if (idx >= 0) openModalStack.splice(idx, 1)
+}
 </script>
 
 <script setup lang="ts">
@@ -24,6 +45,7 @@ import { computed, watch, ref, nextTick, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from './MsIcon.vue'
 import { useModalFocus, queryFocusable } from './useModalFocus'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 import type { IconName } from '@/config/icon-codepoints'
 
 defineOptions({ name: 'BaseModal' })
@@ -49,8 +71,6 @@ const props = withDefaults(defineProps<{
   persistent?: boolean
   tone?: 'default' | 'info' | 'danger'
   footerAlign?: 'start' | 'end' | 'between'
-  /** Override z-index of the modal overlay (default: 1000) */
-  zIndex?: number
 }>(), {
   size: 'md',
   maxHeight: '90vh',
@@ -78,10 +98,22 @@ const show = computed({
   set: (v) => emit('update:modelValue', v),
 })
 
+const overlayRef = ref<HTMLElement | null>(null)
 const boxRef = ref<HTMLElement | null>(null)
 const hasBodyLock = ref(false)
-const titleId = `base-modal-title-${++modalIdCounter}`
+const instanceId = ++modalIdCounter
+const titleId = `base-modal-title-${instanceId}`
+const lastLayerIndex = ref(0)
 const { captureTrigger, restoreTrigger, trapTab } = useModalFocus()
+
+const layerIndex = computed(() => {
+  const entry = openModalStack.find((item) => item.id === instanceId)
+  return entry ? entry.layer : lastLayerIndex.value
+})
+
+const overlayStyle = computed(() => ({
+  zIndex: `calc(var(--z-modal-base) + ${layerIndex.value * 10})`,
+}))
 
 const sizeWidths: Record<string, string> = { sm: '360px', md: '520px', lg: '720px', xl: '900px', xxl: '1400px', full: '95vw' }
 
@@ -101,6 +133,7 @@ const canCloseEsc = computed(() => canClose.value && props.closeOnEsc)
 
 watch(() => props.modelValue, (open) => {
   if (open) {
+    lastLayerIndex.value = pushModalLayer(instanceId)
     if (!hasBodyLock.value) {
       lockBodyScroll()
       hasBodyLock.value = true
@@ -112,14 +145,22 @@ watch(() => props.modelValue, (open) => {
       if (target) target.focus()
       else boxRef.value?.focus()
     })
-  } else if (hasBodyLock.value) {
-    unlockBodyScroll()
-    hasBodyLock.value = false
-    restoreTrigger()
+  } else {
+    const entry = openModalStack.find((item) => item.id === instanceId)
+    if (entry) {
+      lastLayerIndex.value = entry.layer
+      removeModalLayer(instanceId)
+    }
+    if (hasBodyLock.value) {
+      unlockBodyScroll()
+      hasBodyLock.value = false
+      restoreTrigger()
+    }
   }
-})
+}, { immediate: true })
 
 onUnmounted(() => {
+  removeModalLayer(instanceId)
   if (!hasBodyLock.value) return
   unlockBodyScroll()
   hasBodyLock.value = false
@@ -129,6 +170,15 @@ function close() {
   if (!canClose.value) return
   show.value = false
 }
+
+useEscapeLayer({
+  priority: 'modal',
+  enabled: () => props.modelValue,
+  elements: () => [overlayRef.value],
+  onEscape: () => {
+    if (canCloseEsc.value) close()
+  },
+})
 
 // Track mousedown origin to prevent drag-close
 const mouseDownOnOverlay = ref(false)
@@ -143,11 +193,6 @@ function onOverlayClick(e: MouseEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && canCloseEsc.value) {
-    e.stopPropagation()
-    close()
-    return
-  }
   // Tab 圈定: 焦点在弹窗内 (含容器本身) 时循环; 在外部浮层时不干预
   if (e.key === 'Tab' && boxRef.value) {
     const active = document.activeElement
@@ -169,12 +214,13 @@ const footerClass = computed(() => {
     <Transition name="modal">
       <div
         v-if="show"
+        ref="overlayRef"
         class="modal-overlay"
         :class="{
           'modal-overlay--top': align === 'top',
           'modal-overlay--edge-to-edge': ['lg', 'xl', 'xxl', 'full'].includes(size),
         }"
-        :style="props.zIndex ? { zIndex: props.zIndex } : undefined"
+        :style="overlayStyle"
         @mousedown="onOverlayMousedown"
         @click="onOverlayClick"
         @keydown="onKeydown"
@@ -245,7 +291,7 @@ const footerClass = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: var(--z-modal-base);
   padding: var(--sp-4);
   overflow-y: auto;
   visibility: visible;

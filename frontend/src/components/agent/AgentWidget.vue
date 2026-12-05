@@ -1,18 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import BrandIcon from '@/components/ui/BrandIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/components/ui/BaseModal.vue'
+import { provideToastScope } from '@/composables/useToast'
 import { useAgentStore } from '@/stores/agent'
+import { useFileViewerStore } from '@/stores/fileViewer'
 import { resolveAgentFontSizePx, resolveAgentWindowSize } from '@/utils/agentConfig'
+import type { IconName } from '@/config/icon-codepoints'
 import AgentBranchPanel from './AgentBranchPanel.vue'
+import AgentBackgroundTasksPill from './AgentBackgroundTasksPill.vue'
+import AgentConfirmDock from './AgentConfirmDock.vue'
+import AgentQuestionDock from './AgentQuestionDock.vue'
 import AgentInputBar from './AgentInputBar.vue'
 import AgentMessageList from './AgentMessageList.vue'
-import AgentSessionDrawer from './AgentSessionDrawer.vue'
+import AgentSessionSidebar from './AgentSessionSidebar.vue'
 import AgentTakeoverOverlay from './AgentTakeoverOverlay.vue'
-import { AGENT_MODAL_HOST_KEY } from './agentMarkdownContext'
+import AgentWorkspaceShell from './AgentWorkspaceShell.vue'
+import FileViewerPanel from './viewer/FileViewerPanel.vue'
 
 defineOptions({ name: 'AgentWidget' })
 
@@ -32,22 +39,20 @@ interface WidgetGeom {
   customized: boolean
 }
 
-const { t } = useI18n({ useScope: 'global' })
+const { t, locale } = useI18n({ useScope: 'global' })
+provideToastScope('agent')
 const agentStore = useAgentStore()
+const fileViewerStore = useFileViewerStore()
 
 const widgetRef = ref<HTMLElement | null>(null)
-const agentBodyRef = ref<HTMLElement | null>(null)
+const shellRef = ref<InstanceType<typeof AgentWorkspaceShell> | null>(null)
+const chatDockRef = ref<HTMLElement | null>(null)
 const messageListRef = ref<InstanceType<typeof AgentMessageList> | null>(null)
 const inputBarRef = ref<InstanceType<typeof AgentInputBar> | null>(null)
 
-provide(AGENT_MODAL_HOST_KEY, agentBodyRef)
-
-const drawerOpen = ref(false)
 const branchOpen = ref(false)
 const interacting = ref(false)
 const morphing = ref(false)
-const panelDragOver = ref(false)
-let panelDragDepth = 0
 let morphTimer: ReturnType<typeof setTimeout> | null = null
 let animRaf1: number | null = null
 let animRaf2: number | null = null
@@ -75,9 +80,8 @@ function scheduleDoubleRaf(fn: () => void) {
   })
 }
 
-// ── 移动端检测 ─────────────────────────────────────────────
 const mediaQuery = typeof window !== 'undefined'
-  ? window.matchMedia('(max-width: 600px), (max-width: 1000px) and (pointer: coarse)')
+  ? window.matchMedia('(max-width: 767px), (max-width: 1000px) and (pointer: coarse)')
   : null
 const isMobile = ref(Boolean(mediaQuery?.matches))
 
@@ -86,7 +90,6 @@ function onMediaChange() {
   if (!isMobile.value) clampGeometry()
 }
 
-// ── 几何尺寸与持久化 ───────────────────────────────────────
 function viewportLimits() {
   const vw = window.innerWidth || 1280
   const vh = window.innerHeight || 800
@@ -188,7 +191,9 @@ const fixedFrameSize = ref<{ width: number; height: number }>({
 })
 
 function closeAllPopovers() {
-  drawerOpen.value = false
+  if (shellRef.value?.layout.isNarrow.value) {
+    shellRef.value.layout.closeSidebar()
+  }
   branchOpen.value = false
   inputBarRef.value?.closeMenus()
 }
@@ -209,7 +214,6 @@ function resetGeometry() {
   const curRect = widgetRef.value?.getBoundingClientRect()
 
   if (!isMobile.value && agentStore.open && curRect) {
-    // 先锁定当前 left/top 像素位置，下一帧平滑插值至默认右下角，避免 left↔right 切换瞬移
     interacting.value = true
     animRect.value = {
       left: curRect.left,
@@ -271,7 +275,7 @@ const widgetStyle = computed((): Record<string, string> | undefined => {
 
 const chatFontSizePx = computed(() => resolveAgentFontSizePx(agentStore.config.ui))
 
-// 展开/收起过渡期间固定内容层宽高，防文字折行抖动；过渡结束后自适应容器
+// Freeze inner box size during open/close morph so text does not rewrap mid-transition.
 const panelStyle = computed<Record<string, string>>(() => {
   const base: Record<string, string> = {
     '--agent-font-size': `${chatFontSizePx.value}px`,
@@ -300,7 +304,6 @@ function openWidget() {
   fixedFrameSize.value = { width: geom.value.width, height: geom.value.height }
 
   if (!isMobile.value && geom.value.customized) {
-    // 自定义位置时：先将起点置于气泡位置，双 rAF 确保浏览器提交初始帧后再平滑展开
     const b = bubbleRect()
     interacting.value = true
     animRect.value = b
@@ -327,8 +330,6 @@ function closeWidget() {
   cancelPendingAnimFrames()
   interacting.value = false
   closeAllPopovers()
-  panelDragDepth = 0
-  panelDragOver.value = false
 
   if (!isMobile.value && geom.value.customized) {
     fixedFrameSize.value = { width: geom.value.width, height: geom.value.height }
@@ -345,7 +346,6 @@ function closeWidget() {
   }
 }
 
-// ── 懒加载逻辑 ─────────────────────────────────────────────
 async function ensureLazyLoaded() {
   const tasks: Promise<unknown>[] = []
   if (!agentStore.configLoaded && !agentStore.configLoading) {
@@ -385,8 +385,6 @@ watch(
       }
     } else {
       cancelPendingAnimFrames()
-      panelDragDepth = 0
-      panelDragOver.value = false
     }
     syncBodyScrollLock()
   },
@@ -416,7 +414,7 @@ function syncBodyScrollLock() {
   }
 }
 
-// ── 标题栏拖拽 ─────────────────────────────────────────────
+// ── Header Drag Move ────────────────────────────────────────
 let dragState: {
   pointerId: number
   startX: number
@@ -499,7 +497,7 @@ function onHeaderDblClick(event: MouseEvent) {
   if (geom.value.customized) resetGeometry()
 }
 
-// ── 八向缩放 ───────────────────────────────────────────────
+// ── 8-Direction Resize ──────────────────────────────────────
 let resizeState: {
   dir: ResizeDir
   pointerId: number
@@ -598,45 +596,7 @@ function onResizeEnd(event: PointerEvent) {
   saveGeometry(geom.value)
 }
 
-// ── 全窗口拖放图片 ─────────────────────────────────────────
-function hasDraggedFiles(event: DragEvent): boolean {
-  return Boolean(event.dataTransfer?.types?.includes('Files'))
-}
-
-function onPanelDragEnter(event: DragEvent) {
-  if (!hasDraggedFiles(event)) return
-  panelDragDepth += 1
-  panelDragOver.value = true
-}
-
-function onPanelDragOver(event: DragEvent) {
-  if (!hasDraggedFiles(event)) return
-  event.preventDefault()
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = 'copy'
-  }
-}
-
-function onPanelDragLeave(event: DragEvent) {
-  if (!hasDraggedFiles(event) && panelDragDepth === 0) return
-  panelDragDepth = Math.max(0, panelDragDepth - 1)
-  if (panelDragDepth === 0) {
-    panelDragOver.value = false
-  }
-}
-
-function onPanelDrop(event: DragEvent) {
-  if (!hasDraggedFiles(event)) return
-  event.preventDefault()
-  panelDragDepth = 0
-  panelDragOver.value = false
-  const files = event.dataTransfer?.files
-  if (files?.length) {
-    void inputBarRef.value?.addFiles(files)
-  }
-}
-
-// ── 标题栏交互动作 ─────────────────────────────────────────
+// ── Workspace Actions ───────────────────────────────────────
 const isUnconfigured = computed(() =>
   agentStore.configLoaded
   && !agentStore.isConfigured
@@ -656,6 +616,10 @@ const showBranchButton = computed(() => {
   return agentStore.messages.length > 1
 })
 
+const effectiveSessionLock = computed(() =>
+  isUnconfigured.value ? null : agentStore.currentSessionLock,
+)
+
 watch(isUnconfigured, (unconfigured) => {
   if (unconfigured) closeAllPopovers()
 })
@@ -670,21 +634,22 @@ async function onNewSession() {
   inputBarRef.value?.focusInput()
 }
 
-function onDrawerSessionCreated() {
+function onSidebarSessionCreated() {
   inputBarRef.value?.focusInput()
 }
 
-function toggleDrawer() {
+function onSidebarToggle(open: boolean) {
   branchOpen.value = false
   inputBarRef.value?.closeMenus()
-  drawerOpen.value = !drawerOpen.value
-  if (drawerOpen.value) {
+  if (open) {
     void agentStore.loadSessions()
   }
 }
 
 function toggleBranch() {
-  drawerOpen.value = false
+  if (shellRef.value?.layout.isNarrow.value) {
+    shellRef.value.layout.closeSidebar()
+  }
   inputBarRef.value?.closeMenus()
   branchOpen.value = !branchOpen.value
 }
@@ -698,9 +663,11 @@ function onRestoreInput(text: string) {
 }
 
 function onNavigateSettings() {
-  if (isMobile.value) {
-    closeWidget()
-  }
+  closeWidget()
+}
+
+function onDropFiles(files: FileList) {
+  void inputBarRef.value?.addFiles(files)
 }
 
 const lockRefreshing = ref(false)
@@ -719,6 +686,80 @@ function onMessageSent() {
   void messageListRef.value?.scrollToBottom(true)
 }
 
+// ── Extension Panel & FileViewerStore Sync ──────────────────
+let unregisterFilesPanel: (() => void) | null = null
+let stopFileChanged: (() => void) | null = null
+
+function resolveInvalidationPaths(rawPath: string): string[] {
+  const clean = rawPath.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!clean) return []
+  const candidates = new Set<string>([rawPath, clean])
+  if (clean.startsWith('{workspace}/')) {
+    candidates.add(`/workspace/${clean.slice('{workspace}/'.length)}`)
+  } else if (!clean.startsWith('/') && !clean.startsWith('{')) {
+    candidates.add(`/workspace/${clean}`)
+  }
+  const suffix = clean.startsWith('/') ? clean : `/${clean}`
+  for (const tab of fileViewerStore.tabs) {
+    if (tab.kind === 'file' && tab.path && (tab.path === clean || tab.path.endsWith(suffix))) {
+      candidates.add(tab.path)
+    }
+  }
+  return [...candidates]
+}
+
+watch(
+  () => [
+    shellRef.value?.layout,
+    fileViewerStore.tabCount,
+    fileViewerStore.hasTabs,
+    fileViewerStore.panelOpen,
+    fileViewerStore.activeTab?.kind,
+    locale.value,
+  ] as const,
+  ([layout, tabCount, hasTabs, panelOpen, activeKind]) => {
+    if (!layout) return
+    const isReviewOnly = activeKind === 'review' && tabCount === 1
+    const def = {
+      id: 'files' as const,
+      title: isReviewOnly ? t('agent.shell.review_tab') : t('agent.shell.files_tab'),
+      icon: (isReviewOnly ? 'edit_note' : 'description') as IconName,
+      badge: tabCount,
+      order: 10,
+      visible: hasTabs || panelOpen,
+    }
+    if (!unregisterFilesPanel) {
+      unregisterFilesPanel = layout.registerPanel(def)
+    } else {
+      layout.updatePanel('files', def)
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => [agentStore.open, fileViewerStore.panelOpen, shellRef.value?.layout] as const,
+  ([active, storeOpen, layout]) => {
+    if (!active || !layout) return
+    if (storeOpen && !layout.isPanelShown.value) {
+      layout.openPanel('files')
+    } else if (!storeOpen && layout.isPanelShown.value) {
+      layout.closePanel()
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => shellRef.value?.layout.isPanelShown.value,
+  (shown) => {
+    if (!agentStore.open || shown === undefined) return
+    if (fileViewerStore.panelOpen !== shown) {
+      fileViewerStore.setPanelOpen(shown)
+    }
+  },
+)
+
 const RESIZE_DIRS: ResizeDir[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
 onMounted(() => {
@@ -727,9 +768,19 @@ onMounted(() => {
   if (!agentStore.configLoaded && !agentStore.configLoading) {
     void agentStore.loadConfig()
   }
+  agentStore.connectGlobalEvents()
+  stopFileChanged = agentStore.onFileChanged((ev) => {
+    const paths = resolveInvalidationPaths(ev.path)
+    if (paths.length) fileViewerStore.invalidatePaths(paths)
+  })
 })
 
 onBeforeUnmount(() => {
+  stopFileChanged?.()
+  stopFileChanged = null
+  unregisterFilesPanel?.()
+  unregisterFilesPanel = null
+  agentStore.disconnectGlobalEvents()
   mediaQuery?.removeEventListener('change', onMediaChange)
   window.removeEventListener('resize', clampGeometry)
   window.removeEventListener('pointermove', onDragMove)
@@ -755,6 +806,7 @@ onBeforeUnmount(() => {
     <div
       ref="widgetRef"
       class="agent-widget"
+      data-agent-takeover-allow
       :class="{
         'is-open': agentStore.open,
         'is-mobile': isMobile,
@@ -777,58 +829,47 @@ onBeforeUnmount(() => {
           role="dialog"
           :aria-modal="isMobile ? 'true' : 'false'"
           :aria-label="t('agent.title')"
-          @dragenter="onPanelDragEnter"
-          @dragover="onPanelDragOver"
-          @dragleave="onPanelDragLeave"
-          @drop="onPanelDrop"
         >
-          <!-- 极简单行顶栏（42px，空白区可拖动，双击复位） -->
-          <header
-            class="agent-header"
-            :class="{ 'is-mobile': isMobile }"
-            @pointerdown="onHeaderPointerDown"
-            @dblclick="onHeaderDblClick"
+          <AgentWorkspaceShell
+            ref="shellRef"
+            scope="widget"
+            :title="headerTitle"
+            :default-left-open="false"
+            :initial-width="geom.width"
+            :mobile="isMobile"
+            :show-sidebar="!isUnconfigured"
+            :panel-unseen="fileViewerStore.unseenCount > 0"
+            :draggable-header="!isMobile"
+            :session-lock="effectiveSessionLock"
+            :lock-refreshing="lockRefreshing"
+            :active="agentStore.open"
+            @header-pointerdown="onHeaderPointerDown"
+            @header-dblclick="onHeaderDblClick"
+            @drop-files="onDropFiles"
+            @refresh-lock="onRefreshLockedSession"
+            @sidebar-toggle="onSidebarToggle"
           >
-            <div class="header-left">
+            <template #sidebar="{ mode, open, mobile: shellMobile, close }">
+              <AgentSessionSidebar
+                :mode="mode"
+                :open="open"
+                :mobile="shellMobile"
+                :draggable-header="!isMobile"
+                @close="close"
+                @created="onSidebarSessionCreated"
+                @header-pointerdown="onHeaderPointerDown"
+                @header-dblclick="onHeaderDblClick"
+              />
+            </template>
+
+            <template #header-extra="{ mobile: shellMobile }">
               <BaseButton
                 v-if="!isUnconfigured"
-                :size="isMobile ? 'md' : 'sm'"
-                variant="ghost"
-                icon-only
-                :class="['hdr-btn', { 'is-active': drawerOpen }]"
-                data-popover-trigger="sessions"
-                data-no-drag
-                :aria-expanded="drawerOpen"
-                :aria-label="t('agent.sessions_btn')"
-                :title="t('agent.sessions_btn')"
-                @click="toggleDrawer"
-              >
-                <MsIcon name="menu" size="sm" />
-              </BaseButton>
-
-              <button
-                v-if="!isUnconfigured"
-                type="button"
-                class="header-session-title-btn"
-                data-popover-trigger="sessions"
-                data-no-drag
-                :aria-expanded="drawerOpen"
-                :aria-label="t('agent.sessions_btn')"
-                :title="headerTitle"
-                @click="toggleDrawer"
-              >
-                <span class="header-session-title">{{ headerTitle }}</span>
-              </button>
-              <span v-else class="header-session-title header-session-title--static">{{ headerTitle }}</span>
-            </div>
-
-            <div class="header-right">
-              <BaseButton
-                v-if="!isUnconfigured"
-                :size="isMobile ? 'md' : 'sm'"
+                :size="shellMobile ? 'md' : 'sm'"
                 variant="ghost"
                 icon-only
                 class="hdr-btn"
+                data-no-drag
                 :aria-label="t('agent.new_session')"
                 @click="onNewSession"
               >
@@ -837,11 +878,12 @@ onBeforeUnmount(() => {
 
               <BaseButton
                 v-if="showBranchButton"
-                :size="isMobile ? 'md' : 'sm'"
+                :size="shellMobile ? 'md' : 'sm'"
                 variant="ghost"
                 icon-only
                 :class="['hdr-btn', { 'is-active': branchOpen }]"
                 data-popover-trigger="branch"
+                data-no-drag
                 :aria-expanded="branchOpen"
                 :aria-label="t('agent.tree_btn')"
                 @click="toggleBranch"
@@ -850,49 +892,40 @@ onBeforeUnmount(() => {
               </BaseButton>
 
               <BaseButton
-                v-if="!isMobile && geom.customized"
-                size="sm"
+                :size="shellMobile ? 'md' : 'sm'"
                 variant="ghost"
                 icon-only
                 class="hdr-btn"
-                :aria-label="t('agent.reset_position')"
-                @click="resetGeometry"
-              >
-                <MsIcon name="dock_to_right" size="sm" />
-              </BaseButton>
-
-              <BaseButton
-                :size="isMobile ? 'md' : 'sm'"
-                variant="ghost"
-                icon-only
-                class="hdr-btn"
+                data-no-drag
                 :aria-label="t('agent.minimize')"
                 @click="closeWidget"
               >
                 <MsIcon name="close_fullscreen" size="sm" />
               </BaseButton>
-            </div>
-          </header>
+            </template>
 
-          <!-- 主内容区（消息流 + 底部输入盒 + 锚定浮层） -->
-          <div ref="agentBodyRef" class="agent-body">
-            <div class="agent-body-inner" :inert="Boolean(!isUnconfigured && agentStore.currentSessionLock)">
+            <template #chat="{ mobile: shellMobile }">
               <AgentMessageList
                 ref="messageListRef"
                 :active="agentStore.open"
-                :mobile="isMobile"
+                :mobile="shellMobile"
+                :dock-el="chatDockRef"
                 @quick-prompt="onQuickPrompt"
                 @restore-input="onRestoreInput"
                 @navigate-settings="onNavigateSettings"
               />
 
-              <AgentInputBar
-                v-if="!isUnconfigured"
-                ref="inputBarRef"
-                :mobile="isMobile"
-                @sent="onMessageSent"
-                @navigate-settings="onNavigateSettings"
-              />
+              <div v-if="!isUnconfigured" ref="chatDockRef" class="agent-chat-dock">
+                <AgentBackgroundTasksPill @auto-closed="inputBarRef?.focusInput()" />
+                <AgentConfirmDock :mobile="shellMobile" />
+                <AgentQuestionDock :mobile="shellMobile" />
+                <AgentInputBar
+                  ref="inputBarRef"
+                  :mobile="shellMobile"
+                  @sent="onMessageSent"
+                  @navigate-settings="onNavigateSettings"
+                />
+              </div>
 
               <AgentBranchPanel
                 v-if="!isUnconfigured"
@@ -900,69 +933,20 @@ onBeforeUnmount(() => {
                 @close="branchOpen = false"
                 @restore-input="onRestoreInput"
               />
-            </div>
+            </template>
 
-            <!-- 断线或会话被其他窗口独占时的禁用遮罩（仅提供刷新入口） -->
-            <div
-              v-if="!isUnconfigured && agentStore.currentSessionLock"
-              class="session-lock-overlay"
-              role="alert"
-            >
-              <div class="session-lock-card">
-                <MsIcon
-                  :name="agentStore.currentSessionLock === 'in_use' ? 'devices' : 'cloud_off'"
-                  size="lg"
-                  class="session-lock-icon"
-                />
-                <div class="session-lock-title">
-                  {{
-                    agentStore.currentSessionLock === 'in_use'
-                      ? t('agent.lock.in_use_title')
-                      : t('agent.lock.disconnected_title')
-                  }}
-                </div>
-                <div class="session-lock-desc">
-                  {{
-                    agentStore.currentSessionLock === 'in_use'
-                      ? t('agent.lock.in_use_desc')
-                      : t('agent.lock.disconnected_desc')
-                  }}
-                </div>
-                <BaseButton
-                  variant="primary"
-                  size="sm"
-                  :loading="lockRefreshing"
-                  @click="onRefreshLockedSession"
-                >
-                  <MsIcon name="refresh" size="sm" />
-                  <span>{{ t('agent.lock.refresh_btn') }}</span>
-                </BaseButton>
-              </div>
-            </div>
-          </div>
-
-          <!-- 左侧全高滑出会话侧栏（与顶栏同层覆盖，避免叠双层头部） -->
-          <AgentSessionDrawer
-            :open="drawerOpen"
-            :mobile="isMobile"
-            @close="drawerOpen = false"
-            @created="onDrawerSessionCreated"
-          />
-
-          <!-- 全窗口拖放图片覆盖提示 -->
-          <Transition name="drop-fade">
-            <div v-if="panelDragOver" class="panel-drop-overlay" aria-hidden="true">
-              <div class="panel-drop-card">
-                <MsIcon name="add_photo_alternate" size="md" />
-                <span class="panel-drop-title">{{ t('agent.composer.attach') }}</span>
-                <span class="panel-drop-hint">{{ t('common.upload.drop_hint') }}</span>
-              </div>
-            </div>
-          </Transition>
+            <template #panel="{ narrow, close }">
+              <FileViewerPanel
+                :narrow="narrow"
+                :show-collapse="true"
+                @close="close"
+              />
+            </template>
+          </AgentWorkspaceShell>
         </section>
       </div>
 
-      <!-- 收起态右下角 56x56 圆形气泡按钮 -->
+      <!-- Collapsed floating launcher bubble (56x56) -->
       <button
         type="button"
         class="agent-launcher"
@@ -993,7 +977,7 @@ onBeforeUnmount(() => {
         </span>
       </button>
 
-      <!-- 桌面展开态八向隐形缩放热区（向外延伸 -5px 至 +2px，不遮挡内部滚动条和顶栏按钮） -->
+      <!-- Desktop 8-direction resize handles (z-index: 30, strictly 10 < 20 < 30 < 40 < 50) -->
       <template v-if="agentStore.open && !isMobile">
         <div
           v-for="dir in RESIZE_DIRS"
@@ -1018,7 +1002,7 @@ onBeforeUnmount(() => {
   width: 56px;
   height: 56px;
   border-radius: 28px;
-  z-index: 950;
+  z-index: var(--z-agent-widget, 520);
   box-shadow: 0 6px 20px color-mix(in srgb, var(--ac) 28%, transparent), var(--sh);
   transition:
     width .36s cubic-bezier(.22, 1, .36, 1),
@@ -1131,87 +1115,9 @@ onBeforeUnmount(() => {
   top: 0;
 }
 
-/* ── 极简单行顶栏（42px） ──────────────────────────────── */
-.agent-header {
-  flex-shrink: 0;
-  min-height: 42px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
-  background: var(--bg2);
-  cursor: grab;
-  user-select: none;
-}
-
-:global([data-theme="light"]) .agent-header {
-  background: var(--bg3);
-}
-
-.agent-widget.is-interacting .agent-header {
+.agent-widget.is-interacting :deep(.shell-header.is-draggable),
+.agent-widget.is-interacting :deep(.sidebar-header.is-draggable) {
   cursor: grabbing;
-}
-
-.agent-header.is-mobile {
-  min-height: calc(46px + env(safe-area-inset-top));
-  padding-top: env(safe-area-inset-top);
-  cursor: default;
-}
-
-.header-left {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.header-session-title-btn {
-  flex: 0 1 auto;
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  max-width: 100%;
-  min-width: 0;
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--t1);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background .14s ease, color .14s ease;
-}
-
-.header-session-title-btn:hover {
-  background: var(--bg4);
-}
-
-:global([data-theme="light"]) .header-session-title-btn:hover {
-  background: var(--bg);
-}
-
-.header-session-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--t1);
-}
-
-.header-session-title--static {
-  padding: 0 6px;
-}
-
-.header-right {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
 }
 
 :global([data-theme="light"]) .hdr-btn:hover {
@@ -1227,129 +1133,15 @@ onBeforeUnmount(() => {
   color: var(--ac);
 }
 
-.agent-body {
-  flex: 1;
-  min-height: 0;
+.agent-chat-dock {
   position: relative;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  min-width: 0;
 }
 
-.agent-body-inner {
-  flex: 1;
-  min-height: 0;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.session-lock-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 30;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: color-mix(in srgb, var(--bg2) 84%, transparent);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-}
-
-.session-lock-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  max-width: 280px;
-  padding: 20px 22px;
-  border-radius: var(--r-lg);
-  border: 1px solid var(--bd);
-  background: var(--bg2);
-  box-shadow: var(--sh-md);
-  text-align: center;
-}
-
-:global([data-theme="light"]) .session-lock-card {
-  background: var(--bg3);
-}
-
-.session-lock-icon {
-  color: var(--t3);
-  margin-bottom: 2px;
-}
-
-.session-lock-title {
-  font-size: var(--text-md);
-  font-weight: 600;
-  color: var(--t1);
-}
-
-.session-lock-desc {
-  font-size: var(--text-xs);
-  line-height: 1.5;
-  color: var(--t3);
-  margin-bottom: 6px;
-}
-
-/* ── 全窗口拖放图片覆盖层 ───────────────────────────────── */
-.panel-drop-overlay {
-  position: absolute;
-  inset: 10px;
-  z-index: 35;
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--r-lg);
-  border: 1.5px dashed color-mix(in srgb, var(--ac) 75%, transparent);
-  background: color-mix(in srgb, var(--bg2) 86%, transparent);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-}
-
-:global([data-theme="light"]) .panel-drop-overlay {
-  background: color-mix(in srgb, var(--bg3) 88%, transparent);
-}
-
-.panel-drop-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  color: var(--ac2);
-  text-align: center;
-  padding: 12px 18px;
-}
-
-:global([data-theme="light"]) .panel-drop-card {
-  color: var(--ac);
-}
-
-.panel-drop-title {
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--t1);
-}
-
-.panel-drop-hint {
-  font-size: var(--text-xs);
-  color: var(--t3);
-}
-
-.drop-fade-enter-active,
-.drop-fade-leave-active {
-  transition: opacity .14s ease;
-}
-
-.drop-fade-enter-from,
-.drop-fade-leave-to {
-  opacity: 0;
-}
-
-/* ── 收起态气泡按钮 ─────────────────────────────────────── */
+/* ── Launcher Bubble ── */
 .agent-launcher {
   position: absolute;
   inset: 0;
@@ -1428,10 +1220,10 @@ onBeforeUnmount(() => {
   border-color: var(--bg3);
 }
 
-/* ── 八向隐形缩放热区（向外延伸 -5px 至 +2px） ──────────── */
+/* ── 8-direction resize handles (z-index: 30) ── */
 .resize-handle {
   position: absolute;
-  z-index: 40;
+  z-index: 30;
 }
 
 .resize-handle--n { top: -5px; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }

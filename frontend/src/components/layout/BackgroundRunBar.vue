@@ -148,38 +148,40 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="visible" ref="barRef" class="bg-run-bar" :class="`bg-run-bar--${variant}`">
-    <div class="bg-run-bar__body">
-      <template v-if="isRunning">
-        <MsIcon name="progress_activity" size="sm" color="none" class="bg-run-bar__spin" />
-        <span class="bg-run-bar__title">{{ runningLabel }}</span>
-        <span class="bg-run-bar__sub">{{ elapsedLabel }}</span>
-        <button type="button" class="bg-run-bar__btn bg-run-bar__btn--stop" @click="onStop">
-          {{ t('generate.background.btn_stop') }}
-        </button>
-      </template>
-      <template v-else-if="isFinished">
-        <MsIcon name="check_circle" size="sm" color="none" />
-        <span class="bg-run-bar__title">
-          {{ t('generate.background.bar_finished', { n: store.iteration }) }}
-        </span>
-        <span class="bg-run-bar__sub">{{ subLabel }}</span>
-        <button type="button" class="bg-run-bar__btn bg-run-bar__btn--dismiss" @click="store.dismiss()">
-          {{ t('generate.background.btn_dismiss') }}
-        </button>
-      </template>
-      <template v-else>
-        <MsIcon name="warning" size="sm" color="none" />
-        <span class="bg-run-bar__title">
-          {{ t('generate.background.bar_stopped', { n: store.iteration }) }}
-        </span>
-        <span class="bg-run-bar__sub">{{ subLabel }}</span>
-        <button type="button" class="bg-run-bar__btn bg-run-bar__btn--dismiss" @click="store.dismiss()">
-          {{ t('generate.background.btn_dismiss') }}
-        </button>
-      </template>
+  <Teleport to="body">
+    <div v-if="visible" ref="barRef" class="bg-run-bar" :class="`bg-run-bar--${variant}`">
+      <div class="bg-run-bar__body">
+        <template v-if="isRunning">
+          <MsIcon name="progress_activity" size="sm" color="none" class="bg-run-bar__spin" />
+          <span class="bg-run-bar__title">{{ runningLabel }}</span>
+          <span class="bg-run-bar__sub">{{ elapsedLabel }}</span>
+          <button type="button" class="bg-run-bar__btn bg-run-bar__btn--stop" @click="onStop">
+            {{ t('generate.background.btn_stop') }}
+          </button>
+        </template>
+        <template v-else-if="isFinished">
+          <MsIcon name="check_circle" size="sm" color="none" />
+          <span class="bg-run-bar__title">
+            {{ t('generate.background.bar_finished', { n: store.iteration }) }}
+          </span>
+          <span class="bg-run-bar__sub">{{ subLabel }}</span>
+          <button type="button" class="bg-run-bar__btn bg-run-bar__btn--dismiss" @click="store.dismiss()">
+            {{ t('generate.background.btn_dismiss') }}
+          </button>
+        </template>
+        <template v-else>
+          <MsIcon name="warning" size="sm" color="none" />
+          <span class="bg-run-bar__title">
+            {{ t('generate.background.bar_stopped', { n: store.iteration }) }}
+          </span>
+          <span class="bg-run-bar__sub">{{ subLabel }}</span>
+          <button type="button" class="bg-run-bar__btn bg-run-bar__btn--dismiss" @click="store.dismiss()">
+            {{ t('generate.background.btn_dismiss') }}
+          </button>
+        </template>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -188,7 +190,7 @@ onUnmounted(() => {
   bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 900;
+  z-index: var(--z-dock);
   max-width: calc(100vw - 32px);
   background: var(--bg3);
   border: 1px solid var(--bd);

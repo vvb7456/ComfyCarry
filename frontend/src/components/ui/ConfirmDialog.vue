@@ -82,7 +82,7 @@ function doAlt() {
 </script>
 
 <template>
-  <BaseModal :model-value="modelValue" @update:model-value="close" :title="title" size="sm" :close-on-overlay="false" :footer-align="hasFooterLeft ? 'between' : 'end'" :z-index="1100">
+  <BaseModal :model-value="modelValue" @update:model-value="close" :title="title" size="sm" :close-on-overlay="false" :footer-align="hasFooterLeft ? 'between' : 'end'">
     <p class="confirm-message">{{ message }}</p>
     <template #footer>
       <div v-if="hasFooterLeft" class="confirm-footer-left">

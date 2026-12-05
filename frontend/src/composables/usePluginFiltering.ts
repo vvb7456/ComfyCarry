@@ -80,6 +80,7 @@ export function usePluginFiltering() {
       const installed = installedMap.get(browseItem.id.toLowerCase())
       result.push({
         id: browseItem.id,
+        cnrId: installed?.cnrId || '',
         dirName: installed?.dirName || '',
         title: browseItem.title || browseItem.id,
         description: browseItem.description || '',
@@ -104,6 +105,7 @@ export function usePluginFiltering() {
       seen.add(key)
       result.push({
         id: key,
+        cnrId: plugin.cnrId,
         dirName: plugin.dirName,
         title: plugin.title,
         description: plugin.description,

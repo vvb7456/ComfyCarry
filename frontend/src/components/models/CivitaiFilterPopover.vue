@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { autoUpdate, flip, offset, shift, useFloating } from '@floating-ui/vue'
 import ChipSelect, { type ChipOption } from '@/components/ui/ChipSelect.vue'
 import BaseSelect, { type SelectOption } from '@/components/form/BaseSelect.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
+import { usePopoverDismiss } from '@/composables/usePopoverDismiss'
 
 defineOptions({ name: 'CivitaiFilterPopover' })
 
@@ -82,25 +84,28 @@ function toggle() {
   open.value = !open.value
   if (open.value) {
     syncDraft()
-    void nextTick(() => {
-      document.addEventListener('pointerdown', onDocumentPointerDown)
-      document.addEventListener('keydown', onDocumentKeydown)
-    })
   } else {
-    removeDocumentListeners()
+    baseModelQuery.value = ''
   }
-}
-
-function removeDocumentListeners() {
-  document.removeEventListener('pointerdown', onDocumentPointerDown)
-  document.removeEventListener('keydown', onDocumentKeydown)
 }
 
 function close() {
   open.value = false
   baseModelQuery.value = ''
-  removeDocumentListeners()
 }
+
+usePopoverDismiss({
+  enabled: open,
+  elements: () => [root.value, panel.value],
+  onDismiss: close,
+})
+
+useEscapeLayer({
+  priority: 'popover',
+  enabled: open,
+  elements: () => [root.value, panel.value],
+  onEscape: close,
+})
 
 function apply() {
   if (props.blocked) return
@@ -118,27 +123,10 @@ function clearFilters() {
   emit('apply', [], [], draftSort.value)
 }
 
-function onDocumentPointerDown(event: PointerEvent) {
-  const target = event.target as Node
-  if (root.value?.contains(target) || panel.value?.contains(target)) return
-  // 豁免: 排序 BaseSelect teleport 到 <body> 的下拉面板,
-  // 点击其选项不应触发外层 popover 的 outside-close
-  if (target instanceof Element && target.closest('.base-select__panel')) return
-  close()
-}
-
-function onDocumentKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
-  close()
-}
-
 watch(() => [props.types, props.baseModels, props.sort], syncDraft, { deep: true })
 watch(() => props.exactMode, (exact) => { if (exact) close() })
 watch(() => props.blocked, (blocked) => { if (blocked) close() })
-// KeepAlive 下离开模型页走 onDeactivated: 弹层 teleport 到 body 且挂了全局
-// pointerdown/keydown 监听, 失活时必须关闭并摘掉监听, 否则会残留在目标页上。
 onDeactivated(close)
-onBeforeUnmount(removeDocumentListeners)
 </script>
 
 <template>
@@ -268,7 +256,7 @@ onBeforeUnmount(removeDocumentListeners)
 }
 
 .civitai-filter__panel {
-  z-index: var(--z-float);
+  z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
   width: min(420px, calc(100vw - 16px));

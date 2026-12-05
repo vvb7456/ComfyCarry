@@ -62,9 +62,12 @@ export function useExecNotifications() {
     const promptId = (data.prompt_id as string) || ''
     if (seenRecently(`${type}:${promptId}`)) return
 
-    // 辅助任务 (预处理 / 打标) 的终态不是"生成完成"
+    // 辅助任务 (预处理 / 打标，含后端 Agent 发起) 及 Agent 发起的主生图不由全局 Toast 重复汇报
+    const backendKind = typeof data.task_kind === 'string' && data.task_kind ? data.task_kind : null
+    if (backendKind && backendKind !== 'main') return
     const kind = promptId ? registry.taskType(promptId) : null
     if (kind && kind !== 'main') return
+    if (promptId && registry.taskOrigin(promptId) === 'agent') return
 
     // 后台运行: 每轮都弹会攒几百条, 由 BackgroundRunBar 的 stop_reason 统一汇报;
     // 手动停止的静默窗由 store 兜住 (state 与事件到达顺序是竞态)。

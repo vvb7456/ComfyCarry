@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
+import { usePopoverDismiss } from '@/composables/usePopoverDismiss'
 
 defineOptions({ name: 'HelpTip' })
 
@@ -62,23 +64,33 @@ function toggle(e: Event) {
   if (open.value) void show()
 }
 
-function onDocClick(e: Event) {
-  if (trigger.value && !trigger.value.contains(e.target as Node)) {
+usePopoverDismiss({
+  enabled: open,
+  elements: () => [trigger.value],
+  onDismiss: () => {
     open.value = false
-  }
-}
+  },
+})
+
+useEscapeLayer({
+  priority: 'popover',
+  enabled: open,
+  elements: () => [trigger.value],
+  onEscape: () => {
+    open.value = false
+    hovering.value = false
+  },
+})
 
 function onScroll() {
   if (visible.value) recalcPosition()
 }
 
 onMounted(() => {
-  document.addEventListener('click', onDocClick)
   window.addEventListener('scroll', onScroll, true)
   window.addEventListener('resize', onScroll)
 })
 onBeforeUnmount(() => {
-  document.removeEventListener('click', onDocClick)
   window.removeEventListener('scroll', onScroll, true)
   window.removeEventListener('resize', onScroll)
 })
@@ -154,7 +166,7 @@ onBeforeUnmount(() => {
   white-space: pre-line;
   width: max-content;
   max-width: 280px;
-  z-index: 10000;
+  z-index: var(--z-tooltip);
   box-shadow: 0 4px 12px rgba(0, 0, 0, .25);
   pointer-events: none;
 }

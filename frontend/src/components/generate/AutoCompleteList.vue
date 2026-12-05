@@ -2,6 +2,7 @@
 import { computed, watch, ref, nextTick, type CSSProperties } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 import type { AutocompleteDisplayItem } from '@/composables/generate/useAutoComplete'
 
 defineOptions({ name: 'AutoCompleteList' })
@@ -18,10 +19,20 @@ const props = defineProps<{
 const emit = defineEmits<{
   select: [item: AutocompleteDisplayItem]
   hover: [index: number]
+  dismiss: []
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
 const listRef = ref<HTMLElement | null>(null)
+
+useEscapeLayer({
+  priority: 'popover',
+  enabled: () => props.visible,
+  elements: () => [listRef.value],
+  onEscape: () => {
+    emit('dismiss')
+  },
+})
 
 watch(() => props.activeIndex, async (idx) => {
   if (idx < 0 || !listRef.value) return
@@ -98,7 +109,7 @@ const dividerIndex = computed(() => props.items.findIndex(i => i.added))
 <style scoped>
 .ac-list {
   position: fixed;
-  z-index: calc(var(--z-float) + 1);
+  z-index: var(--z-popover);
   max-height: 280px;
   min-width: 300px;
   max-width: 500px;

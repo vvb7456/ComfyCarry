@@ -27,12 +27,13 @@ import AgentSettingsModal from '@/components/agent-service/AgentSettingsModal.vu
 import { useAgentStore } from '@/stores/agent'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
 import { useLogStream } from '@/composables/useLogStream'
-import { useToast } from '@/composables/useToast'
+import { provideToastScope, useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import type { AgentHealthResponse } from '@/types/agent'
 
 defineOptions({ name: 'AgentPage' })
 
+provideToastScope('agent')
 const { t } = useI18n({ useScope: 'global' })
 const route = useRoute()
 const agentStore = useAgentStore()

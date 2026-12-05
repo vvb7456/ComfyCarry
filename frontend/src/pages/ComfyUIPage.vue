@@ -4,8 +4,9 @@
  * (进程已被 delete 但快照未刷新), 直接采信会让 hero 闪回 idle。pendingStartAt
  * 记录「新进程已下发」的时刻, 在拿到该时刻之后发起的新鲜快照前一律按启动中展示。
  */
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { useApiFetch } from '@/composables/useApiFetch'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
 import { useTunnelServiceUrl } from '@/composables/useTunnelServiceUrl'
@@ -36,11 +37,22 @@ import type { ComfyParamsResponse, ComfyStatus } from '@/types/comfyui'
 defineOptions({ name: 'ComfyUIPage' })
 
 const { t } = useI18n({ useScope: 'global' })
+const route = useRoute()
 const { get, post } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 
-const activeTab = ref('run')
+const validTabs = new Set(['run', 'plugins'])
+const initialTab = validTabs.has(route.query.tab as string) ? (route.query.tab as string) : 'run'
+const activeTab = ref(initialTab)
+
+watch(
+  () => route.query.tab,
+  (tab) => {
+    if (route.name !== 'comfyui') return
+    if (typeof tab === 'string' && validTabs.has(tab)) activeTab.value = tab
+  },
+)
 const topStack = ref<InstanceType<typeof PageTopStack> | null>(null)
 const tabSwitcher = ref<InstanceType<typeof TabSwitcher> | null>(null)
 const panelId = (key: string) => tabSwitcher.value?.panelIdFor(key)

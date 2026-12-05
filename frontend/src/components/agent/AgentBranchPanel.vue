@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import { useToast } from '@/composables/useToast'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
+import { usePopoverDismiss } from '@/composables/usePopoverDismiss'
 import { useAgentStore } from '@/stores/agent'
 import type { AgentTreeNode } from '@/types/agent'
 import { formatShortTime, toEpochMs } from './agentImageUtils'
@@ -211,36 +213,27 @@ async function checkoutNode(node: AgentTreeNode) {
   }
 }
 
-function onDocKeydown(event: KeyboardEvent) {
-  if (!props.open || event.key !== 'Escape') return
-  event.preventDefault()
-  event.stopPropagation()
-  emit('close')
-}
+useEscapeLayer({
+  priority: 'popover',
+  enabled: () => props.open,
+  elements: () => [popoverRef.value],
+  onEscape: () => {
+    emit('close')
+  },
+})
 
-function onDocPointerDown(event: PointerEvent) {
-  if (!props.open) return
-  const target = event.target as HTMLElement | null
-  if (!target) return
-  if (popoverRef.value?.contains(target)) return
-  if (target.closest('[data-popover-trigger="branch"]')) return
-  emit('close')
-}
-
-function bindListeners(active: boolean) {
-  if (active) {
-    document.addEventListener('keydown', onDocKeydown, true)
-    document.addEventListener('pointerdown', onDocPointerDown, true)
-  } else {
-    document.removeEventListener('keydown', onDocKeydown, true)
-    document.removeEventListener('pointerdown', onDocPointerDown, true)
-  }
-}
+usePopoverDismiss({
+  enabled: () => props.open,
+  elements: () => [popoverRef.value],
+  isInside: (target) => target instanceof Element && Boolean(target.closest('[data-popover-trigger="branch"]')),
+  onDismiss: () => {
+    emit('close')
+  },
+})
 
 watch(
   () => props.open,
   async (isOpen) => {
-    bindListeners(isOpen)
     if (isOpen && agentStore.activeSessionId) {
       await scrollToCurrentLeaf()
       await agentStore.loadTree()
@@ -249,10 +242,6 @@ watch(
   },
   { immediate: true },
 )
-
-onBeforeUnmount(() => {
-  bindListeners(false)
-})
 </script>
 
 <template>
@@ -279,7 +268,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div ref="bodyRef" class="branch-body">
+        <div ref="bodyRef" class="branch-body" data-scrollable>
           <div v-if="agentStore.treeLoading && !flatTree.length" class="branch-empty">
             <MsIcon name="progress_activity" size="sm" class="is-spin" />
           </div>
@@ -372,7 +361,7 @@ onBeforeUnmount(() => {
 .branch-popover-layer {
   position: absolute;
   inset: 0;
-  z-index: 30;
+  z-index: 25;
   pointer-events: none;
 }
 

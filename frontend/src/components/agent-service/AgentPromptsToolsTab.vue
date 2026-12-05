@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SegmentedControl, { type SegmentOption } from '@/components/ui/SegmentedControl.vue'
 import SectionHeader from '@/components/ui/SectionHeader.vue'
@@ -32,122 +32,106 @@ const { toast } = useToast()
 const activeMode = ref<PromptToolProfile>('native')
 const toolQuery = ref('')
 
-// 按模式独立保存编辑中的提示词草稿，切换模式不丢失未保存改动
-const promptDrafts = reactive<{ native: string; bash: string }>({
-  native: '',
-  bash: '',
-})
-const promptDirty = reactive<{ native: boolean; bash: boolean }>({
-  native: false,
-  bash: false,
-})
+// ── AGENTS.md 编辑器（用户/工作区持久指令，留空即删除文件且不注入） ──
+const agentsMdDraft = ref('')
+const agentsMdDirty = ref(false)
+const savingAgentsMd = ref(false)
+const showBuiltinPreview = ref(false)
 
-const savingPrompt = ref(false)
-const savingTools = ref(false)
+const textEncoder = new TextEncoder()
 
-function getEffectivePrompt(mode: PromptToolProfile): string {
-  const fromPrompts = agentStore.prompts?.effective?.[mode]
-  if (typeof fromPrompts === 'string') return fromPrompts
-  const custom = agentStore.config.prompts?.[mode]
-  if (typeof custom === 'string' && custom) return custom
-  return agentStore.prompts?.defaults?.[mode] ?? ''
-}
+const agentsMdMaxBytes = computed(() => agentStore.agentsMd?.max_bytes ?? 16384)
+const agentsMdMaxKb = computed(() => Math.round(agentsMdMaxBytes.value / 1024))
+const agentsMdBytes = computed(() => textEncoder.encode(agentsMdDraft.value).byteLength)
+const agentsMdOverLimit = computed(() => agentsMdBytes.value > agentsMdMaxBytes.value)
+const agentsMdExists = computed(() => Boolean(agentStore.agentsMd?.exists))
+const agentsMdPath = computed(
+  () => agentStore.agentsMd?.path || agentStore.prompts?.agents_md_path || '.Pi_Agent/AGENTS.md',
+)
+const hasWorkspaceAgentsMd = computed(() => Boolean(agentStore.agentsMd?.workspace_agents_md?.exists))
 
-function getDefaultPrompt(mode: PromptToolProfile): string {
-  return agentStore.prompts?.defaults?.[mode] ?? ''
-}
+const canClearAgentsMd = computed(() =>
+  agentsMdExists.value || agentsMdDraft.value.trim().length > 0,
+)
 
-function syncPromptDrafts(force = false) {
-  for (const mode of ['native', 'bash'] as const) {
-    if (force || !promptDirty[mode]) {
-      promptDrafts[mode] = getEffectivePrompt(mode)
-      promptDirty[mode] = false
-    }
+function syncAgentsMdDraft(force = false) {
+  if (force || !agentsMdDirty.value) {
+    agentsMdDraft.value = agentStore.agentsMd?.content ?? ''
+    agentsMdDirty.value = false
   }
 }
 
-const currentPromptText = computed({
-  get: () => promptDrafts[activeMode.value],
+const currentAgentsMdText = computed({
+  get: () => agentsMdDraft.value,
   set: (val: string) => {
-    const mode = activeMode.value
-    promptDrafts[mode] = val
-    promptDirty[mode] = val !== getEffectivePrompt(mode)
+    agentsMdDraft.value = val
+    agentsMdDirty.value = val !== (agentStore.agentsMd?.content ?? '')
   },
 })
 
-const isCurrentPromptCustomized = computed(() => {
-  const mode = activeMode.value
-  const custom = agentStore.prompts?.custom?.[mode] ?? agentStore.config.prompts?.[mode] ?? ''
-  return Boolean(custom.trim())
-})
-
-const canResetPrompt = computed(() =>
-  isCurrentPromptCustomized.value || promptDirty[activeMode.value],
-)
-
-const modeOptions = computed<SegmentOption[]>(() => [
-  { value: 'native', label: t('agent.mode.default'), icon: 'auto_awesome', dot: promptDirty.native },
-  { value: 'bash', label: t('agent.mode.bash'), icon: 'terminal', dot: promptDirty.bash },
-])
-
-async function savePrompt() {
-  if (savingPrompt.value) return
-  const mode = activeMode.value
-  const edited = promptDrafts[mode]
-  const defaultText = getDefaultPrompt(mode)
-  const storedValue = edited.trim() === '' || edited === defaultText ? '' : edited
-
-  savingPrompt.value = true
-  try {
-    const nextPrompts = {
-      native: agentStore.config.prompts?.native ?? '',
-      bash: agentStore.config.prompts?.bash ?? '',
-      [mode]: storedValue,
-    }
-    const res = await agentStore.saveConfig({ prompts: nextPrompts })
-    if (!res.ok) {
-      toast(t('agent.config.save_failed', { error: res.error || '' }), 'error')
-      return
-    }
-    await agentStore.loadPrompts()
-    promptDrafts[mode] = getEffectivePrompt(mode)
-    promptDirty[mode] = false
-    toast(t('agent.service.prompts.saved'), 'success')
-  } finally {
-    savingPrompt.value = false
-  }
+function formatSizeLabel(bytes: number, maxBytes: number): string {
+  const curKb = (bytes / 1024).toFixed(bytes >= 1024 ? 1 : 2)
+  const maxKb = Math.round(maxBytes / 1024)
+  return `${curKb} / ${maxKb} KB`
 }
 
-async function resetPrompt() {
-  if (savingPrompt.value) return
-  const mode = activeMode.value
-  if (!isCurrentPromptCustomized.value) {
-    promptDrafts[mode] = getDefaultPrompt(mode)
-    promptDirty[mode] = false
+async function saveAgentsMd() {
+  if (savingAgentsMd.value || !props.running) return
+  if (agentsMdOverLimit.value) {
+    toast(t('agent.service.agents_md.too_large', { max: agentsMdMaxKb.value }), 'error')
     return
   }
-  savingPrompt.value = true
+  savingAgentsMd.value = true
   try {
-    const nextPrompts = {
-      native: agentStore.config.prompts?.native ?? '',
-      bash: agentStore.config.prompts?.bash ?? '',
-      [mode]: '',
-    }
-    const res = await agentStore.saveConfig({ prompts: nextPrompts })
+    const isEmpty = !agentsMdDraft.value.trim()
+    const res = await agentStore.saveAgentsMd(isEmpty ? '' : agentsMdDraft.value)
     if (!res.ok) {
       toast(t('agent.config.save_failed', { error: res.error || '' }), 'error')
       return
     }
-    await agentStore.loadPrompts()
-    promptDrafts[mode] = getEffectivePrompt(mode)
-    promptDirty[mode] = false
-    toast(t('agent.service.prompts.reset_done'), 'success')
+    syncAgentsMdDraft(true)
+    toast(
+      isEmpty ? t('agent.service.agents_md.cleared') : t('agent.service.agents_md.saved'),
+      'success',
+    )
   } finally {
-    savingPrompt.value = false
+    savingAgentsMd.value = false
   }
 }
 
+async function clearAgentsMd() {
+  if (savingAgentsMd.value || !props.running) return
+  if (!agentsMdExists.value) {
+    agentsMdDraft.value = ''
+    agentsMdDirty.value = false
+    return
+  }
+  savingAgentsMd.value = true
+  try {
+    const res = await agentStore.saveAgentsMd('')
+    if (!res.ok) {
+      toast(t('agent.config.save_failed', { error: res.error || '' }), 'error')
+      return
+    }
+    syncAgentsMdDraft(true)
+    toast(t('agent.service.agents_md.cleared'), 'success')
+  } finally {
+    savingAgentsMd.value = false
+  }
+}
+
+const builtinPromptPreview = computed(() =>
+  agentStore.prompts?.defaults?.[activeMode.value] ?? '',
+)
+
 // ── 工具开关（无任何人为限制，拨动即刻落盘热重载） ─────────
+const savingTools = ref(false)
+
+const modeOptions = computed<SegmentOption[]>(() => [
+  { value: 'native', label: t('agent.mode.default'), icon: 'auto_awesome' },
+  { value: 'bash', label: t('agent.mode.bash'), icon: 'terminal' },
+])
+
 type ToolGroupKey = 'generate' | 'models_downloads' | 'system' | 'ui' | 'bash'
 
 const GROUP_ORDER: ToolGroupKey[] = [
@@ -245,7 +229,6 @@ async function toggleTool(tool: AgentToolMeta, nextVal: boolean) {
     bash: nextBashMap,
   }
 
-  // 乐观更新本地配置态
   agentStore.config.tools = nextTools
   savingTools.value = true
   try {
@@ -290,10 +273,11 @@ async function resetTools() {
 async function loadTabData() {
   await Promise.all([
     agentStore.configLoaded ? Promise.resolve() : agentStore.loadConfig(),
+    agentStore.loadAgentsMd(),
     agentStore.loadPrompts(),
     agentStore.loadTools(),
   ])
-  syncPromptDrafts(false)
+  syncAgentsMdDraft(false)
 }
 
 watch(
@@ -321,59 +305,103 @@ onMounted(() => {
 
 <template>
   <div class="agent-pt">
-    <div class="agent-pt__mode-bar">
-      <SegmentedControl
-        :model-value="activeMode"
-        :options="modeOptions"
-        size="md"
-        @update:model-value="activeMode = $event as PromptToolProfile"
-      />
-    </div>
-
     <AlertBanner v-if="!running" tone="warning" dense class="agent-pt__alert">
       {{ t('agent.service.prompts.offline_hint') }}
     </AlertBanner>
 
-    <!-- 区块一：系统提示词 -->
+    <!-- 区块一：AGENTS.md（用户与工作区指令） -->
     <section class="agent-pt__section">
       <SectionHeader icon="description" flush>
-        {{ t('agent.service.prompts.title') }}
+        <span>{{ t('agent.service.agents_md.title') }}</span>
+        <span
+          class="agent-pt__status-pill"
+          :class="agentsMdExists ? 'agent-pt__status-pill--active' : ''"
+        >
+          {{ agentsMdExists ? t('agent.service.agents_md.status_active') : t('agent.service.agents_md.status_empty') }}
+        </span>
         <template #actions>
           <BaseButton
             size="sm"
             variant="ghost"
-            :disabled="!canResetPrompt || savingPrompt"
-            @click="resetPrompt"
+            :disabled="!running && !agentStore.prompts"
+            @click="showBuiltinPreview = !showBuiltinPreview"
           >
-            <MsIcon name="replay" /> {{ t('agent.service.reset_default') }}
+            <MsIcon :name="showBuiltinPreview ? 'visibility_off' : 'visibility'" />
+            {{ showBuiltinPreview ? t('agent.service.prompts.hide_builtin') : t('agent.service.prompts.show_builtin') }}
+          </BaseButton>
+          <BaseButton
+            size="sm"
+            variant="ghost"
+            :disabled="!running || !canClearAgentsMd || savingAgentsMd"
+            @click="clearAgentsMd"
+          >
+            <MsIcon name="delete" /> {{ t('agent.service.agents_md.clear') }}
           </BaseButton>
           <BaseButton
             size="sm"
             variant="primary"
-            :loading="savingPrompt"
-            :disabled="!promptDirty[activeMode] || savingPrompt"
-            @click="savePrompt"
+            :loading="savingAgentsMd"
+            :disabled="!running || !agentsMdDirty || agentsMdOverLimit || savingAgentsMd"
+            @click="saveAgentsMd"
           >
             <MsIcon name="save" /> {{ t('common.btn.save') }}
           </BaseButton>
         </template>
       </SectionHeader>
 
-      <LoadingCenter v-if="agentStore.promptsLoading && !agentStore.prompts" style="padding:28px 0" />
+      <div class="agent-pt__meta-row">
+        <span class="agent-pt__hint">
+          {{ t('agent.service.agents_md.hint') }}
+          <code class="agent-pt__path">{{ agentsMdPath }}</code>
+          <span v-if="hasWorkspaceAgentsMd" class="agent-pt__ws-note">
+            {{ t('agent.service.agents_md.workspace_extra') }}
+          </span>
+        </span>
+        <span
+          class="agent-pt__size"
+          :class="{ 'agent-pt__size--over': agentsMdOverLimit }"
+        >
+          {{ formatSizeLabel(agentsMdBytes, agentsMdMaxBytes) }}
+        </span>
+      </div>
+
+      <LoadingCenter v-if="agentStore.agentsMdLoading && !agentStore.agentsMd" style="padding:28px 0" />
       <BaseTextarea
         v-else
-        v-model="currentPromptText"
+        v-model="currentAgentsMdText"
         :mono="true"
-        :rows="12"
+        :rows="10"
         :spellcheck="false"
-        :disabled="savingPrompt"
-        :placeholder="t('agent.service.prompts.placeholder')"
+        :disabled="!running || savingAgentsMd"
+        :placeholder="t('agent.service.agents_md.placeholder')"
         class="agent-pt__textarea"
       />
+
+      <div v-if="showBuiltinPreview" class="agent-pt__builtin">
+        <div class="agent-pt__builtin-head">
+          <span class="agent-pt__builtin-title">{{ t('agent.service.prompts.title') }}</span>
+          <SegmentedControl
+            :model-value="activeMode"
+            :options="modeOptions"
+            size="sm"
+            @update:model-value="activeMode = $event as PromptToolProfile"
+          />
+        </div>
+        <pre class="agent-pt__builtin-pre">{{ builtinPromptPreview }}</pre>
+      </div>
     </section>
 
-    <!-- 区块二：工具 -->
+    <!-- 区块二：工具（按模式） -->
     <section class="agent-pt__section">
+      <div class="agent-pt__mode-bar">
+        <SegmentedControl
+          :model-value="activeMode"
+          :options="modeOptions"
+          size="md"
+          @update:model-value="activeMode = $event as PromptToolProfile"
+        />
+      </div>
+
       <SectionHeader icon="build">
         {{ t('agent.service.tools.title') }}
         <span v-if="visibleTools.length" class="agent-pt__count">
@@ -452,7 +480,7 @@ onMounted(() => {
 .agent-pt__mode-bar {
   display: flex;
   align-items: center;
-  margin-bottom: var(--sp-4);
+  margin-bottom: var(--sp-3);
 }
 
 .agent-pt__alert {
@@ -463,10 +491,103 @@ onMounted(() => {
   margin-top: var(--section-gap);
 }
 
+.agent-pt__status-pill {
+  margin-left: var(--sp-2);
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--t3);
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+}
+
+.agent-pt__status-pill--active {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+}
+
+.agent-pt__meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin: var(--sp-2) 0 var(--sp-2);
+  font-size: var(--text-xs);
+  color: var(--t3);
+  line-height: 1.5;
+}
+
+.agent-pt__hint {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-pt__path {
+  margin-left: var(--sp-1);
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  background: var(--bg-soft);
+  color: var(--t2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.agent-pt__ws-note {
+  margin-left: var(--sp-2);
+  color: var(--t2);
+}
+
+.agent-pt__size {
+  flex-shrink: 0;
+  font-family: var(--font-tabular);
+  color: var(--t3);
+}
+
+.agent-pt__size--over {
+  color: var(--err);
+  font-weight: 600;
+}
+
 .agent-pt__textarea {
-  min-height: 260px;
+  min-height: 220px;
   line-height: 1.55;
   resize: vertical;
+}
+
+.agent-pt__builtin {
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-soft);
+}
+
+.agent-pt__builtin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-2);
+}
+
+.agent-pt__builtin-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--t2);
+}
+
+.agent-pt__builtin-pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--t2);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .agent-pt__count {
@@ -498,6 +619,11 @@ onMounted(() => {
 @media (max-width: 640px) {
   .agent-pt__tool-search {
     width: 140px;
+  }
+
+  .agent-pt__meta-row {
+    flex-direction: column;
+    gap: var(--sp-1);
   }
 }
 </style>

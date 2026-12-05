@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Spinner from '@/components/ui/Spinner.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 import { useTunnelSwitch } from '@/composables/useTunnelSwitch'
 import { useClipboard } from '@/composables/useClipboard'
 import { apiErrorText } from '@/utils/apiError'
@@ -14,7 +15,17 @@ const { t } = useI18n({ useScope: 'global' })
 const { copy } = useClipboard()
 const { visible, phase, newUrl, directMode, error, errorParams, unreachable, dismiss } = useTunnelSwitch()
 
+const overlayRef = ref<HTMLElement | null>(null)
 const failed = computed(() => phase.value === 'failed')
+
+useEscapeLayer({
+  priority: 'blocking',
+  enabled: visible,
+  elements: () => [overlayRef.value],
+  onEscape: () => {
+    if (failed.value) dismiss()
+  },
+})
 
 const fullHost = computed(() => {
   try {
@@ -49,6 +60,7 @@ function copyNew() {
   <Teleport to="body">
     <div
       v-if="visible"
+      ref="overlayRef"
       class="tunnel-switch-overlay"
       role="alertdialog"
       aria-modal="true"
@@ -86,7 +98,7 @@ function copyNew() {
 .tunnel-switch-overlay {
   position: fixed;
   inset: 0;
-  z-index: 3000;
+  z-index: var(--z-blocking);
   display: flex;
   align-items: center;
   justify-content: center;

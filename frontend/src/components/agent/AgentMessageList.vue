@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  toRef,
+  watch,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { MarkdownProvider } from 'vue-stream-markdown'
@@ -7,22 +16,36 @@ import MsIcon from '@/components/ui/MsIcon.vue'
 import BrandIcon from '@/components/ui/BrandIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import ImagePreview from '@/components/ui/ImagePreview.vue'
+import TurnDiffSummaryCard from '@/components/agent/diff/TurnDiffSummaryCard.vue'
+import type { DiffItem } from '@/components/agent/diff/types'
+import AgentContextGroup from '@/components/agent/timeline/AgentContextGroup.vue'
+import AgentReasoningBlock from '@/components/agent/timeline/AgentReasoningBlock.vue'
+import AgentStatusLane, {
+  type StatusLaneNotice,
+} from '@/components/agent/timeline/AgentStatusLane.vue'
+import type { TurnDiffFileEntry } from '@/composables/agent/timelineProjection'
+import { useAutoScroll } from '@/composables/agent/useAutoScroll'
 import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
 import { useAgentStore } from '@/stores/agent'
+import { useFileViewerStore } from '@/stores/fileViewer'
 import type { AgentMessage, AgentPendingConfirm } from '@/types/agent'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { createLeanCodeExtension } from '@/utils/shikiCodeExtension'
 import AgentMessageItem from './AgentMessageItem.vue'
+import AgentToolCard from './AgentToolCard.vue'
+import { formatShortTime } from './agentImageUtils'
 
 defineOptions({ name: 'AgentMessageList' })
 
 const props = withDefaults(defineProps<{
   active?: boolean
   mobile?: boolean
+  dockEl?: HTMLElement | null
 }>(), {
   active: true,
   mobile: false,
+  dockEl: null,
 })
 
 const emit = defineEmits<{
@@ -31,28 +54,34 @@ const emit = defineEmits<{
   navigateSettings: []
 }>()
 
-const { t } = useI18n({ useScope: 'global' })
+const { t, locale } = useI18n({ useScope: 'global' })
 const router = useRouter()
 const { isDark } = useTheme()
 const { toast } = useToast()
 const agentStore = useAgentStore()
+const fileViewerStore = useFileViewerStore()
 
 const markdownExtensions = {
   code: createLeanCodeExtension(),
 }
 
+const stageRef = ref<HTMLElement | null>(null)
 const viewport = ref<HTMLElement | null>(null)
-const following = ref(true)
+const listContentRef = ref<HTMLElement | null>(null)
+const dockRef = toRef(props, 'dockEl')
+
 const hasNewReply = ref(false)
-const showScrollBtn = ref(false)
 const rollbackBusyId = ref<string | null>(null)
 const rollbackConfirmId = ref<string | null>(null)
-const copiedMsgId = ref<string | null>(null)
+const copiedKey = ref<string | null>(null)
 const nowTick = ref(0)
+const groupOpenByKey = reactive<Record<string, boolean>>({})
+const thoughtOpenByKey = reactive<Record<string, boolean>>({})
 
 let rollbackConfirmTimer: ReturnType<typeof setTimeout> | null = null
 let copiedResetTimer: ReturnType<typeof setTimeout> | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
+let pendingActiveScroll = false
 
 // ── 灯箱状态 ───────────────────────────────────────────────
 const previewOpen = ref(false)
@@ -67,98 +96,71 @@ function openPreview(images: string[], index = 0) {
   previewOpen.value = true
 }
 
-// ── 防抢焦点吸底滚动 ───────────────────────────────────────
-let observer: ResizeObserver | null = null
-let viewportHeight = 0
-let pendingScroll = false
-let alive = true
+// ── 吸底滚动引擎 ───────────────────────────────────────────
+const autoScroll = useAutoScroll({
+  scrollEl: viewport,
+  contentEl: listContentRef,
+  dockEl: dockRef,
+  working: () => agentStore.activeSessionRunning,
+  overflowAnchor: 'dynamic',
+})
 
-function isAtBottom(): boolean {
-  const el = viewport.value
-  if (!el) return true
-  return el.scrollHeight - el.scrollTop - el.clientHeight < 64
-}
+const { following, userScrolled, bottomInset, measureScrollState } = autoScroll
 
-function updateScrollButton() {
-  const el = viewport.value
-  if (!el) {
-    showScrollBtn.value = false
-    return
-  }
-  const canScroll = el.scrollHeight - el.clientHeight > 80
-  showScrollBtn.value = canScroll && !following.value
-}
-
-function onScroll() {
-  const el = viewport.value
-  if (!el) return
-  // 忽略由容器尺寸变化引起的 scroll 事件，避免把窗口缩放或输入框变高误判为用户主动上滚
-  if (el.clientHeight !== viewportHeight) return
-  const bottom = isAtBottom()
-  following.value = bottom
-  if (bottom) {
+watch(following, (isFollowing) => {
+  if (isFollowing) {
     hasNewReply.value = false
-    pendingScroll = false
-  } else {
-    pendingScroll = false
   }
-  updateScrollButton()
-}
+})
+
+// If dockEl is overlaid inside stageRef, lift the floating jump button above it;
+// if dockEl is a flex sibling below stageRef, 12px sits directly above the dock.
+const scrollBtnBottom = computed(() => {
+  const stage = stageRef.value
+  const dock = props.dockEl
+  if (stage && dock && stage.contains(dock) && bottomInset.value > 0) {
+    return `${Math.round(bottomInset.value) + 12}px`
+  }
+  return '12px'
+})
 
 async function scrollToBottom(force = false, smooth = false) {
   await nextTick()
-  if (!alive) return
   if (!props.active) {
-    pendingScroll = true
+    pendingActiveScroll = true
     return
   }
-  const el = viewport.value
-  if (!el) return
-  if (!force && !following.value) return
-  pendingScroll = false
-  following.value = true
-  hasNewReply.value = false
-  const reduceMotion = typeof window !== 'undefined'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  if (smooth && !reduceMotion) {
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  } else {
-    el.scrollTop = el.scrollHeight
+  pendingActiveScroll = false
+  if (force) {
+    hasNewReply.value = false
   }
-  updateScrollButton()
+  autoScroll.scrollToBottom({ force, behavior: smooth ? 'smooth' : 'auto' })
+}
+
+function forceScrollToBottom(behavior: ScrollBehavior = 'auto') {
+  hasNewReply.value = false
+  autoScroll.forceScrollToBottom(behavior)
 }
 
 function onImageLoad() {
   if (following.value) {
-    void scrollToBottom()
+    autoScroll.scrollToBottom({ force: false, behavior: 'auto' })
+  } else {
+    measureScrollState()
   }
 }
 
-defineExpose({ scrollToBottom })
-
 onMounted(() => {
-  if (viewport.value) {
-    viewportHeight = viewport.value.clientHeight
-    observer = new ResizeObserver(() => {
-      viewportHeight = viewport.value?.clientHeight || 0
-      if (following.value && props.active) {
-        void scrollToBottom()
-      } else {
-        updateScrollButton()
-      }
-    })
-    observer.observe(viewport.value)
-  }
   clockTimer = setInterval(() => {
-    if (props.active && agentStore.messages.length) {
-      nowTick.value += 1
-    }
+    nowTick.value += 1
   }, 30_000)
+
+  if (props.active && agentStore.messages.length) {
+    void scrollToBottom(true)
+  }
 })
 
 onBeforeUnmount(() => {
-  alive = false
-  observer?.disconnect()
   if (rollbackConfirmTimer) clearTimeout(rollbackConfirmTimer)
   if (copiedResetTimer) clearTimeout(copiedResetTimer)
   if (clockTimer) clearInterval(clockTimer)
@@ -167,9 +169,14 @@ onBeforeUnmount(() => {
 watch(
   () => agentStore.activeSessionId,
   () => {
-    following.value = true
+    for (const key of Object.keys(groupOpenByKey)) {
+      delete groupOpenByKey[key]
+    }
+    for (const key of Object.keys(thoughtOpenByKey)) {
+      delete thoughtOpenByKey[key]
+    }
     hasNewReply.value = false
-    rollbackConfirmId.value = null
+    autoScroll.resetForSession()
     void scrollToBottom(true)
   },
 )
@@ -177,65 +184,44 @@ watch(
 watch(
   () => props.active,
   (active) => {
-    if (active && (following.value || pendingScroll)) {
+    if (active && (following.value || pendingActiveScroll)) {
       void scrollToBottom(true)
     }
   },
 )
 
-// 追踪流式消息增长，仅在 following 为真时跟随；用户上翻绝不拉回
-const streamFingerprint = computed(() => {
-  const list = agentStore.messages
-  const notice = agentStore.activeStatusNotice
-  const noticeKey = notice ? `${notice.kind}:${notice.attempt ?? ''}:${notice.max_attempts ?? ''}` : ''
-  if (!list.length) return `0:${noticeKey}`
-  const last = list[list.length - 1]!
-  const tcSummary = (last.tool_calls ?? [])
-    .map(tc => `${tc.call_id}:${tc.status}:${tc.partial_output?.length ?? 0}:${tc.images?.length ?? 0}`)
-    .join('|')
-  return `${list.length}:${last.id}:${last.role}:${last.text.length}:${last.thinking?.length ?? 0}:${tcSummary}:${last.error ?? ''}:${agentStore.activeConfirmations.length}:${noticeKey}`
-})
-
-const statusNoticeText = computed(() => {
-  const notice = agentStore.activeStatusNotice
-  if (!notice) return ''
-  if (notice.kind === 'compacting') {
-    return t('agent.status.compacting')
-  }
-  if (notice.kind === 'retrying') {
-    if (
-      typeof notice.attempt === 'number'
-      && typeof notice.max_attempts === 'number'
-      && notice.max_attempts > 0
-    ) {
-      return t('agent.status.retrying_progress', {
-        attempt: notice.attempt,
-        max: notice.max_attempts,
-      })
+watch(
+  () => agentStore.activeSessionRunning,
+  (running, wasRunning) => {
+    if (running) {
+      hasNewReply.value = false
+    } else if (wasRunning && !following.value) {
+      hasNewReply.value = true
+      measureScrollState()
     }
-    return t('agent.status.retrying')
-  }
-  return notice.text || ''
-})
+  },
+)
 
-watch(streamFingerprint, (next, prev) => {
-  if (next === prev) return
-  const list = agentStore.messages
-  const last = list[list.length - 1]
-  if (!last) return
-  if (last.role === 'user') {
-    void scrollToBottom(true)
-    return
-  }
-  if (following.value) {
-    void scrollToBottom()
-  } else {
-    hasNewReply.value = true
-    updateScrollButton()
-  }
-})
+watch(
+  () => agentStore.messages.length,
+  (nextLen, prevLen) => {
+    if (nextLen > prevLen) {
+      const last = agentStore.messages[nextLen - 1]
+      if (last?.role === 'user') {
+        void scrollToBottom(true)
+        return
+      }
+      if (!following.value && !agentStore.activeSessionRunning) {
+        hasNewReply.value = true
+      }
+    }
+    measureScrollState()
+  },
+)
 
-// ── 确认项映射 ─────────────────────────────────────────────
+// ── 投影数据与辅助映射 ─────────────────────────────────────
+const timeline = computed(() => agentStore.activeTimeline)
+
 const confirmMap = computed<Map<string, AgentPendingConfirm>>(() => {
   const map = new Map<string, AgentPendingConfirm>()
   for (const c of agentStore.activeConfirmations) {
@@ -243,6 +229,47 @@ const confirmMap = computed<Map<string, AgentPendingConfirm>>(() => {
   }
   return map
 })
+
+const statusLaneNotice = computed<StatusLaneNotice | null>(() => {
+  const notice = agentStore.activeStatusNotice
+  if (!notice) return null
+  if (notice.kind === 'compacting') {
+    return { kind: 'compacting', text: notice.text }
+  }
+  if (notice.kind === 'retrying') {
+    return {
+      kind: 'retrying',
+      text: notice.text,
+      attempt: notice.attempt,
+      maxAttempts: notice.max_attempts,
+    }
+  }
+  return null
+})
+
+function toDiffItems(files: readonly TurnDiffFileEntry[]): DiffItem[] {
+  return files.map(f => ({
+    path: f.path,
+    status: f.status,
+    patch: f.latestPatch,
+    additions: f.additions,
+    deletions: f.deletions,
+    ...(f.firstChangedLine !== undefined ? { first_changed_line: f.firstChangedLine } : {}),
+  }))
+}
+
+function openTurnReview(files: readonly TurnDiffFileEntry[], focusPath?: string) {
+  fileViewerStore.openReview(toDiffItems(files), focusPath ?? null)
+}
+
+function openDiffFile(path: string) {
+  void fileViewerStore.openFileLink(path)
+}
+
+function formatActionTime(timestamp: number): string {
+  void nowTick.value
+  return formatShortTime(timestamp, locale.value, t('agent.sessions.created_just_now'))
+}
 
 // ── 视图状态判断（空态防闪烁） ─────────────────────────────
 const isServiceOffline = computed(() =>
@@ -274,49 +301,22 @@ const quickPrompts = computed(() => [
   { icon: 'search' as const, text: t('agent.empty.prompt_3') },
 ])
 
-// ── 连续助手消息同轮判定 ───────────────────────────────────
-function isPrecededByAssistant(index: number): boolean {
-  if (index <= 0) return false
-  return agentStore.messages[index - 1]?.role === 'assistant'
-}
-
-function isFollowedByAssistant(index: number): boolean {
-  const list = agentStore.messages
-  if (index < 0 || index >= list.length - 1) return false
-  return list[index + 1]?.role === 'assistant'
-}
-
-function getAssistantTurnCopyText(index: number): string {
-  const list = agentStore.messages
-  if (list[index]?.role !== 'assistant' || isFollowedByAssistant(index)) return ''
-  let start = index
-  while (start > 0 && list[start - 1]?.role === 'assistant') {
-    start -= 1
-  }
-  const parts: string[] = []
-  for (let i = start; i <= index; i += 1) {
-    const text = list[i]?.text
-    if (text && text.trim()) {
-      parts.push(text)
-    }
-  }
-  return parts.join('\n\n')
-}
-
-// ── 消息复制 ───────────────────────────────────────────────
-async function onCopyMessage(msg: AgentMessage, overrideText?: string) {
-  const content = overrideText !== undefined ? overrideText : msg.text
-  if (!content) return
-  const ok = await copyTextToClipboard(content)
+// ── 复制 / 回溯 / 重试 ─────────────────────────────────────
+async function copyWithFeedback(key: string, text: string) {
+  if (!text) return
+  const ok = await copyTextToClipboard(text)
   if (!ok) return
-  copiedMsgId.value = msg.id
+  copiedKey.value = key
   if (copiedResetTimer) clearTimeout(copiedResetTimer)
   copiedResetTimer = setTimeout(() => {
-    if (copiedMsgId.value === msg.id) copiedMsgId.value = null
+    if (copiedKey.value === key) copiedKey.value = null
   }, 1500)
 }
 
-// ── 版本回溯（行内轻确认防误触） ───────────────────────────
+function onCopyUserMessage(msg: AgentMessage) {
+  void copyWithFeedback(msg.id, msg.text)
+}
+
 function requestRollbackConfirm(msg: AgentMessage) {
   if (!msg.entry_id || rollbackBusyId.value) return
   rollbackConfirmId.value = msg.id
@@ -364,10 +364,26 @@ function goConfigure() {
   emit('navigateSettings')
   void router.push('/agent')
 }
+
+async function onRetryLastRun() {
+  const res = await agentStore.retryLastRun()
+  if (!res.ok && res.error) {
+    toast(res.error, 'error')
+  }
+}
+
+defineExpose({
+  scrollToBottom,
+  forceScrollToBottom,
+  measureScrollState,
+  following,
+  userScrolled,
+  bottomInset,
+})
 </script>
 
 <template>
-  <div class="msg-stage">
+  <div ref="stageRef" class="msg-stage">
     <div v-if="showOfflineBanner" class="offline-banner" role="alert">
       <MsIcon name="cloud_off" size="xs" class="offline-banner__icon" />
       <span class="offline-banner__text">{{ t('agent.empty.unavailable_title') }}</span>
@@ -386,7 +402,6 @@ function goConfigure() {
       class="msg-viewport"
       role="log"
       :aria-live="active ? 'polite' : 'off'"
-      @scroll="onScroll"
     >
       <div v-if="showInitLoading" class="empty-state empty-state--loading" aria-busy="true">
         <MsIcon name="progress_activity" size="md" class="init-spinner is-spin" />
@@ -422,7 +437,7 @@ function goConfigure() {
         </BaseButton>
       </div>
 
-      <div v-else-if="!agentStore.messages.length" class="empty-state empty-state--welcome">
+      <div v-else-if="!agentStore.messages.length && !agentStore.activeSessionRunning" class="empty-state empty-state--welcome">
         <div class="empty-badge">
           <BrandIcon name="pi" variant="mono" size="sm" />
         </div>
@@ -443,55 +458,171 @@ function goConfigure() {
       </div>
 
       <MarkdownProvider v-else :extensions="markdownExtensions" :is-dark="isDark">
-        <div class="msg-list">
-          <AgentMessageItem
-            v-for="(msg, index) in agentStore.messages"
-            :key="`${agentStore.activeSessionId ?? 'none'}:${msg.id}`"
-            :msg="msg"
-            :is-continuation="msg.role === 'assistant' && isPrecededByAssistant(index)"
-            :is-last-in-assistant-turn="!isFollowedByAssistant(index)"
-            :assistant-turn-copy-text="getAssistantTurnCopyText(index)"
-            :confirm-map="confirmMap"
-            :now-tick="nowTick"
-            :copied="copiedMsgId === msg.id"
-            :rollback-confirming="rollbackConfirmId === msg.id"
-            :rollback-busy="rollbackBusyId === msg.id"
-            :rollback-disabled="rollbackBusyId !== null"
-            @preview-image="openPreview"
-            @image-load="onImageLoad"
-            @copy="onCopyMessage"
-            @request-rollback="requestRollbackConfirm"
-            @confirm-rollback="confirmRollback"
-            @cancel-rollback="cancelRollbackConfirm"
-          />
-
-          <div
-            v-if="statusNoticeText"
-            class="status-notice"
-            role="status"
-            aria-live="polite"
+        <div ref="listContentRef" class="msg-list">
+          <template
+            v-for="row in timeline.rows"
+            :key="`${agentStore.activeSessionId ?? 'none'}:${row.key}`"
           >
-            <span class="status-notice__text">{{ statusNoticeText }}</span>
-            <MsIcon
-              name="progress_activity"
-              size="xxs"
-              class="status-notice__spinner is-spin"
+            <AgentMessageItem
+              v-if="row.kind === 'user'"
+              :msg="row.message"
+              :now-tick="nowTick"
+              :copied="copiedKey === row.message.id"
+              :rollback-confirming="rollbackConfirmId === row.message.id"
+              :rollback-busy="rollbackBusyId === row.message.id"
+              :rollback-disabled="rollbackBusyId !== null"
+              class="timeline-row timeline-row--user"
+              @preview-image="openPreview"
+              @image-load="onImageLoad"
+              @copy="onCopyUserMessage"
+              @request-rollback="requestRollbackConfirm"
+              @confirm-rollback="confirmRollback"
+              @cancel-rollback="cancelRollbackConfirm"
             />
-          </div>
+
+            <AgentReasoningBlock
+              v-else-if="row.kind === 'reasoning'"
+              :text="row.text"
+              :heading="row.heading"
+              :streaming="row.streaming"
+              :open="Boolean(thoughtOpenByKey[row.disclosureKey])"
+              :default-open="row.defaultOpen"
+              :duration-ms="row.durationMs"
+              class="timeline-row timeline-row--compact"
+              @update:open="val => (thoughtOpenByKey[row.disclosureKey] = val)"
+            />
+
+            <AgentMessageItem
+              v-else-if="row.kind === 'text'"
+              :msg="row.message"
+              :streaming="row.streaming"
+              :images="row.images"
+              class="timeline-row timeline-row--text"
+              @preview-image="openPreview"
+              @image-load="onImageLoad"
+            />
+
+            <AgentToolCard
+              v-else-if="row.kind === 'tool'"
+              :tool-call="row.toolCall"
+              :pending-confirm="confirmMap.get(row.toolCall.call_id)"
+              class="timeline-row timeline-row--compact"
+              @preview-image="openPreview"
+              @image-load="onImageLoad"
+            />
+
+            <AgentContextGroup
+              v-else-if="row.kind === 'context_group'"
+              :row="row"
+              :open="Boolean(groupOpenByKey[row.key])"
+              :confirm-map="confirmMap"
+              :thought-open-by-key="thoughtOpenByKey"
+              class="timeline-row timeline-row--compact"
+              @update:open="val => (groupOpenByKey[row.key] = val)"
+              @update:thought-open="(key, val) => (thoughtOpenByKey[key] = val)"
+              @preview-image="openPreview"
+              @image-load="onImageLoad"
+            />
+
+            <AgentToolCard
+              v-else-if="row.kind === 'task_finish' && row.toolCall"
+              :tool-call="row.toolCall"
+              class="timeline-row timeline-row--compact"
+              @preview-image="openPreview"
+              @image-load="onImageLoad"
+            />
+
+            <TurnDiffSummaryCard
+              v-else-if="row.kind === 'turn_diff_summary'"
+              :diffs="toDiffItems(row.files)"
+              class="timeline-row timeline-row--diff"
+              @review="openTurnReview(row.files)"
+              @select-file="path => openTurnReview(row.files, path)"
+              @open-file="openDiffFile"
+            />
+
+            <div
+              v-else-if="row.kind === 'status_notice' && row.noticeKind === 'failed'"
+              class="timeline-row msg-error"
+              role="alert"
+            >
+              <MsIcon name="error_outline" size="xs" class="msg-error__icon" />
+              <span class="msg-error__text">{{ row.text }}</span>
+              <button
+                v-if="row.turnId === timeline.activeTurnId && !agentStore.activeSessionRunning"
+                type="button"
+                class="msg-error__retry"
+                @click="onRetryLastRun"
+              >
+                <MsIcon name="refresh" size="xxs" />
+                <span>{{ t('agent.message.retry') }}</span>
+              </button>
+            </div>
+
+            <div
+              v-else-if="row.kind === 'status_notice' && row.noticeKind === 'interrupted'"
+              class="timeline-row msg-aborted-row"
+            >
+              <span class="msg-aborted">
+                <MsIcon name="stop_circle" size="xxs" />
+                {{ t('agent.message.aborted') }}
+              </span>
+            </div>
+
+            <div
+              v-else-if="row.kind === 'turn_actions' && (!row.hideCopy || (row.phase.status === 'interrupted' && row.turnId === timeline.activeTurnId && !agentStore.activeSessionRunning))"
+              class="timeline-row turn-actions"
+              :class="{ 'is-visible': copiedKey === row.key || row.phase.status === 'interrupted' }"
+            >
+              <button
+                v-if="row.phase.status === 'interrupted' && row.turnId === timeline.activeTurnId && !agentStore.activeSessionRunning"
+                type="button"
+                class="turn-action-btn"
+                :title="t('agent.message.retry')"
+                :aria-label="t('agent.message.retry')"
+                @click="onRetryLastRun"
+              >
+                <MsIcon name="refresh" size="xxs" />
+              </button>
+
+              <button
+                v-if="!row.hideCopy && row.copyText"
+                type="button"
+                class="turn-action-btn"
+                :class="{ 'is-positive': copiedKey === row.key }"
+                :title="copiedKey === row.key ? t('agent.message.copied') : t('agent.message.copy_reply')"
+                :aria-label="copiedKey === row.key ? t('agent.message.copied') : t('agent.message.copy_reply')"
+                @click="copyWithFeedback(row.key, row.copyText)"
+              >
+                <MsIcon :name="copiedKey === row.key ? 'check' : 'content_copy'" size="xxs" />
+              </button>
+
+              <time v-if="!row.hideCopy && row.timestamp" class="turn-action-time">
+                {{ formatActionTime(row.timestamp) }}
+              </time>
+            </div>
+          </template>
+
+          <AgentStatusLane
+            :show-working="agentStore.activeTurnPhaseView.showWorking"
+            :collapsed="timeline.hasLiveThinking"
+            :notice="statusLaneNotice"
+          />
         </div>
       </MarkdownProvider>
     </div>
 
     <Transition name="scroll-btn-fade">
       <button
-        v-if="!showNotConfigured && !showUnavailable && (showScrollBtn || hasNewReply)"
+        v-if="!showNotConfigured && !showUnavailable && (autoScroll.showJumpToBottom.value || hasNewReply)"
         type="button"
         class="scroll-bottom-btn"
         :class="{ 'has-new': hasNewReply }"
+        :style="{ bottom: scrollBtnBottom }"
         :aria-label="hasNewReply ? t('agent.composer.new_messages') : t('agent.composer.scroll_bottom')"
         :title="hasNewReply ? t('agent.composer.new_messages') : t('agent.composer.scroll_bottom')"
         @pointerdown.prevent
-        @click="scrollToBottom(true, true)"
+        @click="autoScroll.resume('smooth')"
       >
         <span v-if="hasNewReply" class="scroll-bottom-dot" aria-hidden="true" />
         <MsIcon name="arrow_downward" size="xs" />
@@ -528,7 +659,6 @@ function goConfigure() {
   display: flex;
   flex-direction: column;
   background: var(--msg-canvas);
-  container-type: inline-size;
 }
 
 :global([data-theme="light"]) .msg-stage {
@@ -584,7 +714,8 @@ function goConfigure() {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px 16px 28px;
+  /* Reserve tail clearance for the out-of-flow floating background-task capsule above the composer (OpenCode tailSize). */
+  padding: 16px 16px 48px;
 }
 
 .empty-state {
@@ -671,7 +802,7 @@ function goConfigure() {
   line-height: 1.4;
   text-align: left;
   cursor: pointer;
-  transition: border-color .15s ease, background .15s ease, color .15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
 .quick-chip:hover {
@@ -683,7 +814,7 @@ function goConfigure() {
 .quick-chip__icon {
   flex-shrink: 0;
   color: var(--msg-muted);
-  transition: color .15s ease;
+  transition: color 0.15s ease;
 }
 
 .quick-chip:hover .quick-chip__icon {
@@ -699,44 +830,143 @@ function goConfigure() {
 
 .msg-list {
   width: 100%;
-  max-width: clamp(780px, 72cqw, 1040px);
+  max-width: var(--agent-chat-max-w, clamp(780px, 72cqw, 1040px));
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 10px;
 }
 
-.status-notice {
-  align-self: flex-start;
+.timeline-row--user {
+  margin-top: 16px;
+}
+
+.timeline-row--user:first-child {
+  margin-top: 0;
+}
+
+.timeline-row--compact + .timeline-row--compact {
+  margin-top: -2px;
+}
+
+.timeline-row--text + .timeline-row--compact,
+.timeline-row--compact + .timeline-row--text {
+  margin-top: 4px;
+}
+
+.timeline-row--diff {
+  margin-top: 4px;
+}
+
+.msg-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
+  color: var(--red);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.msg-error__icon {
+  flex-shrink: 0;
+}
+
+.msg-error__text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.msg-error__retry {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  min-height: 24px;
-  max-width: 100%;
-  padding: 2px 0;
-  color: var(--msg-muted);
-  font-size: var(--text-xs);
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--red);
+  font: inherit;
+  font-size: var(--text-xxs);
   font-weight: 500;
-  line-height: 1.35;
+  cursor: pointer;
 }
 
-.status-notice__text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.msg-error__retry:hover {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
 }
 
-.status-notice__spinner {
-  flex-shrink: 0;
-  color: var(--msg-link);
+.msg-aborted-row {
+  display: flex;
+  align-items: center;
+}
+
+.msg-aborted {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xxs);
+  color: var(--msg-muted);
+}
+
+.turn-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  margin-top: -2px;
+  opacity: 0.72;
+  transition: opacity 0.14s ease;
+}
+
+.turn-actions:hover,
+.turn-actions:focus-within,
+.turn-actions.is-visible {
+  opacity: 1;
+}
+
+.turn-action-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--msg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.turn-action-btn:hover {
+  background: var(--msg-hover);
+  color: var(--t1);
+}
+
+.turn-action-btn.is-positive {
+  color: var(--msg-positive);
+}
+
+.turn-action-time {
+  font-size: var(--text-xxs);
+  color: var(--msg-muted);
+  font-family: var(--font-tabular);
+  font-variant-numeric: tabular-nums;
+  padding: 0 2px;
 }
 
 .scroll-bottom-btn {
   position: absolute;
   right: 16px;
   bottom: 12px;
-  z-index: 8;
+  z-index: var(--z-local, 8);
   height: 32px;
   min-width: 32px;
   padding: 0;
@@ -754,7 +984,7 @@ function goConfigure() {
   box-shadow: var(--sh);
   cursor: pointer;
   white-space: nowrap;
-  transition: background .15s ease, border-color .15s ease, color .15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .scroll-bottom-btn:hover {
@@ -783,7 +1013,7 @@ function goConfigure() {
 
 .scroll-btn-fade-enter-active,
 .scroll-btn-fade-leave-active {
-  transition: opacity .16s ease, transform .16s ease;
+  transition: opacity 0.16s ease, transform 0.16s ease;
 }
 
 .scroll-btn-fade-enter-from,

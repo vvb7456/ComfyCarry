@@ -61,8 +61,12 @@ export const useBackgroundRunStore = defineStore('backgroundRun', () => {
     if (d) apply(d)
   }
 
-  async function start(payload: Record<string, unknown>, policy: BackgroundRunPolicy) {
-    const d = await post<BackgroundRunResponse>(`${API_BASE}/start`, { payload, policy })
+  async function start(
+    payload: Record<string, unknown>,
+    policy: BackgroundRunPolicy,
+    opts?: { silent?: boolean },
+  ) {
+    const d = await post<BackgroundRunResponse>(`${API_BASE}/start`, { payload, policy }, opts)
     if (d) apply(d)
   }
 

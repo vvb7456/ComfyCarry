@@ -444,9 +444,8 @@ async function submitFromAgent(opts?: { mode?: 'normal' | 'background' | 'live' 
       return { ok: false, mode, errors: check.errors, warnings: check.warnings, error: check.errors.join('; ') }
     }
     const payload = buildPayload({ randomSeedWriteback: false })
-    await bg.start(payload, { max_iterations: store.currentState.maxIterations })
+    await bg.start(payload, { max_iterations: store.currentState.maxIterations }, { silent: true })
     if (bg.state === 'running') {
-      toast(t('generate.background.toast_started'), 'success')
       return { ok: true, mode, errors: [], warnings: check.warnings }
     }
     return { ok: false, mode, errors: ['Failed to start background generation.'], warnings: check.warnings }
@@ -454,9 +453,9 @@ async function submitFromAgent(opts?: { mode?: 'normal' | 'background' | 'live' 
 
   cancelLiveRerun()
   liveLoopActive = mode === 'live'
-  const res = await submitDetailed({ skipConfirm: true, silent: false })
+  const res = await submitDetailed({ skipConfirm: true, silent: true })
   if (res.ok && res.prompt_id) {
-    taskRegistry.registerTask(res.prompt_id, 'main')
+    taskRegistry.registerTask(res.prompt_id, 'main', undefined, 'agent')
     preview.clearPreview()
     return { ok: true, mode, prompt_id: res.prompt_id, errors: [], warnings: res.warnings }
   }
@@ -470,8 +469,7 @@ const unregisterGenerateExecutor = registerGenerateExecutor({
   submit: submitFromAgent,
   interrupt: async () => {
     stopLiveLoop()
-    const ok = await post('/api/comfyui/interrupt')
-    if (ok) toast(t('generate.msg.interrupt_sent'), 'info')
+    const ok = await post('/api/comfyui/interrupt', undefined, { silent: true })
     return Boolean(ok)
   },
   refreshOptions: async () => {
@@ -630,7 +628,10 @@ const sse = useComfySSE(tracker, {
     if (!promptId) { lastRoutedType = null; return false }
 
     const routed = taskRegistry.routeEvent(evt)
-    lastRoutedType = routed?.target.type ?? null
+    const backendTaskKind = typeof evt.data?.task_kind === 'string' && evt.data.task_kind
+      ? evt.data.task_kind
+      : null
+    lastRoutedType = routed?.target.type ?? (backendTaskKind && backendTaskKind !== 'main' ? backendTaskKind : null)
 
     if (routed && routed.target.type !== 'main') {
       if (evt.type === 'execution_done' || evt.type === 'execution_error' || evt.type === 'execution_interrupted') {
@@ -675,7 +676,7 @@ const sse = useComfySSE(tracker, {
       if (isMain) {
         if (result.type === 'execution_done') {
           const promptId = (evt.data?.prompt_id as string) || ''
-          if (promptId) preview.fetchOutputImages(promptId)
+          if (promptId) preview.fetchOutputImages(promptId, { silentIfEmpty: lastRoutedType !== 'main' })
           queueStore.loadQueue()
           if (drawerOpen.value) queueStore.loadHistory()
           else queueStore.markHistoryDirty()

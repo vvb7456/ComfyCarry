@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
+import { computed, inject, onMounted, ref, useSlots } from 'vue'
 import { useContext } from 'vue-stream-markdown'
-import { getDocument, getDocumentBody, getOverlayContainer, isEscapeKeyEvent } from '@stream-markdown/core'
+import { getDocumentBody, getOverlayContainer } from '@stream-markdown/core'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
 import { AGENT_MODAL_HOST_KEY } from './agentMarkdownContext'
 
 defineOptions({ name: 'AgentMarkdownModal' })
@@ -10,14 +11,12 @@ const props = withDefaults(defineProps<{
   title?: string
   titleId?: string
   ariaLabel?: string
-  zIndex?: number
   modalStyle?: Record<string, string | number | undefined>
   headerStyle?: Record<string, string | number | undefined>
   transition?: string
   close?: () => void
   open?: boolean
 }>(), {
-  zIndex: 9999,
   transition: 'stream-markdown-modal',
   open: false,
 })
@@ -32,8 +31,8 @@ const agentHostRef = inject(AGENT_MODAL_HOST_KEY, null)
 
 const fallbackTarget = ref<HTMLElement | undefined>(undefined)
 
-// 带顶栏的弹窗来自表格/代码块「最大化」，限定在 Agent 窗口内容区内展开；
-// 无顶栏的弹窗来自图片缩放灯箱，保持全屏视口展示。
+// 带顶栏的弹窗来自表格/代码块「最大化」，在伴随窗内限定于宿主容器展开；
+// 无顶栏的弹窗来自图片缩放灯箱，走全屏视口灯箱层。
 const hasHeader = computed(() => Boolean(props.title || slots.title || slots.actions || slots.extra))
 const useContainedHost = computed(() => hasHeader.value && Boolean(agentHostRef?.value))
 
@@ -48,13 +47,18 @@ const resolvedAriaLabel = computed(() =>
   props.ariaLabel || (props.titleId ? undefined : props.title),
 )
 
+const resolvedZIndex = computed<string | number>(() => {
+  if (useContainedHost.value) return 40
+  return hasHeader.value ? 'var(--z-modal-base, 600)' : 'var(--z-lightbox, 800)'
+})
+
 const containerStyle = computed(() => ({
   ...rootStyle.value,
   ...props.modalStyle,
-  zIndex: useContainedHost.value ? 35 : props.zIndex,
+  zIndex: resolvedZIndex.value,
 }))
 
-function closeModal() {
+function closeModal(): void {
   if (props.close) {
     props.close()
   } else {
@@ -62,56 +66,40 @@ function closeModal() {
   }
 }
 
-function onKeyup(event: KeyboardEvent) {
-  if (!props.open || !isEscapeKeyEvent(event)) return
-  event.stopPropagation()
-  closeModal()
-}
-
-let docRef: Document | null = null
-
-watch(
-  () => props.open,
-  (isOpen) => {
-    const doc = getDocument()
-    if (!doc) return
-    if (isOpen) {
-      docRef = doc
-      doc.addEventListener('keyup', onKeyup, true)
-    } else if (docRef) {
-      docRef.removeEventListener('keyup', onKeyup, true)
-      docRef = null
-    }
+useEscapeLayer({
+  priority: 'lightbox',
+  enabled: () => Boolean(props.open && !hasHeader.value),
+  onEscape: () => {
+    closeModal()
   },
-  { immediate: true },
-)
+})
+
+useEscapeLayer({
+  priority: 'modal',
+  enabled: () => Boolean(props.open && hasHeader.value),
+  onEscape: () => {
+    closeModal()
+  },
+})
 
 onMounted(() => {
   fallbackTarget.value = getOverlayContainer() || getDocumentBody() || undefined
-})
-
-onBeforeUnmount(() => {
-  if (docRef) {
-    docRef.removeEventListener('keyup', onKeyup, true)
-    docRef = null
-  }
 })
 </script>
 
 <template>
   <Teleport v-if="teleportTarget" :to="teleportTarget">
-    <Transition v-if="props.transition" :name="props.transition" appear>
+    <Transition :name="props.transition || undefined" :css="Boolean(props.transition)" appear>
       <div
         v-if="props.open"
         data-stream-markdown="modal"
+        data-agent-takeover-allow
         role="dialog"
         aria-modal="true"
         :aria-label="resolvedAriaLabel"
         :aria-labelledby="props.titleId"
         class="agent-markdown agent-markdown-modal-root"
-        :class="[
-          useContainedHost ? 'is-contained' : 'is-viewport',
-        ]"
+        :class="useContainedHost ? 'is-contained' : 'is-viewport'"
         :style="containerStyle"
       >
         <div
@@ -134,50 +122,12 @@ onBeforeUnmount(() => {
               <slot name="actions" />
             </div>
           </header>
-          <main data-stream-markdown="modal-body" class="agent-md-modal-body">
+          <main data-stream-markdown="modal-body" class="agent-md-modal-body" data-scrollable>
             <slot />
           </main>
         </div>
       </div>
     </Transition>
-    <div
-      v-else-if="props.open"
-      data-stream-markdown="modal"
-      role="dialog"
-      aria-modal="true"
-      :aria-label="resolvedAriaLabel"
-      :aria-labelledby="props.titleId"
-      class="agent-markdown-modal-root"
-      :class="[
-        useContainedHost ? 'is-contained' : 'is-viewport',
-      ]"
-      :style="containerStyle"
-    >
-      <div
-        class="stream-markdown agent-markdown-modal-surface"
-        :class="isDark ? 'dark' : 'light'"
-      >
-        <header
-          v-if="hasHeader"
-          data-stream-markdown="modal-header"
-          class="agent-md-modal-header"
-          :style="props.headerStyle"
-        >
-          <div :id="props.titleId" class="agent-md-modal-title">
-            <slot name="title">{{ props.title }}</slot>
-          </div>
-          <div class="agent-md-modal-center">
-            <slot name="header-center" />
-          </div>
-          <div class="agent-md-modal-actions">
-            <slot name="actions" />
-          </div>
-        </header>
-        <main data-stream-markdown="modal-body" class="agent-md-modal-body">
-          <slot />
-        </main>
-      </div>
-    </div>
   </Teleport>
 </template>
 

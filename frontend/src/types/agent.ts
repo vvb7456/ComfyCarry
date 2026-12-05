@@ -271,14 +271,26 @@ export interface AgentPromptsResponse {
     native: string
     bash: string
   }
-  custom: {
-    native: string
-    bash: string
+  agents_md_path?: string
+}
+
+export interface AgentAgentsMdResponse {
+  ok?: boolean
+  exists: boolean
+  path: string
+  content: string
+  bytes: number
+  max_bytes: number
+  workspace_agents_md?: {
+    exists: boolean
+    path: string
   }
-  effective: {
-    native: string
-    bash: string
-  }
+}
+
+export interface AgentTurnContext {
+  route?: string
+  tab?: string
+  model_type?: string
 }
 
 export type AgentToolMetaCategory =
@@ -342,12 +354,69 @@ export interface AgentCustomModelsResponse {
 }
 
 export interface AgentImageAttachment {
-  /** 纯 base64 或 data URL */
+  /** 纯 base64、data URL 或接口预览 URL（如 /api/generate/input-image-preview?name=...） */
   data: string
   mime_type: string
   name?: string
   /** 仅前端展示用的本地或接口预览 URL */
   preview_url?: string
+  /** 待上传到容器 input/ 目录的原始文件对象 */
+  file?: File
+  /** 已上传到容器 input/ 目录的相对文件名 */
+  uploaded_filename?: string
+  width?: number
+  height?: number
+}
+
+export interface AgentUploadedAttachment {
+  filename: string
+  name?: string
+  width?: number
+  height?: number
+  mime_type?: string
+}
+
+export interface AgentQuestionOption {
+  label: string
+  description?: string
+}
+
+export interface AgentQuestionDraft {
+  selected: string[]
+  custom_text: string
+  custom_selected: boolean
+}
+
+export interface AgentPendingQuestion {
+  call_id: string
+  session_id: string
+  question: string
+  options: AgentQuestionOption[]
+  multi_select: boolean
+  allow_custom: boolean
+  created_at: number
+  submitting?: boolean
+}
+
+export type AgentFileDiffStatus = 'added' | 'modified' | 'deleted'
+
+export interface AgentFileDiff {
+  path: string
+  status: AgentFileDiffStatus
+  patch: string
+  additions: number
+  deletions: number
+  first_changed_line?: number
+}
+
+export interface AgentFileChangedEvent {
+  sessionId: string
+  callId: string
+  tool: string
+  path: string
+  status: AgentFileDiffStatus
+  fileDiff?: AgentFileDiff
+  timestamp: number
 }
 
 export type AgentToolCategory = 'native' | 'ui' | 'bash'
@@ -356,6 +425,7 @@ export type AgentToolStatus = 'running' | 'pending_confirm' | 'done' | 'error' |
 
 export interface AgentToolCall {
   call_id: string
+  task_id?: string
   name: string
   label?: string
   category: AgentToolCategory
@@ -368,23 +438,40 @@ export interface AgentToolCall {
   result?: unknown
   error?: string
   images?: AgentImageAttachment[]
+  file_diff?: AgentFileDiff
+  is_async_finish?: boolean
 }
+
+export type AgentMessageKind = 'chat' | 'task_finish'
 
 export interface AgentMessage {
   id: string
   role: 'user' | 'assistant' | 'system' | 'tool'
+  kind?: AgentMessageKind
   text: string
   thinking?: string
   thinking_collapsed?: boolean
+  thinking_started_at?: number
+  thinking_completed_at?: number
+  thinking_streaming?: boolean
   images?: AgentImageAttachment[]
   tool_calls?: AgentToolCall[]
   timestamp: number
   streaming?: boolean
   aborted?: boolean
   error?: string
-  /** 对应的树节点 ID（用于版本回溯分叉） */
   entry_id?: string
 }
+
+export type AgentTurnPhaseStatus =
+  | 'idle'
+  | 'working'
+  | 'thinking'
+  | 'streaming'
+  | 'waiting'
+  | 'retrying'
+  | 'failed'
+  | 'interrupted'
 
 export interface AgentSessionSummary {
   id: string
@@ -464,6 +551,42 @@ export interface AgentSessionDetail {
   last_seq?: number
   context_usage?: AgentContextUsage | null
   queued?: AgentQueuedMessages | null
+  active_tasks?: AgentBackgroundTask[]
+}
+
+export type AgentBackgroundTaskKind =
+  | 'shell'
+  | 'generation'
+  | 'interrogate'
+  | 'preprocess'
+  | 'download'
+  | 'plugin_queue'
+  | 'comfyui_ready'
+
+export type AgentBackgroundTaskStatus = 'running' | 'done' | 'error' | 'cancelled' | 'lost'
+
+export interface AgentBackgroundTask {
+  id: string
+  session_id: string
+  call_id: string
+  tool_name: string
+  label: string
+  kind: AgentBackgroundTaskKind
+  target_id?: string
+  command?: string
+  status: AgentBackgroundTaskStatus
+  started_at: number
+  finished_at?: number
+  duration_ms?: number
+  summary: string
+  exit_code?: number | null
+  result?: unknown
+}
+
+export interface AgentLiveTaskStatus extends AgentBackgroundTask {
+  elapsed_s?: number
+  output_tail?: string
+  live?: unknown
 }
 
 export interface AgentPendingConfirm {
@@ -493,8 +616,12 @@ export type AgentSseEventType =
   | 'tool_start'
   | 'tool_update'
   | 'tool_end'
+  | 'task_start'
+  | 'task_finish'
   | 'ui_tool_call'
+  | 'view_refresh'
   | 'confirm_request'
+  | 'question_request'
   | 'takeover_state'
   | 'message_complete'
   | 'context_usage'

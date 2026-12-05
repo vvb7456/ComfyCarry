@@ -37,7 +37,7 @@ const iconMap: Record<string, IconName> = {
   flex-direction: column;
   align-items: center;
   gap: var(--sp-2);
-  z-index: 10000;
+  z-index: var(--z-toast);
   pointer-events: none;
 }
 

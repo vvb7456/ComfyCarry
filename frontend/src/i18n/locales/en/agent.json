@@ -2,12 +2,20 @@
   "title": "Pi Agent",
   "launcher_label": "Open Pi Agent",
   "minimize": "Minimize",
-  "reset_position": "Reset position & size",
   "sessions_btn": "Sessions",
   "new_session": "New session",
   "tree_btn": "Version & branch history",
   "service_manage_btn": "Service management",
   "unread_badge": "{count} new replies",
+  "shell": {
+    "chat_tab": "Chat",
+    "files_tab": "Files",
+    "review_tab": "Review",
+    "panel_tab": "Panel",
+    "view_switcher": "Switch view",
+    "resize_sidebar": "Resize sessions sidebar",
+    "resize_panel": "Resize side panel"
+  },
   "service": {
     "tabs": {
       "overview": "Console",
@@ -81,11 +89,25 @@
     },
     "reset_default": "Reset Default",
     "prompts": {
-      "title": "System Prompt",
+      "title": "Built-in System Prompt (Read-only)",
+      "show_builtin": "Inspect Built-in Prompt",
+      "hide_builtin": "Hide Built-in Prompt",
       "placeholder": "Enter system prompt",
       "saved": "System prompt saved",
       "reset_done": "Restored default system prompt",
-      "offline_hint": "Pi Agent service is stopped. Start it to inspect default prompts and the full tool list."
+      "offline_hint": "Pi Agent service is stopped. Start it to edit AGENTS.md and inspect built-in prompts and the full tool list."
+    },
+    "agents_md": {
+      "title": "AGENTS.md",
+      "hint": "Add personal preferences, style guidelines, or workspace rules. Applies to both Native and Bash modes. Leave empty to remove the file and inject nothing.",
+      "workspace_extra": "A workspace root AGENTS.md was also detected and will be loaded alongside this file.",
+      "placeholder": "Example:\n- Prefer concise responses\n- Default to anime cel-shaded style using installed Illustrious checkpoints\n- Check VRAM before switching to heavy video models",
+      "status_active": "Active",
+      "status_empty": "Inactive",
+      "clear": "Clear",
+      "saved": "AGENTS.md saved",
+      "cleared": "AGENTS.md cleared and removed",
+      "too_large": "Content exceeds the {max} KB limit"
     },
     "tools": {
       "title": "Tools",
@@ -146,8 +168,7 @@
     "search_model": "Search",
     "no_configured_models": "No enabled models yet. Add a provider on the Pi Agent service page.",
     "manage_models": "Manage models & service",
-    "vision_unsupported": "The selected model does not support vision/image inputs. Switch to a vision-capable model first.",
-    "image_limit": "Only PNG / JPEG / WebP images up to 8 MB are supported.",
+    "image_limit": "Only PNG / JPEG / WebP / BMP images up to 20 MB are supported.",
     "new_messages": "New replies",
     "scroll_bottom": "Scroll to bottom",
     "queued_label": "Queued ({count})",
@@ -176,8 +197,8 @@
   },
   "mode": {
     "title": "Execution Mode",
-    "default": "default",
-    "bash": "bash",
+    "default": "Native",
+    "bash": "Bash",
     "desc": {
       "default": "Built-in app tools for generation and management",
       "bash": "Adds shell and file tools for debugging and maintenance"
@@ -189,7 +210,7 @@
     "default_mode": "Default Mode",
     "default_mode_hint": "Mode applied when creating a new session",
     "bash_confirm": "Approval",
-    "bash_confirm_hint": "Ask before sensitive actions in bash mode (Request) or auto-run (YOLO)",
+    "bash_confirm_hint": "Ask for permission before destructive actions (Request) or always allow (YOLO)",
     "approval_request": "Request",
     "approval_yolo": "YOLO",
     "queue_mode": "Queue Mode",
@@ -240,22 +261,23 @@
     "command": "Command",
     "output": "Output",
     "error": "Error",
+    "confirm_title": "Permission required",
     "confirm_allow": "Allow",
-    "confirm_deny": "Deny",
-    "confirm_hint": "This is a mutating action. Confirm to proceed.",
-    "group_done": "Completed {count} steps",
-    "group_running": "Running · {done}/{total} steps",
-    "group_pending": "Awaiting approval · {count} steps",
-    "group_error": "{total} steps ({failed} failed)"
+    "confirm_allow_always": "Always allow",
+    "confirm_deny": "Deny"
+  },
+  "question": {
+    "custom_placeholder": "Add details or enter another option...",
+    "submit": "Submit",
+    "cancel": "Cancel"
   },
   "takeover": {
-    "badge": "AI is controlling the UI",
-    "default_summary": "AI is interacting with the current page...",
-    "stop_btn": "Stop & Take Over",
-    "esc_hint": "Press Esc anytime"
+    "label": "Agent is working",
+    "stop_btn": "Stop"
   },
   "message": {
     "aborted": "Stopped by user",
+    "retry": "Retry",
     "copy_code": "Copy",
     "copy_reply": "Copy",
     "copied": "Copied",
@@ -375,7 +397,7 @@
   "err": {
     "unavailable": "Built-in Pi Agent service is temporarily unavailable",
     "invalid_config": "Invalid Pi Agent configuration format",
-    "invalid_mode": "Unsupported execution mode (expected default or bash)",
+    "invalid_mode": "Unsupported execution mode (expected Native or Bash)",
     "invalid_thinking": "Unsupported thinking level",
     "invalid_providers": "Invalid provider credentials format",
     "invalid_service_account": "Invalid service account JSON format",
