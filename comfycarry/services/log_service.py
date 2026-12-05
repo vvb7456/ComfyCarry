@@ -79,6 +79,14 @@ def _count_lines(path: str) -> int:
     return total
 
 
+def _normalize_cr_line(ln: str) -> str:
+    """进度条日志常在单个 \\n 行内用 \\r 覆写；保留最后一段非空覆写内容。"""
+    if "\r" not in ln:
+        return ln
+    parts = [p for p in ln.split("\r") if p]
+    return parts[-1] if parts else ""
+
+
 def read_history(path: str, before: int | None = None, lines: int = 100, filter_re: re.Pattern | None = None) -> dict:
     """读日志文件 history。
 
@@ -109,16 +117,18 @@ def read_history(path: str, before: int | None = None, lines: int = 100, filter_
     try:
         proc = subprocess.run(
             ["sed", "-n", f"{start},{end}p", path],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, timeout=5,
         )
-        raw = proc.stdout
+        raw = proc.stdout.decode("utf-8", errors="replace")
     except Exception:
         return {"entries": [], "total": total}
 
     entries = []
     lineno = start
-    for ln in raw.splitlines():
-        text = strip_ansi(ln)
+    # 严格按 \n 切分以对齐 _count_lines 与 sed 行号，禁止用 splitlines() 把 \r 拆成多行
+    raw_lines = raw[:-1].split("\n") if raw.endswith("\n") else (raw.split("\n") if raw else [])
+    for ln in raw_lines:
+        text = strip_ansi(_normalize_cr_line(ln))
         if text:
             if filter_re and filter_re.search(text):
                 lineno += 1
@@ -146,12 +156,12 @@ def stream_tail(path: str, filter_re: re.Pattern | None = None):
         proc = subprocess.Popen(
             ["tail", "-n", "0", "-F", path],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1,
         )
-        for line in iter(proc.stdout.readline, ''):
-            if not line:
+        for raw_line in iter(proc.stdout.readline, b''):
+            if not raw_line:
                 break
-            text = strip_ansi(line.rstrip('\n'))
+            line = raw_line.decode("utf-8", errors="replace")
+            text = strip_ansi(_normalize_cr_line(line.rstrip('\n')))
             if not text:
                 continue
             if filter_re and filter_re.search(text):

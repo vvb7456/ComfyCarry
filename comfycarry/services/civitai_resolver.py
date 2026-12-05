@@ -95,7 +95,7 @@ def is_video_base_model(base_model: str) -> bool:
 def parse_civitai_input(input_str: str) -> dict:
     text = str(input_str).strip()
     if not text:
-        raise ValueError("输入为空")
+        raise ValueError("Input is empty")
 
     if text.isdigit():
         return {"model_id": int(text), "version_id": None}
@@ -108,11 +108,11 @@ def parse_civitai_input(input_str: str) -> dict:
     try:
         parsed = urlparse(url)
     except Exception:
-        raise ValueError(f"无法解析输入: {text}")
+        raise ValueError(f"Unable to parse input: {text}")
 
     # 2026-04 拆分双域名: .com 仅 SFW, .red 是完整库 (含 NSFW)
     if parsed.hostname and not re.search(r"civitai\.(com|red)$", parsed.hostname):
-        raise ValueError(f"不是 CivitAI 链接: {parsed.hostname}")
+        raise ValueError(f"Not a CivitAI URL: {parsed.hostname}")
 
     path = parsed.path.rstrip("/")
     query = parse_qs(parsed.query)
@@ -144,7 +144,7 @@ def parse_civitai_input(input_str: str) -> dict:
                 pass
         return {"model_id": model_id, "version_id": version_id}
 
-    raise ValueError(f"无法从链接中提取模型 ID: {text}")
+    raise ValueError(f"Unable to extract model ID from URL: {text}")
 
 
 # ── CivitAI API 调用 ────────────────────────────────────────────────────────
@@ -155,7 +155,7 @@ def fetch_model_info(
     api_key: str = "",
 ) -> dict:
     if not model_id and not version_id:
-        raise ValueError("model_id 或 version_id 至少提供一个")
+        raise ValueError("At least one of model_id or version_id is required")
 
     headers = {}
     if api_key:
@@ -166,11 +166,11 @@ def fetch_model_info(
         try:
             r = http_requests.get(api_url, headers=headers, timeout=30)
             if r.status_code == 404:
-                raise RuntimeError(f"CivitAI 版本 {version_id} 不存在")
+                raise RuntimeError(f"CivitAI version {version_id} not found")
             r.raise_for_status()
             version_data = r.json()
         except http_requests.RequestException as e:
-            raise RuntimeError(f"CivitAI API 请求失败: {e}")
+            raise RuntimeError(f"CivitAI API request failed: {e}")
 
         return _parse_version_response(version_data, api_key)
 
@@ -178,7 +178,7 @@ def fetch_model_info(
     try:
         r = http_requests.get(api_url, headers=headers, timeout=30)
         if r.status_code == 404:
-            raise RuntimeError(f"CivitAI 模型 {model_id} 不存在")
+            raise RuntimeError(f"CivitAI model {model_id} not found")
         r.raise_for_status()
         model_data = r.json()
     except http_requests.RequestException as e:
@@ -186,7 +186,7 @@ def fetch_model_info(
 
     versions = model_data.get("modelVersions", [])
     if not versions:
-        raise RuntimeError(f"模型 {model_id} 没有可用版本")
+        raise RuntimeError(f"Model {model_id} has no available versions")
 
     version_data = versions[0]
     version_data["model"] = {
@@ -217,7 +217,7 @@ def _parse_version_response(version_data: dict, api_key: str = "") -> dict:
 
     selected = select_primary_file(files)
     if not selected:
-        raise RuntimeError("该版本没有可下载的模型文件")
+        raise RuntimeError("No downloadable model files in this version")
 
     download_url = selected.get("downloadUrl", "")
     if not download_url:
@@ -795,7 +795,7 @@ def resolve_civitai_download(
                 f"({', '.join(skipped[:3])}), 没有模型权重。"
                 f"请在版本列表里选择带权重文件的版本。"
             )
-        raise NoDownloadableFiles("该版本没有可下载的模型文件")
+        raise NoDownloadableFiles("No downloadable model files in this version")
 
     first = file_entries[0]
     result = {

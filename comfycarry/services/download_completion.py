@@ -20,8 +20,11 @@ def register_task_file(task):
         words = extract_file_trigger_words(path)
     else:
         info = meta
-        sha256 = meta["sha256"]
+        sha256 = (meta.get("sha256") or "").strip() or _sha256_file(path)
+        if not sha256:
+            raise RuntimeError("SHA256 计算失败")
+        meta["sha256"] = sha256
         words = []
-    category = "auxiliary" if meta.get("is_model") is False else meta["category"]
+    category = "auxiliary" if meta.get("is_model") is False else (meta.get("category") or "other")
     detail = register_downloaded_model(path, category, info, sha256, words)
     meta["local_model_id"] = detail["id"]

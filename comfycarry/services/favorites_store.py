@@ -14,14 +14,15 @@ def list_favorites() -> list[dict]:
     return [_row_to_dict(r) for r in rows]
 
 
-def upsert_favorite(fav: dict) -> None:
-    """created_at 保留首次值 (存在时不覆盖)。
+def upsert_favorite(fav: dict) -> str:
+    """created_at 保留首次值 (存在时不覆盖)，并返回最终生效的 fav_key。
 
     fav 必填字段: model_id。可选: version_id, name, model_type, image_url,
     version_name, base_model, all_versions (list[dict])。
     若 fav_key 缺失则按 model_id / version_id 计算。
     """
     fav_key = _compute_fav_key(fav)
+    fav["fav_key"] = fav_key
     av = fav.get("all_versions")
     if not isinstance(av, list):
         av = []
@@ -55,6 +56,7 @@ def upsert_favorite(fav: dict) -> None:
          all_versions_json,
          now),
     )
+    return fav_key
 
 
 def remove_favorite(fav_key: str) -> bool:

@@ -526,7 +526,7 @@ def api_generate_copy_output_image():
             extension = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "BMP": ".bmp"}[image.format]
     except (UnidentifiedImageError, OSError):
         return _err("invalid_file")
-    target = Path(COMFYUI_DIR) / "input" / f"comfycarry_video_ref_{uuid.uuid4().hex}{extension}"
+    target = Path(COMFYUI_DIR) / "input" / f"comfycarry_input_{uuid.uuid4().hex}{extension}"
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
     return jsonify({"filename": target.name, "width": width, "height": height})
@@ -629,6 +629,7 @@ def api_generate_preprocess():
         return _err("submit_failed", 500, detail=str(e))
 
     prompt_id = result.get("prompt_id", "")
+    bridge.register_task_kind(prompt_id, "preprocess")
     output_filename = f"{output_name}.mp4" if video else f"{output_name}.png"
     output_relpath = f"{subfolder}/{output_filename}"
     if video:
@@ -917,6 +918,7 @@ def api_generate_interrogate():
         return _err("submit_failed", 500, detail=str(e))
 
     prompt_id = result.get("prompt_id", "")
+    bridge.register_task_kind(prompt_id, "interrogate")
     logger.info(f"[generate] 反推提交 prompt_id={prompt_id}")
 
     return jsonify({"prompt_id": prompt_id})
@@ -1028,6 +1030,20 @@ def api_generate_wildcard_folder_create(name):
         expander = get_expander()
         expander.create_folder(name)
         return jsonify({"ok": True})
+    except ValueError as e:
+        return _err("invalid_wildcard_name", detail=str(e))
+
+
+@bp.route("/api/generate/wildcard-folders/<path:name>", methods=["DELETE"])
+def api_generate_wildcard_folder_delete(name):
+    try:
+        expander = get_expander()
+        expander.delete_folder(name)
+        return jsonify({"ok": True})
+    except FileNotFoundError:
+        return _err("folder_not_found", 404, name=name)
+    except OSError:
+        return _err("folder_not_empty", 409, name=name)
     except ValueError as e:
         return _err("invalid_wildcard_name", detail=str(e))
 

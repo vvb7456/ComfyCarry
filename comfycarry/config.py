@@ -31,8 +31,7 @@ try:
 except (ValueError, TypeError):
     MANAGER_PORT = 5000
 
-MEILI_URL = "https://search.civitai.com/multi-search"
-MEILI_BEARER = "8c46eb2508e21db1e9828a97968d91ab1ca1caa5f70a00e88a2ba1e286603b61"
+MEILI_URL = "https://civitai.com/api/search/multi-search"
 
 class FilePathError(ValueError):
     def __init__(self, key: str, **params):

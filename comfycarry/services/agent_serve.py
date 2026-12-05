@@ -177,6 +177,14 @@ def _build_env(port: int, token: str, flask_port: int) -> dict[str, str]:
     env["FLASK_BASE_URL"] = f"http://127.0.0.1:{flask_port}"
     env["AGENT_DATA_DIR"] = str(cfg.WORKSPACE_ROOT / ".Pi_Agent")
     env["WORKSPACE_ROOT"] = ws
+    try:
+        from .managed_tunnel import is_managed
+        if is_managed():
+            env["COMFYCARRY_MANAGED"] = "1"
+        else:
+            env.pop("COMFYCARRY_MANAGED", None)
+    except Exception:
+        env.pop("COMFYCARRY_MANAGED", None)
     # Node.js fetch/http 默认忽略环境变量代理；开启后对齐 curl/Python 行为，同时确保本机回环直连
     env.setdefault("NODE_USE_ENV_PROXY", "1")
     merged_no_proxy = _merge_no_proxy(env.get("NO_PROXY") or env.get("no_proxy"))

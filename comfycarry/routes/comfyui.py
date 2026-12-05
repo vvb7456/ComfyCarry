@@ -200,11 +200,33 @@ def api_comfyui_restart():
     return jsonify({"ok": True})
 
 
+@bp.route("/api/comfyui/free", methods=["POST"])
+def api_comfyui_free():
+    """转发 ComfyUI 原生 /free 接口，卸载缓存模型并释放显存。"""
+    data = request.get_json(silent=True) or {}
+    payload = {
+        "unload_models": bool(data.get("unload_models", True)),
+        "free_memory": bool(data.get("free_memory", True)),
+    }
+    try:
+        resp = requests.post(f"{COMFYUI_URL}/free", json=payload, timeout=15)
+        if resp.status_code >= 400:
+            return _err("free_failed", 502)
+        return jsonify({"ok": True, **payload})
+    except Exception:
+        return _err("unreachable", 502)
+
+
 @bp.route("/api/comfyui/queue")
 def api_comfyui_queue():
     try:
         resp = requests.get(f"{COMFYUI_URL}/queue", timeout=5)
-        return jsonify(resp.json())
+        data = resp.json()
+        if isinstance(data, dict):
+            live = get_bridge().get_live_progress()
+            if live:
+                data["live_progress"] = live
+        return jsonify(data)
     except Exception:
         return jsonify({"queue_running": [], "queue_pending": [],
                         "error_key": "comfyui.err.unreachable",
@@ -307,17 +329,46 @@ def api_comfyui_history():
             if not output_imgs and not filter_prompt_id:
                 continue
             timestamp = 0
+            has_interrupted = False
+            has_error = False
+            error_message = ""
             for msg in status.get("messages", []):
-                if isinstance(msg, list) and len(msg) >= 2:
-                    if msg[0] == "execution_start" and isinstance(msg[1], dict):
-                        timestamp = msg[1].get("timestamp", 0)
-                        break
-            items.append({
+                if not (isinstance(msg, list) and len(msg) >= 2):
+                    continue
+                msg_type = msg[0]
+                msg_payload = msg[1] if isinstance(msg[1], dict) else {}
+                if msg_type == "execution_start":
+                    timestamp = msg_payload.get("timestamp", 0)
+                elif msg_type == "execution_interrupted":
+                    has_interrupted = True
+                elif msg_type == "execution_error":
+                    has_error = True
+                    exc_msg = str(msg_payload.get("exception_message") or "").strip()
+                    node_type = str(msg_payload.get("node_type") or "").strip()
+                    if exc_msg:
+                        error_message = f"{node_type}: {exc_msg}" if node_type else exc_msg
+
+            status_completed = bool(status.get("completed", False))
+            status_str = str(status.get("status_str") or "").lower()
+            if has_interrupted:
+                prompt_status = "interrupted"
+            elif has_error or status_str == "error":
+                prompt_status = "error"
+            elif status_completed:
+                prompt_status = "completed"
+            else:
+                prompt_status = "interrupted" if not images else "completed"
+
+            item = {
                 "prompt_id": pid,
-                "completed": status.get("completed", False),
+                "completed": prompt_status == "completed",
+                "status": prompt_status,
                 "images": images,
                 "timestamp": timestamp,
-            })
+            }
+            if error_message:
+                item["error"] = error_message
+            items.append(item)
         items.sort(key=lambda x: x.get("timestamp", 0), reverse=True)
         return jsonify({"history": items[:limit]})
     except Exception:

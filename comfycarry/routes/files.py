@@ -1,10 +1,12 @@
 from functools import partial
 import base64
+import mimetypes
 import os
 import shutil
+import stat as stat_mod
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 
 # 文件 API 保留物理路径范围检查；根标记本身不扩大软链接的访问范围。
 from ..config import WORKSPACE_ROOT, COMFYUI_DIR, resolve_file_path, FilePathError
@@ -28,6 +30,52 @@ _COMPANION_SUFFIXES = [
     ".png",
     ".webp",
 ]
+
+_MAX_TEXT_READ_BYTES = 10 * 1024 * 1024
+_BINARY_SNIFF_BYTES = 8192
+_MAX_EXISTS_PATHS = 200
+_HTML_MIMETYPES = frozenset({"text/html", "application/xhtml+xml"})
+_HTML_SUFFIXES = frozenset({".html", ".htm", ".xhtml"})
+_EXTRA_MIMETYPES = {
+    ".avif": "image/avif",
+    ".csv": "text/csv",
+    ".flac": "audio/flac",
+    ".json": "application/json",
+    ".m4a": "audio/mp4",
+    ".markdown": "text/markdown",
+    ".md": "text/markdown",
+    ".mkv": "video/x-matroska",
+    ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg",
+    ".mp4": "video/mp4",
+    ".ogg": "audio/ogg",
+    ".pdf": "application/pdf",
+    ".svg": "image/svg+xml",
+    ".tsv": "text/tab-separated-values",
+    ".wav": "audio/wav",
+    ".webm": "video/webm",
+    ".webp": "image/webp",
+    ".yaml": "text/yaml",
+    ".yml": "text/yaml",
+}
+
+
+def _is_rooted_path(raw: str) -> bool:
+    return (
+        raw.startswith("/")
+        or raw == "{workspace}"
+        or raw.startswith("{workspace}/")
+        or raw == "{ComfyUI}"
+        or raw.startswith("{ComfyUI}/")
+    )
+
+
+def _guess_mimetype(target: Path) -> str:
+    suffix = target.suffix.lower()
+    if suffix in _EXTRA_MIMETYPES:
+        return _EXTRA_MIMETYPES[suffix]
+    guessed, _ = mimetypes.guess_type(str(target))
+    return guessed or "application/octet-stream"
 
 
 def _validate_path(
@@ -146,6 +194,97 @@ def api_files_stat():
     })
 
 
+@bp.route("/api/files/raw", methods=["GET", "HEAD"])
+def api_files_raw():
+    raw = request.args.get("path", "")
+    target, err = _validate_path(raw)
+    if err:
+        return _err(err[0], 400, **err[1])
+
+    if not target.is_file():
+        return _err("not_a_file", 404)
+
+    mimetype = _guess_mimetype(target)
+    as_attachment = request.args.get("download", "").lower() in ("1", "true", "yes")
+    try:
+        resp = send_file(
+            target,
+            mimetype=mimetype,
+            as_attachment=as_attachment,
+            download_name=target.name if as_attachment else None,
+            conditional=True,
+            max_age=0,
+        )
+    except OSError as e:
+        return _err("internal", 500, detail=str(e))
+
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    suffix = target.suffix.lower()
+    if mimetype in _HTML_MIMETYPES or suffix in _HTML_SUFFIXES:
+        resp.headers["Content-Security-Policy"] = "sandbox allow-scripts"
+    elif mimetype == "image/svg+xml" or suffix == ".svg":
+        resp.headers["Content-Security-Policy"] = "sandbox"
+    return resp
+
+
+@bp.route("/api/files/exists", methods=["POST"])
+def api_files_exists():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _err("invalid_payload", 400)
+
+    raw_paths = data.get("paths")
+    if not isinstance(raw_paths, list):
+        return _err("path_required", 400)
+    if len(raw_paths) > _MAX_EXISTS_PATHS:
+        return _err("too_many_paths", 400, max=_MAX_EXISTS_PATHS)
+
+    base_dir_raw = data.get("base_dir")
+    resolved_base = WORKSPACE_ROOT
+    if isinstance(base_dir_raw, str) and base_dir_raw.strip():
+        base_candidate = base_dir_raw.strip()
+        base_lookup = base_candidate if _is_rooted_path(base_candidate) else str(WORKSPACE_ROOT / base_candidate)
+        base_target, err = _validate_path(base_lookup, allow_root=True)
+        if err or base_target is None:
+            return _err(err[0], 400, **err[1])
+        resolved_base = base_target.parent if base_target.is_file() else base_target
+
+    results: dict[str, dict] = {}
+    for item in raw_paths:
+        if not isinstance(item, str):
+            continue
+        candidate = item.strip()
+        if not candidate or "\x00" in candidate:
+            results[item] = {"exists": False}
+            continue
+
+        lookup_raw = candidate if _is_rooted_path(candidate) else str(resolved_base / candidate)
+        target, err = _validate_path(lookup_raw, allow_root=True)
+        if err or target is None:
+            results[item] = {"exists": False}
+            continue
+
+        try:
+            st = target.stat()
+        except OSError:
+            results[item] = {"exists": False}
+            continue
+
+        is_file = stat_mod.S_ISREG(st.st_mode)
+        results[item] = {
+            "exists": True,
+            "resolved": str(target),
+            "is_file": is_file,
+            "size": st.st_size if is_file else 0,
+            "mtime": st.st_mtime,
+        }
+
+    return jsonify({
+        "ok": True,
+        "results": results,
+    })
+
+
 @bp.route("/api/files", methods=["GET"])
 def api_files_read():
     raw = request.args.get("path", "")
@@ -156,9 +295,11 @@ def api_files_read():
     if not target.is_file():
         return _err("not_a_file", 404)
 
-    size = target.stat().st_size
-    if size > 10 * 1024 * 1024:
-        return _err("file_too_large", 413, size=size, max=10 * 1024 * 1024)
+    st = target.stat()
+    size = st.st_size
+    mtime = st.st_mtime
+    if size > _MAX_TEXT_READ_BYTES:
+        return _err("file_too_large", 413, size=size, max=_MAX_TEXT_READ_BYTES)
 
     is_binary = request.args.get("binary", "").lower() in ("1", "true", "yes")
 
@@ -166,20 +307,47 @@ def api_files_read():
         if is_binary:
             data = target.read_bytes()
             return jsonify({
+                "ok": True,
                 "content_base64": base64.b64encode(data).decode("ascii"),
                 "size": size,
+                "mtime": mtime,
                 "path": str(target),
             })
-        else:
-            encoding = request.args.get("encoding", "utf-8")
-            content = target.read_text(encoding=encoding)
+
+        encoding = request.args.get("encoding", "utf-8")
+        with target.open("rb") as f:
+            head = f.read(_BINARY_SNIFF_BYTES)
+            if b"\x00" in head:
+                return jsonify({
+                    "ok": True,
+                    "is_binary": True,
+                    "path": str(target),
+                    "size": size,
+                    "mtime": mtime,
+                })
+            raw_bytes = head + f.read()
+
+        try:
+            content = raw_bytes.decode(encoding)
+        except UnicodeDecodeError:
             return jsonify({
-                "content": content,
-                "size": size,
+                "ok": True,
+                "is_binary": True,
                 "path": str(target),
+                "size": size,
+                "mtime": mtime,
             })
-    except UnicodeDecodeError:
-        return _err("cannot_decode", 422)
+        except LookupError as e:
+            return _err("encoding_error", 400, detail=str(e))
+
+        return jsonify({
+            "ok": True,
+            "is_binary": False,
+            "content": content,
+            "size": size,
+            "mtime": mtime,
+            "path": str(target),
+        })
     except OSError as e:
         return _err("internal", 500, detail=str(e))
 

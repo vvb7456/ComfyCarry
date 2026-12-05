@@ -13,12 +13,16 @@ from copy import deepcopy
 from functools import partial
 import json
 import logging
+import os
+from pathlib import Path
 import re
 import secrets
+import shutil
 import threading
 from urllib.parse import quote
+import uuid
 
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, jsonify, request, send_file
 import requests
 from requests.adapters import HTTPAdapter
 
@@ -1190,6 +1194,11 @@ def api_agent_prompts():
     return _proxy_request("/prompts", method="GET", timeout=(5.0, 15.0))
 
 
+@bp.route("/api/agent/agents-md", methods=["GET", "PUT"])
+def api_agent_agents_md():
+    return _proxy_request("/agents-md", timeout=(5.0, 15.0))
+
+
 @bp.route("/api/agent/tools", methods=["GET"])
 def api_agent_tools():
     return _proxy_request("/tools", method="GET", timeout=(5.0, 15.0))
@@ -1235,6 +1244,11 @@ def api_agent_session_runs(session_id: str):
     )
 
 
+@bp.route("/api/agent/events", methods=["GET"])
+def api_agent_global_events():
+    return _proxy_request("/events", method="GET", allow_sse=True)
+
+
 @bp.route("/api/agent/sessions/<session_id>/events", methods=["GET"])
 def api_agent_session_events(session_id: str):
     return _proxy_request(
@@ -1272,6 +1286,33 @@ def api_agent_session_queue_clear(session_id: str):
     )
 
 
+@bp.route("/api/agent/sessions/<session_id>/tasks", methods=["GET"])
+def api_agent_session_tasks(session_id: str):
+    return _proxy_request(
+        f"/sessions/{quote(session_id, safe='')}/tasks",
+        method="GET",
+        timeout=(5.0, 15.0),
+    )
+
+
+@bp.route("/api/agent/tasks/<task_id>", methods=["GET"])
+def api_agent_task_detail(task_id: str):
+    return _proxy_request(
+        f"/tasks/{quote(task_id, safe='')}",
+        method="GET",
+        timeout=(5.0, 15.0),
+    )
+
+
+@bp.route("/api/agent/tasks/<task_id>/cancel", methods=["POST"])
+def api_agent_task_cancel(task_id: str):
+    return _proxy_request(
+        f"/tasks/{quote(task_id, safe='')}/cancel",
+        method="POST",
+        timeout=(5.0, 20.0),
+    )
+
+
 @bp.route("/api/agent/tool-results/<call_id>", methods=["POST"])
 def api_agent_tool_results(call_id: str):
     return _proxy_request(f"/tool-results/{quote(call_id, safe='')}", method="POST")
@@ -1280,3 +1321,130 @@ def api_agent_tool_results(call_id: str):
 @bp.route("/api/agent/confirmations/<call_id>", methods=["POST"])
 def api_agent_confirmations(call_id: str):
     return _proxy_request(f"/confirmations/{quote(call_id, safe='')}", method="POST")
+
+
+@bp.route("/api/agent/questions/<call_id>", methods=["POST"])
+def api_agent_questions(call_id: str):
+    return _proxy_request(f"/questions/{quote(call_id, safe='')}", method="POST")
+
+
+# ── Agent 独立聊天附件目录（.Pi_Agent/attachments，避免污染 ComfyUI input/） ──
+
+_ATTACHMENT_ALLOWED_MIME = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+}
+_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+_ATTACHMENT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _agent_attachments_dir() -> Path:
+    d = (cfg.WORKSPACE_ROOT / ".Pi_Agent" / "attachments").resolve()
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _resolve_attachment_file(filename: str) -> Path | None:
+    clean = (filename or "").strip()
+    if not clean or "/" in clean or "\\" in clean or ".." in clean or not _ATTACHMENT_NAME_RE.match(clean):
+        return None
+    root = _agent_attachments_dir()
+    target = (root / clean).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return None
+    return target
+
+
+@bp.route("/api/agent/attachments", methods=["POST"])
+def api_agent_attachments_upload():
+    file = request.files.get("file")
+    if file is None or not file.filename:
+        return _err("invalid_attachment", 400)
+    mime = (file.mimetype or "").split(";")[0].strip().lower()
+    if mime not in _ATTACHMENT_ALLOWED_MIME:
+        return jsonify(ok=False, error=f"Unsupported image type: {mime or 'unknown'}"), 400
+
+    raw = file.read(_ATTACHMENT_MAX_BYTES + 1)
+    if len(raw) == 0:
+        return jsonify(ok=False, error="Empty image file"), 400
+    if len(raw) > _ATTACHMENT_MAX_BYTES:
+        return jsonify(ok=False, error="Image exceeds 20 MB limit"), 413
+
+    width = None
+    height = None
+    ext = _ATTACHMENT_ALLOWED_MIME[mime]
+    try:
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(BytesIO(raw)) as im:
+            im.verify()
+        with Image.open(BytesIO(raw)) as im:
+            width, height = im.size
+            fmt = (im.format or "").upper()
+            if fmt == "PNG":
+                ext, mime = ".png", "image/png"
+            elif fmt == "JPEG":
+                ext, mime = ".jpg", "image/jpeg"
+            elif fmt == "WEBP":
+                ext, mime = ".webp", "image/webp"
+            elif fmt == "BMP":
+                ext, mime = ".bmp", "image/bmp"
+    except Exception:
+        return jsonify(ok=False, error="Invalid or corrupted image file"), 400
+
+    out_name = f"att_{uuid.uuid4().hex[:12]}{ext}"
+    target = _agent_attachments_dir() / out_name
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(raw)
+    os.replace(tmp, target)
+
+    return jsonify(
+        ok=True,
+        filename=out_name,
+        mime_type=mime,
+        **(dict(width=width, height=height) if width and height else {}),
+    ), 201
+
+
+@bp.route("/api/agent/attachments/<path:filename>", methods=["GET"])
+def api_agent_attachments_get(filename: str):
+    target = _resolve_attachment_file(filename)
+    if target is None or not target.is_file():
+        return jsonify(ok=False, error="Attachment not found"), 404
+    return send_file(target, max_age=86400)
+
+
+@bp.route("/api/agent/attachments/<path:filename>/copy-to-input", methods=["POST"])
+def api_agent_attachments_copy_to_input(filename: str):
+    src = _resolve_attachment_file(filename)
+    if src is None or not src.is_file():
+        return jsonify(ok=False, error="Attachment not found"), 404
+
+    input_dir = Path(cfg.COMFYUI_DIR) / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    ext = src.suffix.lower() or ".png"
+    dst_name = f"comfycarry_agent_{uuid.uuid4().hex[:10]}{ext}"
+    dst = input_dir / dst_name
+    shutil.copy2(src, dst)
+
+    width = None
+    height = None
+    try:
+        from PIL import Image
+
+        with Image.open(dst) as im:
+            width, height = im.size
+    except Exception:
+        pass
+
+    return jsonify(
+        ok=True,
+        filename=dst_name,
+        **(dict(width=width, height=height) if width and height else {}),
+    )

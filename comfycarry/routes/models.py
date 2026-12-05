@@ -18,7 +18,6 @@ from flask import Blueprint, Response, jsonify, request, send_file
 
 from ..config import (
     COMFYUI_DIR,
-    MEILI_BEARER,
     MEILI_URL,
     MODEL_DIRS,
     WORKSPACE_ROOT,
@@ -38,7 +37,8 @@ _err = partial(api_err, "models")
 # 与前端引导空态同一语义: 无 key 一律拒绝, 不做匿名降级。
 @bp.route("/api/civitai/search", methods=["POST"])
 def proxy_search():
-    if not _get_api_key():
+    api_key = _get_api_key()
+    if not api_key:
         return _err("civitai_key_required", 403)
     try:
         data = request.get_json(force=True, silent=True)
@@ -47,15 +47,15 @@ def proxy_search():
 
         headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {MEILI_BEARER}",
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "ComfyCarry/1.0",
         }
 
         # 30s 而非 10s: Civitai 的 Meilisearch 实测会间歇性慢到 9~15s
         # (2026-07-28 实测 /health 单次 14.5s), 10s 卡在临界点, 一半请求超时。
         resp = requests.post(MEILI_URL, headers=headers, json=data, timeout=30)
-        if resp.status_code == 401:
-            return _err("search_unavailable", 502, detail="HTTP 401")
+        if resp.status_code in (401, 403):
+            return _err("search_unavailable", 502, detail=f"HTTP {resp.status_code}")
         return Response(resp.content, status=resp.status_code, mimetype="application/json")
     except requests.Timeout:
         # 504 而非 500 —— 是上游慢, 不是本服务出错。前端据此给出可重试的提示。

@@ -2434,7 +2434,7 @@ def build_wan22_workflow(params: dict, variant: str = "t2v") -> dict:
     返回值: ComfyUI /prompt API 所需的 prompt dict
     """
     if variant not in ("t2v", "i2v", "5b"):
-        raise ValueError(f"不支持的 variant: {variant!r}, 应为 t2v/i2v/5b")
+        raise ValueError(f"Unsupported variant: {variant!r} (expected t2v/i2v/5b)")
 
     b = WorkflowBuilder()
 
@@ -2723,7 +2723,7 @@ def build_minimax_h3_workflow(params: dict, variant: str = "i2v") -> dict:
     返回值: ComfyUI /prompt API 所需的 prompt dict
     """
     if variant not in ("t2v", "i2v"):
-        raise ValueError(f"不支持的 variant: {variant!r}, 应为 t2v/i2v")
+        raise ValueError(f"Unsupported variant: {variant!r} (expected t2v/i2v)")
 
     b, clip_node, vae_node, audio_vae_node, unet_node, length, width, height, seed, steps = \
         _h3_shared_setup(params)
@@ -2786,7 +2786,7 @@ def build_minimax_h3_ref_workflow(params: dict) -> dict:
     """
     refs = params.get("refs") or []
     if not refs:
-        raise ValueError("refs 不能为空")
+        raise ValueError("refs must not be empty")
 
     b, clip_node, vae_node, audio_vae_node, unet_node, length, width, height, seed, steps = \
         _h3_shared_setup(params)
@@ -2806,7 +2806,7 @@ def build_minimax_h3_ref_workflow(params: dict) -> dict:
         elif rtype == "audio":
             audio_refs.append(b.add_load_audio(name))
         else:
-            raise ValueError(f"不支持的 ref type: {rtype!r}")
+            raise ValueError(f"Unsupported ref type: {rtype!r}")
 
     cond_latent = b.add_minimax_h3_reference_to_video(
         (clip_node, 0), (vae_node, 0), (audio_vae_node, 0),
@@ -2872,7 +2872,7 @@ def build_preprocess_workflow(params: dict) -> dict:
     elif pp_type == "lineart":
         processed = b.add_lineart_preprocessor(load_img, resolution=resolution, anime=bool(params.get("lineart_anime")))
     else:
-        raise ValueError(f"不支持的预处理类型: {pp_type}")
+        raise ValueError(f"Unsupported preprocessor type: {pp_type}")
 
     if params.get("video"):
         # 沿用源帧率保存，控制视频的动作时间与原片一致。

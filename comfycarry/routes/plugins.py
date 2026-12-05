@@ -33,12 +33,35 @@ def _cm_post(path, json_data=None, text_data=None, timeout=30):
             r = requests.post(f"{COMFYUI_URL}{path}", data=text_data,
                               headers={"Content-Type": "text/plain"}, timeout=timeout)
         else:
-            r = requests.post(f"{COMFYUI_URL}{path}", json=json_data, timeout=timeout)
+            r = requests.post(
+                f"{COMFYUI_URL}{path}",
+                json={} if json_data is None else json_data,
+                timeout=timeout,
+            )
         return r
     except requests.exceptions.ConnectionError:
         return None
     except Exception:
         return None
+
+
+def _start_plugin_queue():
+    r = _cm_post("/manager/queue/start")
+    if r is None:
+        return _err("no_comfyui", 502)
+    if r.status_code not in (200, 201):
+        return _err("action_failed", _safe_upstream_code(r.status_code), code=r.status_code)
+    return None
+
+
+def _ensure_manager_node_index():
+    """Populate ComfyUI-Manager's in-memory active_nodes from local cache before queue ops.
+
+    On boot, Manager's startup task wipes active_nodes before awaiting a slow remote
+    ComfyRegistry fetch (1-3 min); uninstall/update/disable/enable during that window
+    silently skip unless reload('cache') has run.
+    """
+    _cm_get("/customnode/getlist", params={"mode": "cache"}, timeout=15)
 
 
 # 响应文案 —— 一律 key + params, 由前端翻译 (i18n/locales/*/plugins.json)
@@ -186,12 +209,15 @@ def api_plugins_install():
         payload["files"] = data["files"]
     elif version == "unknown":
         return _err("unknown_needs_files", 400)
+    _ensure_manager_node_index()
     r = _cm_post("/manager/queue/install", json_data=payload)
     if r is None:
         return _err("no_comfyui", 502)
     if r.status_code not in (200, 201):
         return _err("install_failed", _safe_upstream_code(r.status_code), code=r.status_code)
-    _cm_post("/manager/queue/start")
+    start_err = _start_plugin_queue()
+    if start_err is not None:
+        return start_err
     from ..services.cloud_backup import record_plugin_repo
     record_plugin_repo(plugin_id=plugin_id, repo_url=data.get("repository", ""), files=data.get("files"))
     return _ok()
@@ -210,12 +236,15 @@ def api_plugins_uninstall():
     }
     if data.get("files"):
         payload["files"] = data["files"]
+    _ensure_manager_node_index()
     r = _cm_post("/manager/queue/uninstall", json_data=payload)
     if r is None:
         return _err("no_comfyui", 502)
     if r.status_code not in (200, 201):
         return _err("uninstall_failed", _safe_upstream_code(r.status_code), code=r.status_code)
-    _cm_post("/manager/queue/start")
+    start_err = _start_plugin_queue()
+    if start_err is not None:
+        return start_err
     from ..services.cloud_backup import remove_plugin_record
     remove_plugin_record(plugin_id=plugin_id, files=data.get("files"))
     return _ok()
@@ -227,17 +256,26 @@ def api_plugins_update():
     plugin_id = data.get("id", "").strip()
     if not plugin_id:
         return _err("missing_id", 400)
+    version = data.get("version", "unknown")
     payload = {
         "id": plugin_id,
-        "version": data.get("version", "unknown"),
+        "version": version,
         "ui_id": data.get("ui_id") or f"dash-{int(time.time())}",
     }
+    # Manager 的 update 处理器在 version=="unknown" 时同样依赖 files[0] 推导目录名
+    if data.get("files"):
+        payload["files"] = data["files"]
+    elif version == "unknown":
+        return _err("unknown_needs_files", 400)
+    _ensure_manager_node_index()
     r = _cm_post("/manager/queue/update", json_data=payload)
     if r is None:
         return _err("no_comfyui", 502)
     if r.status_code not in (200, 201):
         return _err("update_failed", _safe_upstream_code(r.status_code), code=r.status_code)
-    _cm_post("/manager/queue/start")
+    start_err = _start_plugin_queue()
+    if start_err is not None:
+        return start_err
     return _ok()
 
 
@@ -259,12 +297,15 @@ def api_plugins_disable():
         payload["files"] = data["files"]
     elif version == "unknown":
         return _err("unknown_needs_files", 400)
+    _ensure_manager_node_index()
     r = _cm_post("/manager/queue/disable", json_data=payload)
     if r is None:
         return _err("no_comfyui", 502)
     if r.status_code not in (200, 201):
         return _err("action_failed", _safe_upstream_code(r.status_code), code=r.status_code)
-    _cm_post("/manager/queue/start")
+    start_err = _start_plugin_queue()
+    if start_err is not None:
+        return start_err
     return _ok()
 
 
@@ -281,25 +322,31 @@ def api_plugins_enable():
     if not plugin_id:
         return _err("missing_id", 400)
     version = data.get("version", "unknown")
+    default_selected = "unknown" if version == "unknown" else ("nightly" if version == "nightly" else "latest")
     payload = {
         "id": plugin_id,
         "version": version,
-        "selected_version": data.get("selected_version", "latest"),
+        "selected_version": data.get("selected_version") or default_selected,
         "channel": "default",
         "mode": "remote",
         "ui_id": data.get("ui_id") or f"dash-{int(time.time())}",
         "skip_post_install": True,
     }
+    if data.get("repository"):
+        payload["repository"] = data["repository"]
     if data.get("files"):
         payload["files"] = data["files"]
     elif version == "unknown":
         return _err("unknown_needs_files", 400)
+    _ensure_manager_node_index()
     r = _cm_post("/manager/queue/install", json_data=payload)
     if r is None:
         return _err("no_comfyui", 502)
     if r.status_code not in (200, 201):
         return _err("action_failed", _safe_upstream_code(r.status_code), code=r.status_code)
-    _cm_post("/manager/queue/start")
+    start_err = _start_plugin_queue()
+    if start_err is not None:
+        return start_err
     return _ok()
 
 
@@ -329,7 +376,9 @@ def api_plugins_install_git():
         return _err("no_comfyui", 502)
     if r.status_code not in (200, 201):
         return _err("install_failed", _safe_upstream_code(r.status_code), code=r.status_code)
-    _cm_post("/manager/queue/start")
+    start_err = _start_plugin_queue()
+    if start_err is not None:
+        return start_err
     from ..services.cloud_backup import record_plugin_repo
     record_plugin_repo(repo_url=url, files=[url])
     return _ok()

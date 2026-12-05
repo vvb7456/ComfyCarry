@@ -48,10 +48,41 @@ class ComfyWSBridge:
         self._last_progress = None
         self._exec_info = None
         self._preprocess_outputs = {}
+        self._prompt_kinds = {}
 
     @property
     def client_id(self):
         return self._client_id
+
+    def get_live_progress(self):
+        """返回当前正在执行的 prompt 节点与采样步进快照（无活跃执行时返回 None）。"""
+        with self._lock:
+            exec_info = dict(self._exec_info) if self._exec_info else None
+            prog = dict(self._last_progress) if self._last_progress else None
+        if not exec_info and not prog:
+            return None
+        out = {}
+        if exec_info:
+            pid = exec_info.get("prompt_id") or ""
+            cur_node = exec_info.get("current_node")
+            node_names = exec_info.get("node_names") or {}
+            start_time = exec_info.get("start_time")
+            out["prompt_id"] = pid
+            if cur_node:
+                out["current_node"] = cur_node
+                if cur_node in node_names:
+                    out["class_type"] = node_names[cur_node]
+            if isinstance(start_time, (int, float)):
+                out["elapsed_s"] = round(max(0.0, time.time() - start_time), 1)
+        if prog:
+            if not out.get("prompt_id") and prog.get("prompt_id"):
+                out["prompt_id"] = prog["prompt_id"]
+            out["progress"] = {
+                "value": prog.get("value", 0),
+                "max": prog.get("max", 0),
+                "percent": prog.get("percent", 0),
+            }
+        return out or None
 
     def start(self):
         if self._running:
@@ -62,6 +93,20 @@ class ComfyWSBridge:
 
     def register_preprocess_output(self, prompt_id, filename):
         self._preprocess_outputs[prompt_id] = Path(COMFYUI_DIR) / "input" / filename
+
+    def register_task_kind(self, prompt_id, kind):
+        if not prompt_id or not kind:
+            return
+        with self._lock:
+            self._prompt_kinds[prompt_id] = kind
+            while len(self._prompt_kinds) > 256:
+                self._prompt_kinds.pop(next(iter(self._prompt_kinds)))
+
+    def _get_task_kind(self, prompt_id, *, pop=False):
+        if not prompt_id:
+            return None
+        with self._lock:
+            return self._prompt_kinds.pop(prompt_id, None) if pop else self._prompt_kinds.get(prompt_id)
 
     def _archive_preprocess_output(self, data):
         prompt_id = data.get("prompt_id")
@@ -216,11 +261,15 @@ class ComfyWSBridge:
                     "node_names": node_names,
                 }
                 self._last_progress = None
-                self._broadcast({"type": "execution_start", "data": {
+                task_kind = self._get_task_kind(prompt_id)
+                start_payload = {
                     "prompt_id": prompt_id,
                     "start_time": self._exec_info["start_time"],
                     "node_names": node_names,
-                }})
+                }
+                if task_kind:
+                    start_payload["task_kind"] = task_kind
+                self._broadcast({"type": "execution_start", "data": start_payload})
 
             elif msg_type == "execution_cached":
                 cached_nodes = msg_data.get("nodes", [])
@@ -238,10 +287,15 @@ class ComfyWSBridge:
                     # node=None → 当前 prompt 执行完成
                     if self._exec_info:
                         elapsed = time.time() - self._exec_info.get("start_time", time.time())
-                        self._broadcast({"type": "execution_done", "data": {
-                            "prompt_id": msg_data.get("prompt_id"),
+                        prompt_id = msg_data.get("prompt_id")
+                        task_kind = self._get_task_kind(prompt_id, pop=True)
+                        done_payload = {
+                            "prompt_id": prompt_id,
                             "elapsed": round(elapsed, 1),
-                        }})
+                        }
+                        if task_kind:
+                            done_payload["task_kind"] = task_kind
+                        self._broadcast({"type": "execution_done", "data": done_payload})
                         self._exec_info = None
                         self._last_progress = None
                 else:
@@ -296,27 +350,42 @@ class ComfyWSBridge:
             elif msg_type == "execution_success":
                 if self._exec_info:
                     elapsed = time.time() - self._exec_info.get("start_time", time.time())
-                    self._broadcast({"type": "execution_done", "data": {
-                        "prompt_id": msg_data.get("prompt_id"),
+                    prompt_id = msg_data.get("prompt_id")
+                    task_kind = self._get_task_kind(prompt_id, pop=True)
+                    done_payload = {
+                        "prompt_id": prompt_id,
                         "elapsed": round(elapsed, 1),
-                    }})
+                    }
+                    if task_kind:
+                        done_payload["task_kind"] = task_kind
+                    self._broadcast({"type": "execution_done", "data": done_payload})
                     self._exec_info = None  # 置 None 防止 executing(node=None) 再次触发
                     self._last_progress = None
 
             elif msg_type == "execution_error":
-                self._preprocess_outputs.pop(msg_data.get("prompt_id"), None)
-                self._broadcast({"type": "execution_error", "data": {
-                    "prompt_id": msg_data.get("prompt_id"),
+                prompt_id = msg_data.get("prompt_id")
+                self._preprocess_outputs.pop(prompt_id, None)
+                task_kind = self._get_task_kind(prompt_id, pop=True)
+                err_payload = {
+                    "prompt_id": prompt_id,
                     "node_id": msg_data.get("node_id"),
                     "node_type": msg_data.get("node_type"),
                     "exception_message": msg_data.get("exception_message", ""),
-                }})
+                }
+                if task_kind:
+                    err_payload["task_kind"] = task_kind
+                self._broadcast({"type": "execution_error", "data": err_payload})
                 self._exec_info = None
                 self._last_progress = None
 
             elif msg_type == "execution_interrupted":
-                self._preprocess_outputs.pop(msg_data.get("prompt_id"), None)
-                self._broadcast({"type": "execution_interrupted", "data": msg_data})
+                prompt_id = msg_data.get("prompt_id")
+                self._preprocess_outputs.pop(prompt_id, None)
+                task_kind = self._get_task_kind(prompt_id, pop=True)
+                intr_payload = dict(msg_data) if isinstance(msg_data, dict) else {"prompt_id": prompt_id}
+                if task_kind:
+                    intr_payload["task_kind"] = task_kind
+                self._broadcast({"type": "execution_interrupted", "data": intr_payload})
                 self._exec_info = None
                 self._last_progress = None
 

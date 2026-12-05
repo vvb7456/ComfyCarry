@@ -75,8 +75,10 @@ def api_favorites_create():
     fav = _normalize_fav(data)
     if not fav["model_id"]:
         return _err("fav_model_id_required")
-    store.upsert_favorite(fav)
-    return jsonify({"ok": True, "favorite": fav}), 201
+    fav_key = store.upsert_favorite(fav)
+    if fav_key:
+        fav["fav_key"] = fav_key
+    return jsonify({"ok": True, "fav_key": fav.get("fav_key", ""), "favorite": fav}), 201
 
 
 @bp.route("/api/favorites/bulk", methods=["POST"])

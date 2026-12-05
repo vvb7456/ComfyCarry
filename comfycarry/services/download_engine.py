@@ -422,6 +422,10 @@ class DownloadEngine:
                     self._rpc_call("aria2.remove", [gid])
                 except Exception as e:
                     logger.warning(f"[download_engine] 取消 RPC 调用失败: {e}")
+            try:
+                self._rpc_call("aria2.removeDownloadResult", [gid])
+            except Exception:
+                pass
 
         with self._lock:
             # 仅在任务仍处于可取消状态时标记 — 防止覆盖 poll 线程已设置的终态
@@ -430,6 +434,9 @@ class DownloadEngine:
                 old_status = task.status
                 task.status = DownloadStatus.CANCELLED
                 task.completed_at = time.time()
+            elif not task.completion_in_progress and task.status == DownloadStatus.CANCELLED:
+                # 轮询线程在 forceRemove 返回前已抢先看到 removed 并完成状态更新与清理
+                return True
             else:
                 return False
 
@@ -461,6 +468,8 @@ class DownloadEngine:
                 return False
 
         with self._lock:
+            if not task.completion_in_progress and task.status == DownloadStatus.PAUSED:
+                return True
             if (task.completion_in_progress
                     or task.status not in (DownloadStatus.QUEUED, DownloadStatus.ACTIVE)):
                 return False
@@ -487,6 +496,8 @@ class DownloadEngine:
                 return False
 
         with self._lock:
+            if not task.completion_in_progress and task.status == DownloadStatus.ACTIVE:
+                return True
             if task.completion_in_progress or task.status != DownloadStatus.PAUSED:
                 return False
             old_status = task.status
@@ -523,10 +534,10 @@ class DownloadEngine:
                 self._tasks[task.download_id] = task
         return len(rows)
 
-    def check_file(self, save_dir: str, filename: str) -> dict:
+    def check_file(self, save_dir: str, filename: str, *, search_subdirs: bool = False) -> dict:
         """
         检查文件是否存在 + 是否有活跃下载.
-        Returns: {installed: bool, downloading: bool, download_id: str|None}
+        Returns: {installed: bool, downloading: bool, download_id: str|None, path?: str}
         """
         from ..config import resolve_file_path
         save_dir = os.path.realpath(resolve_file_path(save_dir))
@@ -536,6 +547,7 @@ class DownloadEngine:
 
         downloading = False
         active_id = None
+        matched_path = dest
         with self._lock:
             for task in self._tasks.values():
                 if (task.save_dir == save_dir and task.filename == filename
@@ -547,10 +559,42 @@ class DownloadEngine:
         # 文件存在 + 无活跃下载 + 无 .aria2 控制文件 = 已安装
         installed = file_exists and not downloading and not aria2_partial
 
+        # CivitAI 等来源常将文件放入 <model_type>/<base_model>/<filename> 子目录:
+        # 仅当调用方按分类目录+文件名查询且顶层未命中时，有限深度向下匹配。
+        if search_subdirs and not installed and not downloading and os.path.isdir(save_dir):
+            prefix = save_dir + os.sep
+            with self._lock:
+                for task in self._tasks.values():
+                    if (task.filename == filename
+                            and task.save_dir.startswith(prefix)
+                            and task.status in (DownloadStatus.QUEUED, DownloadStatus.ACTIVE, DownloadStatus.PAUSED)):
+                        downloading = True
+                        active_id = task.download_id
+                        matched_path = os.path.join(task.save_dir, filename)
+                        break
+
+            if not downloading:
+                base_depth = save_dir.rstrip(os.sep).count(os.sep)
+                for root, dirs, files in os.walk(save_dir):
+                    depth = root.rstrip(os.sep).count(os.sep) - base_depth
+                    if depth >= 3:
+                        dirs[:] = []
+                    if root == save_dir:
+                        continue
+                    if filename in files:
+                        cand = os.path.join(root, filename)
+                        if (os.path.isfile(cand)
+                                and os.path.getsize(cand) > 0
+                                and not os.path.isfile(cand + ".aria2")):
+                            installed = True
+                            matched_path = os.path.realpath(cand)
+                            break
+
         return {
             "installed": installed,
             "downloading": downloading,
             "download_id": active_id,
+            "path": os.path.realpath(matched_path),
         }
 
     def check_files(self, file_specs: list[dict]) -> list[dict]:
@@ -718,6 +762,7 @@ class DownloadEngine:
         completed = int(status.get("completedLength", 0))
         speed = int(status.get("downloadSpeed", 0))
         fire_complete = False
+        need_cleanup = False
         old_status = None
 
         with self._lock:
@@ -761,15 +806,20 @@ class DownloadEngine:
                 # CivitAI 下载失败 — 追加友好提示
                 if task.meta.get("source") == "civitai":
                     if "status=403" in error_msg or error_code == "24":
-                        task.error += " — 该模型可能为 Early Access 付费模型，或需要在设置页配置 CivitAI API Key"
+                        task.error += " — 该模型可能为 Early Access 付费模型，或需要在「模型 → CivitAI → 设置」中配置 CivitAI API Key"
                     elif "status=401" in error_msg:
-                        task.error += " — 请在设置页配置 CivitAI API Key 后重试"
+                        task.error += " — 请在「模型 → CivitAI → 设置」中配置 CivitAI API Key 后重试"
                 task.completed_at = time.time()
-                self._cleanup_partial(task)
+                need_cleanup = True
             elif aria2_status == "removed":
                 if task.status != DownloadStatus.CANCELLED:
                     task.status = DownloadStatus.CANCELLED
                     task.completed_at = time.time()
+                    need_cleanup = True
+
+        # 磁盘清理（含短重试）在 lock 外执行，避免阻塞其他线程查询任务状态
+        if need_cleanup:
+            self._cleanup_partial(task)
 
         # 完成回调先登记业务数据，再向监听器广播终态。
         if fire_complete:
@@ -801,13 +851,21 @@ class DownloadEngine:
     def _cleanup_partial(self, task: DownloadTask):
         dest = os.path.join(task.save_dir, task.filename)
         aria2_file = dest + ".aria2"
-        for f in (dest, aria2_file):
-            try:
-                if os.path.isfile(f):
-                    os.remove(f)
-                    logger.debug(f"[download_engine] 已清理: {f}")
-            except OSError:
-                pass
+        # aria2 forceRemove 停止写入控制文件存在短暂异步延迟，短重试确保 .aria2 清理干净
+        for attempt in range(4):
+            removed_any = False
+            for f in (dest, aria2_file):
+                try:
+                    if os.path.isfile(f):
+                        os.remove(f)
+                        removed_any = True
+                        logger.debug(f"[download_engine] 已清理: {f}")
+                except OSError:
+                    pass
+            if not os.path.isfile(dest) and not os.path.isfile(aria2_file):
+                if attempt > 0 or not removed_any:
+                    break
+            time.sleep(0.12)
 
 
 _engine: DownloadEngine | None = None

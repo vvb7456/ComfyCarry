@@ -40,8 +40,15 @@ def _check_file_spec(engine, spec: dict) -> dict:
     save_dir = _resolve_check_save_dir(spec)
     if not save_dir:
         return {"installed": False, "downloading": False, "download_id": None}
-    return {**engine.check_file(save_dir, filename),
-            "path": os.path.realpath(os.path.join(save_dir, filename))}
+    models_root = os.path.realpath(os.path.join(COMFYUI_DIR, "models"))
+    real_save_dir = os.path.realpath(save_dir)
+    search_subdirs = (
+        not spec.get("path")
+        and (real_save_dir == models_root or real_save_dir.startswith(models_root + os.sep))
+    )
+    res = engine.check_file(save_dir, filename, search_subdirs=search_subdirs)
+    res.setdefault("path", os.path.realpath(os.path.join(save_dir, filename)))
+    return res
 
 
 _events_wired = False

@@ -39,7 +39,7 @@ class PromptExpander:
         template = template.strip()
 
         if len(template) > MAX_TEMPLATE_LENGTH:
-            raise ValueError(f"提示词模板过长 ({len(template)} > {MAX_TEMPLATE_LENGTH})")
+            raise ValueError(f"Prompt template exceeds max length ({len(template)} > {MAX_TEMPLATE_LENGTH})")
 
         actual_seed = seed if seed >= 0 else None
         generator = RandomPromptGenerator(
@@ -83,12 +83,16 @@ class PromptExpander:
                         )
                     except Exception:
                         pass
+                try:
+                    size = f.stat().st_size
+                except FileNotFoundError:
+                    continue
                 wildcards.append({
                     "name": name,
                     "file": str(rel),
                     "format": f.suffix[1:],
                     "entries": line_count,
-                    "size": f.stat().st_size,
+                    "size": size,
                 })
         return wildcards
 
@@ -132,6 +136,18 @@ class PromptExpander:
         if not dpath.resolve().is_relative_to(self._wildcards_dir.resolve()):
             raise ValueError("Invalid folder path")
         dpath.mkdir(parents=True, exist_ok=True)
+
+    def delete_folder(self, name: str) -> None:
+        safe = Path(name).as_posix().strip("/")
+        if not safe or ".." in safe:
+            raise ValueError("Invalid folder name")
+        root = self._wildcards_dir.resolve()
+        dpath = (self._wildcards_dir / safe).resolve()
+        if dpath == root or not dpath.is_relative_to(root):
+            raise ValueError("Invalid folder path")
+        if not dpath.is_dir():
+            raise FileNotFoundError(f"Wildcard folder not found: {name}")
+        dpath.rmdir()
 
     def rename_wildcard(self, old_name: str, new_name: str) -> None:
         old_safe = Path(old_name).as_posix()
