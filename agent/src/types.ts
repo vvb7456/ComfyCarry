@@ -217,7 +217,7 @@ export interface SerializedToolCall {
 export interface SerializedMessage {
   id: string;
   parent_id: string | null;
-  role: "user" | "assistant" | "tool";
+  role: "user" | "assistant" | "tool" | "system";
   timestamp: number;
   text: string;
   thinking?: string;
@@ -248,9 +248,26 @@ export interface RunInputImage {
   name?: string;
 }
 
+export interface RunInputAttachment {
+  filename: string;
+  name?: string;
+  width?: number;
+  height?: number;
+  mime_type?: string;
+}
+
+export interface RunTurnContext {
+  route?: string;
+  tab?: string;
+  model_type?: string;
+}
+
 export interface RunRequestBody {
-  text: string;
+  text?: string;
+  retry?: boolean;
   images?: RunInputImage[];
+  attachments?: RunInputAttachment[];
+  turn_context?: RunTurnContext;
   mode?: AgentMode;
   provider?: string;
   model?: string;

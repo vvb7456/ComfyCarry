@@ -67,6 +67,63 @@ if (!fs.existsSync(snapshotSrc)) {
 }
 fs.copyFileSync(snapshotSrc, path.join(outDir, "models_snapshot.json"));
 
+// Generate compact official/whitelist model catalog directly from frontend single source of truth.
+const hfModelsSrc = path.resolve(__dirname, "..", "frontend", "src", "config", "huggingface-models.ts");
+if (!fs.existsSync(hfModelsSrc)) {
+  throw new Error(`Missing frontend whitelist source at ${hfModelsSrc}`);
+}
+const hfBuilt = await build({
+  entryPoints: [hfModelsSrc],
+  bundle: true,
+  write: false,
+  format: "esm",
+  platform: "node",
+  target: "node24",
+  logLevel: "silent",
+});
+const hfTmpFile = path.join(outDir, ".tmp_hf_models.mjs");
+fs.writeFileSync(hfTmpFile, hfBuilt.outputFiles[0].text, "utf8");
+try {
+  const hfMod = await import(`file://${hfTmpFile}?t=${Date.now()}`);
+  const typeDirs = hfMod.MODEL_TYPE_DIRS || {};
+  const rawModels = Array.isArray(hfMod.HUGGINGFACE_MODELS) ? hfMod.HUGGINGFACE_MODELS : [];
+  const compactCatalog = rawModels.map((m) => ({
+    id: m.id,
+    name: m.name,
+    type: m.type,
+    author: m.user?.username || "",
+    downloads: m.metrics?.downloadCount ?? 0,
+    source_url: m.sourceUrl || "",
+    description_zh: typeof m.description?.zh === "string" ? m.description.zh.slice(0, 220) : "",
+    description_en: typeof m.description?.en === "string" ? m.description.en.slice(0, 220) : "",
+    versions: (Array.isArray(m.versions) ? m.versions : []).map((v) => {
+      const f = v.file || {};
+      const dir = f.directory || typeDirs[f.modelType] || "";
+      const targetPath = dir && f.filename ? `${dir.replace(/\/+$/, "")}/${f.filename}` : "";
+      return {
+        id: v.id,
+        name: v.name,
+        base_model: v.baseModel || "",
+        trained_words: Array.isArray(v.trainedWords) ? v.trainedWords.slice(0, 12) : [],
+        url: f.url || "",
+        filename: f.filename || "",
+        model_type: f.modelType || "",
+        architecture: f.architecture || "",
+        target_path: targetPath,
+        size_bytes: f.sizeBytes || 0,
+        sha256: f.sha256 || v.hashes?.SHA256 || "",
+        is_model: f.isModel !== false,
+      };
+    }),
+  }));
+  const catalogJson = JSON.stringify(compactCatalog);
+  fs.writeFileSync(path.join(outDir, "official_models.json"), catalogJson, "utf8");
+  fs.writeFileSync(path.join(__dirname, "assets", "official_models.json"), catalogJson, "utf8");
+  console.log(`Generated official_models.json (${compactCatalog.length} models)`);
+} finally {
+  fs.rmSync(hfTmpFile, { force: true });
+}
+
 // Copy Bash-mode skill reference docs
 const skillsSrc = path.join(__dirname, "assets", "skills");
 const skillsDst = path.join(outDir, "skills");

@@ -9,6 +9,7 @@ import {
 import type { RuntimeEnv } from "./config.js";
 import { normalizeMode, normalizeThinking } from "./config.js";
 import { resolveEffectiveThinkingLevel } from "./thinking.js";
+import { extractFileDiff, type FileDiffInfo } from "./tools/file-diff.js";
 import { getToolLabel } from "./tools/metadata.js";
 import { getToolCategory } from "./tools/permissions.js";
 import type {
@@ -17,6 +18,8 @@ import type {
   AgentMode,
   AgentThinkingLevel,
   CatalogModel,
+  RunInputAttachment,
+  RunTurnContext,
   SerializedImage,
   SerializedMessage,
   SerializedToolCall,
@@ -25,16 +28,145 @@ import type {
   TreeNodeSummary,
 } from "./types.js";
 
+const ATTACHED_IMAGE_LINE_RE =
+  /^\[Uploaded (attachment|input image):\s*([^\s|\]]+)(?:\s*\|[^\]]*)?\]$/gm;
+const TURN_CONTEXT_BLOCK_RE = /\n*<turn_context>[\s\S]*?<\/turn_context>\n*/g;
+
+function sanitizeTurnField(value: unknown, maxLen = 64): string {
+  if (typeof value !== "string") return "";
+  return value.replace(/[\r\n<>|]/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+export function normalizeTurnContext(raw: unknown): RunTurnContext | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const route = sanitizeTurnField(obj.route, 64);
+  const tab = sanitizeTurnField(obj.tab, 48);
+  const modelType = sanitizeTurnField(obj.model_type, 64);
+  if (!route && !tab && !modelType) return undefined;
+  return {
+    ...(route ? { route } : {}),
+    ...(tab ? { tab } : {}),
+    ...(modelType ? { model_type: modelType } : {}),
+  };
+}
+
+function formatLocalTimestamp(now: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const y = now.getFullYear();
+  const mo = pad(now.getMonth() + 1);
+  const d = pad(now.getDate());
+  const h = pad(now.getHours());
+  const mi = pad(now.getMinutes());
+  const offsetMin = -now.getTimezoneOffset();
+  let tz = "UTC";
+  if (offsetMin !== 0) {
+    const sign = offsetMin > 0 ? "+" : "-";
+    const abs = Math.abs(offsetMin);
+    const oh = Math.floor(abs / 60);
+    const om = abs % 60;
+    tz = om === 0 ? `UTC${sign}${oh}` : `UTC${sign}${oh}:${pad(om)}`;
+  }
+  return `${y}-${mo}-${d} ${h}:${mi} ${tz}`;
+}
+
+export function formatTurnContextBlock(rawCtx?: unknown, now = new Date()): string {
+  const ctx = normalizeTurnContext(rawCtx);
+  const parts = [`Time: ${formatLocalTimestamp(now)}`];
+  if (ctx?.route) {
+    const details: string[] = [];
+    if (ctx.tab) details.push(`tab: ${ctx.tab}`);
+    if (ctx.model_type) details.push(`model_type: ${ctx.model_type}`);
+    parts.push(
+      details.length > 0 ? `Page: ${ctx.route} (${details.join(", ")})` : `Page: ${ctx.route}`
+    );
+  }
+  return `<turn_context>\n${parts.join(" | ")}\n</turn_context>`;
+}
+
+export function stripTurnContextBlock(rawText: string): string {
+  if (!rawText || !rawText.includes("<turn_context>")) return rawText;
+  return rawText.replace(TURN_CONTEXT_BLOCK_RE, "\n\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export function normalizeAttachments(raw: unknown): RunInputAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RunInputAttachment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const filename = typeof obj.filename === "string" ? obj.filename.trim() : "";
+    if (!filename || filename.includes("..") || filename.startsWith("/")) continue;
+    const width = typeof obj.width === "number" && Number.isFinite(obj.width) ? Math.round(obj.width) : undefined;
+    const height = typeof obj.height === "number" && Number.isFinite(obj.height) ? Math.round(obj.height) : undefined;
+    out.push({
+      filename,
+      ...(typeof obj.name === "string" && obj.name.trim() ? { name: obj.name.trim() } : {}),
+      ...(width ? { width } : {}),
+      ...(height ? { height } : {}),
+      ...(typeof obj.mime_type === "string" && obj.mime_type.trim() ? { mime_type: obj.mime_type.trim() } : {}),
+    });
+  }
+  return out;
+}
+
+export function formatAttachmentPromptLines(attachments: RunInputAttachment[]): string {
+  if (attachments.length === 0) return "";
+  return attachments
+    .map((a) => {
+      const dims = a.width && a.height ? ` | ${a.width}x${a.height}` : "";
+      const orig = a.name && a.name !== a.filename ? ` | original=${a.name}` : "";
+      return `[Uploaded attachment: ${a.filename}${dims}${orig} | use gen_view_media(filename="${a.filename}", type="attachment") to inspect; to use it in ComfyUI generation/ControlNet/interrogate/preprocess, first copy it into input/ via gen_input_media(action="copy_to_input", source_type="attachment", filename="${a.filename}")]`;
+    })
+    .join("\n");
+}
+
+export function extractUploadedAttachmentImages(rawText: string): {
+  text: string;
+  images: SerializedImage[];
+} {
+  const images: SerializedImage[] = [];
+  const withoutTurnCtx = stripTurnContextBlock(rawText);
+  if (
+    !withoutTurnCtx ||
+    (!withoutTurnCtx.includes("[Uploaded attachment:") &&
+      !withoutTurnCtx.includes("[Uploaded input image:"))
+  ) {
+    return { text: withoutTurnCtx, images };
+  }
+  const cleaned = withoutTurnCtx
+    .replace(ATTACHED_IMAGE_LINE_RE, (_full, kind: string, filename: string) => {
+      const cleanName = filename.trim();
+      if (cleanName) {
+        const url =
+          kind === "input image"
+            ? `/api/generate/input-image-preview?name=${encodeURIComponent(cleanName)}`
+            : `/api/agent/attachments/${encodeURIComponent(cleanName)}`;
+        images.push({
+          data: url,
+          mime_type: "image/png",
+          name: cleanName,
+        });
+      }
+      return "";
+    })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { text: cleaned, images };
+}
+
+type SerializedToolCallWithDiff = SerializedToolCall & { file_diff?: FileDiffInfo };
+
 function extractTextAndImages(content: unknown): {
   text: string;
   thinking: string;
   images: SerializedImage[];
-  toolCalls: SerializedToolCall[];
+  toolCalls: SerializedToolCallWithDiff[];
 } {
   const textParts: string[] = [];
   const thinkingParts: string[] = [];
   const images: SerializedImage[] = [];
-  const toolCalls: SerializedToolCall[] = [];
+  const toolCalls: SerializedToolCallWithDiff[] = [];
 
   if (typeof content === "string") {
     textParts.push(content);
@@ -80,11 +212,65 @@ function extractTextAndImages(content: unknown): {
   };
 }
 
+export const BG_TASK_FINISH_CUSTOM_TYPE = "bg_task_finish";
+
+export interface BgTaskFinishDetails {
+  task_id: string;
+  label: string;
+  kind: string;
+  status: string;
+  summary: string;
+  duration_ms?: number;
+  result_text?: string;
+}
+
 export function serializeBranchMessages(entries: SessionEntry[]): SerializedMessage[] {
   const messages: SerializedMessage[] = [];
-  const toolCallLookup = new Map<string, SerializedToolCall>();
+  const toolCallLookup = new Map<string, SerializedToolCallWithDiff>();
 
   for (const entry of entries) {
+    if (entry.type === "custom_message") {
+      if (entry.customType === BG_TASK_FINISH_CUSTOM_TYPE) {
+        const d =
+          entry.details && typeof entry.details === "object"
+            ? (entry.details as Partial<BgTaskFinishDetails>)
+            : {};
+        const taskId = typeof d.task_id === "string" && d.task_id ? d.task_id : entry.id;
+        const label = typeof d.label === "string" && d.label ? d.label : "Background task";
+        const status = typeof d.status === "string" && d.status ? d.status : "done";
+        const prefix = status === "done" ? "finish" : status;
+        const resultText =
+          typeof d.result_text === "string" && d.result_text
+            ? d.result_text
+            : typeof d.summary === "string" && d.summary
+              ? d.summary
+              : undefined;
+        const durationMs =
+          typeof d.duration_ms === "number" && Number.isFinite(d.duration_ms)
+            ? d.duration_ms
+            : undefined;
+        messages.push({
+          id: entry.id,
+          parent_id: entry.parentId ?? null,
+          role: "assistant",
+          timestamp: Date.parse(entry.timestamp) || Date.now(),
+          text: "",
+          tool_calls: [
+            {
+              id: `finish_${taskId}`,
+              name: "bg_task",
+              label: `${prefix} · ${label}`,
+              arguments: {},
+              category: "native",
+              status: status === "done" ? "done" : "error",
+              ...(resultText ? { result: resultText } : {}),
+              ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
+            },
+          ],
+        });
+      }
+      continue;
+    }
     if (entry.type !== "message") continue;
     const msgEntry = entry as SessionMessageEntry;
     const msg = msgEntry.message as unknown as Record<string, unknown>;
@@ -93,14 +279,16 @@ export function serializeBranchMessages(entries: SessionEntry[]): SerializedMess
     const timestamp = Number(msg.timestamp || Date.parse(entry.timestamp) || Date.now());
 
     if (role === "user") {
-      const { text, images } = extractTextAndImages(msg.content);
+      const extracted = extractTextAndImages(msg.content);
+      const fromMarkers = extractUploadedAttachmentImages(extracted.text);
+      const mergedImages = [...extracted.images, ...fromMarkers.images];
       messages.push({
         id: entry.id,
         parent_id: entry.parentId ?? null,
         role: "user",
         timestamp,
-        text,
-        ...(images.length > 0 ? { images } : {}),
+        text: fromMarkers.text,
+        ...(mergedImages.length > 0 ? { images: mergedImages } : {}),
       });
     } else if (role === "assistant") {
       const { text, thinking, images, toolCalls } = extractTextAndImages(msg.content);
@@ -131,6 +319,15 @@ export function serializeBranchMessages(entries: SessionEntry[]): SerializedMess
         matched.result = text;
         if (images.length > 0) {
           matched.images = images;
+        }
+        const fileDiff = extractFileDiff({
+          toolName: toolName || matched.name,
+          args: matched.arguments,
+          details: msg.details,
+          isError,
+        });
+        if (fileDiff) {
+          matched.file_diff = fileDiff;
         }
         matched.is_error = isError;
         matched.status = isError
@@ -184,8 +381,9 @@ export function buildTreeResponse(sm: SessionManager): {
       role = String(msg?.role || "message");
       if (role === "toolResult" || role === "system") continue;
       const { text, toolCalls } = extractTextAndImages(msg?.content);
+      const cleanedText = role === "user" ? extractUploadedAttachmentImages(text).text : text.trim();
       preview =
-        text.trim() ||
+        cleanedText ||
         (toolCalls.length > 0 ? `[调用工具: ${toolCalls.map((t) => t.name).join(", ")}]` : "");
     } else if (e.type === "branch_summary") {
       preview = String((e as unknown as Record<string, unknown>).summary || "分支摘要");

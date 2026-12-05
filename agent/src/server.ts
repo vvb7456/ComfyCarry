@@ -9,7 +9,9 @@ import {
   normalizeAgentConfig,
   type RuntimeEnv,
 } from "./config.js";
-import { getPromptsInfo } from "./prompts.js";
+import { readUserAgentsMd, writeUserAgentsMd } from "./agents-md.js";
+import { clipLogText, getAgentLogger, initLogging } from "./logger.js";
+import { getPromptsInfo, isManagedCloudEnvironment } from "./prompts.js";
 import { RunManager } from "./run-manager.js";
 import { SessionStore } from "./session-store.js";
 import { getToolsMetadata } from "./tools/metadata.js";
@@ -32,6 +34,9 @@ const PI_VERSION =
       : "unknown";
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // Allow multi-image base64 payloads
+
+const serverLog = getAgentLogger("server");
+const httpLog = getAgentLogger("http");
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   if (res.writableEnded || res.destroyed) return;
@@ -82,6 +87,7 @@ function matchPath(pathname: string, pattern: RegExp): string[] | null {
 }
 
 export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
+  initLogging();
   const env: RuntimeEnv = { ...loadRuntimeEnv(), ...customEnv };
   const catalog = new CatalogService(env);
   await catalog.init();
@@ -89,7 +95,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
   const store = new SessionStore(env);
   store.init();
 
-  const runManager = new RunManager(env, catalog, store);
+  const managedCloud = isManagedCloudEnvironment();
+  const runManager = new RunManager(env, catalog, store, managedCloud);
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
   const bootstrapAbort = new AbortController();
@@ -132,14 +139,38 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
         bootstrapAbort.abort();
         await catalog.applyConfig(normalizeAgentConfig(rawCfg));
         runManager.refreshActiveSessionsConfig();
+        serverLog.info`config reloaded providers=${catalog.getConfiguredProviderCount()}`;
         sendJson(res, 200, { ok: true });
         return;
       }
 
-      // === System prompts metadata ===
+      // === System prompts metadata (read-only built-in preview) ===
       if (method === "GET" && pathname === "/prompts") {
-        const info = getPromptsInfo(catalog.getConfig(), env.bundleDir, env.workspaceRoot);
+        const info = getPromptsInfo(env.bundleDir, env.dataDir, env.workspaceRoot, managedCloud);
         sendJson(res, 200, { ok: true, ...info });
+        return;
+      }
+
+      // === User AGENTS.md (persistent workspace/user instructions) ===
+      if (method === "GET" && pathname === "/agents-md") {
+        const info = readUserAgentsMd(env.dataDir, env.workspaceRoot);
+        sendJson(res, 200, { ok: true, ...info });
+        return;
+      }
+
+      if (method === "PUT" && pathname === "/agents-md") {
+        const body = await readJsonBody<{ content?: unknown }>(req);
+        if (typeof body.content !== "string") {
+          sendJson(res, 400, { ok: false, error: "content must be a string" });
+          return;
+        }
+        const saved = writeUserAgentsMd(env.dataDir, body.content, env.workspaceRoot);
+        if (!saved.ok) {
+          sendJson(res, saved.status, { ok: false, error: saved.error });
+          return;
+        }
+        runManager.refreshActiveSessionsConfig();
+        sendJson(res, 200, { ok: true, ...saved.info });
         return;
       }
 
@@ -358,6 +389,44 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
         return;
       }
 
+      // === Background tasks for a session ===
+      const sessionTasksMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/tasks$/);
+      if (sessionTasksMatch && method === "GET") {
+        const [sessionId] = sessionTasksMatch;
+        const statusParam = (url.searchParams.get("status") || "").trim().toLowerCase();
+        const tasks = runManager.listSessionTasks(sessionId, {
+          runningOnly: statusParam === "running",
+        });
+        sendJson(res, 200, { ok: true, tasks });
+        return;
+      }
+
+      // === Live status of a single background task ===
+      const taskStatusMatch = matchPath(pathname, /^\/tasks\/([^/]+)$/);
+      if (taskStatusMatch && method === "GET") {
+        const [taskId] = taskStatusMatch;
+        const task = await runManager.getTaskLiveStatus(taskId);
+        if (!task) {
+          sendJson(res, 404, { ok: false, error: "后台任务不存在" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, task });
+        return;
+      }
+
+      // === Cancel a running background task ===
+      const taskCancelMatch = matchPath(pathname, /^\/tasks\/([^/]+)\/cancel$/);
+      if (taskCancelMatch && method === "POST") {
+        const [taskId] = taskCancelMatch;
+        const cancelRes = await runManager.cancelBackgroundTask(taskId);
+        if (!cancelRes.ok) {
+          sendJson(res, 404, { ok: false, error: cancelRes.error || "取消后台任务失败" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, task: cancelRes.task });
+        return;
+      }
+
       // === Start run (SSE) ===
       const runsMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/runs$/);
       if (runsMatch && method === "POST") {
@@ -367,6 +436,12 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
         if (!started.handled) {
           sendJson(res, started.status || 400, { ok: false, error: started.error || "启动运行失败" });
         }
+        return;
+      }
+
+      // === Global lightweight SSE (background task finishes & session wakeups) ===
+      if (pathname === "/events" && method === "GET") {
+        runManager.subscribeGlobalEvents(res);
         return;
       }
 
@@ -393,6 +468,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
         const body = await readJsonBody<{
           text?: string;
           images?: RunRequestBody["images"];
+          attachments?: RunRequestBody["attachments"];
+          turn_context?: RunRequestBody["turn_context"];
           behavior?: "steer" | "followUp";
         }>(req);
         const steerRes = await runManager.steer(sessionId, body);
@@ -427,8 +504,25 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
       const confirmMatch = matchPath(pathname, /^\/confirmations\/([^/]+)$/);
       if (confirmMatch && method === "POST") {
         const [callId] = confirmMatch;
-        const body = await readJsonBody<{ decision?: "allow" | "deny"; reason?: string }>(req);
+        const body = await readJsonBody<{
+          decision?: "allow" | "allow_always" | "deny";
+          reason?: string;
+        }>(req);
         const resObj = runManager.submitConfirmation(callId, body);
+        sendJson(res, resObj.status, resObj);
+        return;
+      }
+
+      // === User question answer callback ===
+      const questionMatch = matchPath(pathname, /^\/questions\/([^/]+)$/);
+      if (questionMatch && method === "POST") {
+        const [callId] = questionMatch;
+        const body = await readJsonBody<{
+          selected?: string[];
+          custom_text?: string;
+          cancelled?: boolean;
+        }>(req);
+        const resObj = runManager.submitQuestionAnswer(callId, body);
         sendJson(res, resObj.status, resObj);
         return;
       }
@@ -440,6 +534,13 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
           ? Number((err as { statusCode: number }).statusCode) || 500
           : 500;
       const message = err instanceof Error ? err.message : String(err);
+      const reqMethod = (req.method || "GET").toUpperCase();
+      const reqPath = (req.url || "/").split("?")[0];
+      if (status >= 500) {
+        httpLog.error`${reqMethod} ${reqPath} status=${status} error=${clipLogText(message)}`;
+      } else if (status >= 400 && status !== 404) {
+        httpLog.warning`${reqMethod} ${reqPath} status=${status} error=${clipLogText(message)}`;
+      }
       sendJson(res, status, { ok: false, error: message });
     }
   });
@@ -459,9 +560,7 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
 
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : env.port;
-  console.log(
-    `[comfycarry-agent] listening on http://${env.host}:${actualPort} (dataDir=${env.dataDir})`
-  );
+  serverLog.info`listening on http://${env.host}:${actualPort} (pi=${PI_VERSION}, node=${process.version}, dataDir=${env.dataDir})`;
 
   // Non-blocking async config bootstrap from Flask
   void bootstrapConfigFromFlask(
@@ -470,7 +569,7 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
       if (bootstrapAbort.signal.aborted) return;
       await catalog.applyConfig(cfg);
       runManager.refreshActiveSessionsConfig();
-      console.log("[comfycarry-agent] bootstrapped config from Flask");
+      serverLog.info`bootstrapped config from Flask providers=${catalog.getConfiguredProviderCount()}`;
     },
     bootstrapAbort.signal
   );
@@ -515,6 +614,7 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
 
 // Direct CLI entrypoint
 startAgentServer().catch((err) => {
-  console.error("[comfycarry-agent] fatal startup error:", err);
+  initLogging();
+  serverLog.error`fatal startup error: ${err instanceof Error ? err.stack || err.message : String(err)}`;
   process.exit(1);
 });

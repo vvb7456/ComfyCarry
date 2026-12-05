@@ -18,6 +18,7 @@ import {
   writeTempGoogleVertexServiceAccountFile,
 } from "./credentials.js";
 import { fetchCustomEndpointModels } from "./custom-models.js";
+import { getAgentLogger } from "./logger.js";
 import {
   CATALOG_SCHEMA_VERSION,
   HIDDEN_PROVIDERS,
@@ -252,6 +253,13 @@ export class CatalogService {
     return this.config;
   }
 
+  setBashConfirm(enabled: boolean): void {
+    this.config = {
+      ...this.config,
+      bash_confirm: enabled,
+    };
+  }
+
   private hasEnabledCustomModels(ep: AgentCustomEndpoint): boolean {
     return ep.models.some((m) => m.enabled !== false);
   }
@@ -433,7 +441,7 @@ export class CatalogService {
       next.providers["google-vertex"]?.service_account_json
     );
     if (vertexSa.error) {
-      console.warn(`[comfycarry-agent] ignoring invalid google-vertex service_account_json: ${vertexSa.error}`);
+      getAgentLogger("catalog").warning`ignoring invalid google-vertex service_account_json: ${vertexSa.error}`;
     }
 
     const nextCredentials = new Map<string, Credential>();

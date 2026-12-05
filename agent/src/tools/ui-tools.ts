@@ -1,5 +1,6 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { TaskRuntime } from "../task-runtime.js";
 
 export type UiToolDispatcher = (
   callId: string,
@@ -8,26 +9,91 @@ export type UiToolDispatcher = (
   signal?: AbortSignal
 ) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
 
+export interface AskUserOption {
+  label: string;
+  description?: string;
+}
+
+export interface AskUserRequest {
+  question: string;
+  options: AskUserOption[];
+  multi_select?: boolean;
+  allow_custom?: boolean;
+}
+
+export interface AskUserAnswer {
+  cancelled: boolean;
+  selected: string[];
+  custom_text?: string;
+}
+
+export type QuestionDispatcher = (
+  callId: string,
+  req: AskUserRequest,
+  signal?: AbortSignal
+) => Promise<AskUserAnswer>;
+
 function formatUiResult(res: { ok: boolean; result?: unknown; error?: string }) {
   if (!res.ok) {
-    throw new Error(res.error || "前端 UI 工具执行失败");
+    const errorMsg = res.error || "Frontend UI tool execution failed";
+    const errPayload: Record<string, unknown> =
+      res.result && typeof res.result === "object"
+        ? { ok: false, error: errorMsg, ...(res.result as Record<string, unknown>) }
+        : { ok: false, error: errorMsg };
+    return {
+      content: [{ type: "text" as const, text: JSON.stringify(errPayload) }],
+      details: errPayload,
+      isError: true,
+    };
   }
   const text =
     typeof res.result === "string"
       ? res.result
-      : JSON.stringify(res.result ?? { ok: true }, null, 2);
+      : JSON.stringify(res.result ?? { ok: true });
   return {
     content: [{ type: "text" as const, text }],
     details: res.result ?? { ok: true },
   };
 }
 
-export function createUiTools(dispatch: UiToolDispatcher): ToolDefinition[] {
+const LoraItemSchema = Type.Object({
+  name: Type.String({ description: "Filename from gen_get_options" }),
+  strength: Type.Optional(Type.Number({ description: "Default: 1.0" })),
+  enabled: Type.Optional(Type.Boolean({ description: "Default: true" })),
+  apply: Type.Optional(
+    Type.Union([Type.Literal("high"), Type.Literal("low"), Type.Literal("both")], {
+      description: "Dual-UNet video stage (e.g. Wan 2.2 14B)",
+    })
+  ),
+});
+
+const ControlNetSlotSchema = Type.Object({
+  enabled: Type.Optional(Type.Boolean()),
+  model: Type.Optional(Type.String()),
+  image: Type.Optional(
+    Type.Union([Type.String(), Type.Null()], {
+      description: "Relative path in input/ (e.g. openpose/xxx.png); null clears",
+    })
+  ),
+  strength: Type.Optional(Type.Number({ description: "0-2" })),
+  start: Type.Optional(Type.Number({ description: "0-1" })),
+  end: Type.Optional(Type.Number({ description: "0-1" })),
+});
+
+export interface UiTaskContext {
+  runtime: TaskRuntime;
+  sessionId: string;
+}
+
+export function createUiTools(
+  dispatch: UiToolDispatcher,
+  dispatchQuestion?: QuestionDispatcher,
+  taskCtx?: UiTaskContext
+): ToolDefinition[] {
   const uiGetContext = defineTool({
     name: "ui_get_context",
     label: "获取当前页面上下文",
-    description:
-      "获取当前浏览器标签页所在的路由、页面标题、以及生图画布的当前关键状态（任务、架构、底模、正反面提示词、参数、LoRA、参考图、缺失文件告警、队列/后台运行状态）。只读，不会弹出接管遮罩。",
+    description: "Read-only snapshot of the current route and Generate canvas state.",
     parameters: Type.Object({}),
     async execute(toolCallId, params, signal) {
       const res = await dispatch(toolCallId, "ui_get_context", params as Record<string, unknown>, signal);
@@ -38,17 +104,25 @@ export function createUiTools(dispatch: UiToolDispatcher): ToolDefinition[] {
   const uiNavigate = defineTool({
     name: "ui_navigate",
     label: "切换面板页面",
-    description:
-      "跳转到 ComfyCarry 面板内的任意页面或切换子标签，例如生图页 (generate，可选 panel=queue|history)、模型页 (models，可选 tab=local|civitai|huggingface, type=...)、下载页 (downloads)、设置页 (settings) 等。",
+    description: "Navigate the browser to a ComfyCarry page, sub-tab, or drawer (call sequentially).",
     parameters: Type.Object({
-      route: Type.String({
-        description:
-          "目标路由名称或路径，如 generate / models / downloads / overview / comfyui / plugins / sync / tunnel / jupyter / ssh / settings",
-      }),
-      tab: Type.Optional(Type.String({ description: "可选子标签，如 local / civitai / huggingface" })),
-      type: Type.Optional(Type.String({ description: "可选模型类型筛选参数" })),
-      panel: Type.Optional(Type.String({ description: "可选生图页侧栏面板，如 queue / history" })),
-      query: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "附加 URL query 参数" })),
+      route: Type.Union([
+        Type.Literal("dashboard"),
+        Type.Literal("generate"),
+        Type.Literal("models"),
+        Type.Literal("downloads"),
+        Type.Literal("comfyui"),
+        Type.Literal("plugins"),
+        Type.Literal("sync"),
+        Type.Literal("tunnel"),
+        Type.Literal("jupyter"),
+        Type.Literal("ssh"),
+        Type.Literal("agent"),
+        Type.Literal("settings"),
+      ], { description: "Target route ('plugins' opens ComfyUI Plugins tab; 'downloads' opens Models Downloads drawer)" }),
+      tab: Type.Optional(Type.String({ description: "Sub-tab (models: local|civitai|huggingface; comfyui: run|plugins; agent: overview|config)" })),
+      panel: Type.Optional(Type.String({ description: "Drawer panel (generate: queue|history; models: downloads)" })),
+      query: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Extra URL query params" })),
     }),
     async execute(toolCallId, params, signal) {
       const res = await dispatch(toolCallId, "ui_navigate", params as Record<string, unknown>, signal);
@@ -59,50 +133,105 @@ export function createUiTools(dispatch: UiToolDispatcher): ToolDefinition[] {
   const uiGenerateSetParams = defineTool({
     name: "ui_generate_set_params",
     label: "修改生图画布参数",
-    description:
-      "实时修改当前浏览器生图画布的参数（如果当前不在生图页会自动跳转并等待就绪）。可设置任务、模型架构、底模或拆分件、正负面提示词、分辨率、步数、CFG、采样器、调度器、种子、LoRA、图生图/ControlNet/参考图等，并走响应式防抖落盘。",
+    description: "Patch live Generate canvas parameters (auto-navigates to Generate page; requires ComfyUI online and idle background loop). Pass only fields to change.",
     parameters: Type.Object({
       task: Type.Optional(
-        Type.Union([Type.Literal("image"), Type.Literal("video")], {
-          description: '生图任务类型："image"（图片生成）或 "video"（视频生成）',
+        Type.Union([
+          Type.Literal("image"),
+          Type.Literal("video"),
+          Type.Literal("txt2img"),
+          Type.Literal("img2img"),
+          Type.Literal("inpaint"),
+        ], { description: "Task/canvas mode" })
+      ),
+      model_type: Type.Optional(Type.String({ description: "Architecture key (e.g. sdxl, flux1, wan22_i2v)" })),
+      mode: Type.Optional(Type.String({ description: "Sub-mode (e.g. t2v, i2v, ref)" })),
+      fast: Type.Optional(Type.Boolean({ description: "Fast/turbo mode" })),
+      checkpoint: Type.Optional(Type.String({ description: "Checkpoint filename (clears unet)" })),
+      unet: Type.Optional(Type.String({ description: "UNet filename (clears checkpoint)" })),
+      unet_high: Type.Optional(Type.String({ description: "High-noise UNet" })),
+      unet_low: Type.Optional(Type.String({ description: "Low-noise UNet" })),
+      vae: Type.Optional(Type.String({ description: "VAE filename" })),
+      vae_override: Type.Optional(Type.String({ description: "External VAE override" })),
+      audio_vae: Type.Optional(Type.String({ description: "Audio VAE filename" })),
+      clip: Type.Optional(Type.String({ description: "CLIP / text encoder filename" })),
+      clip2: Type.Optional(Type.String({ description: "Secondary CLIP filename" })),
+      clip_skip: Type.Optional(Type.Number({ minimum: 1, maximum: 4, description: "CLIP skip (1-4)" })),
+      positive: Type.Optional(Type.String({ description: "Positive prompt" })),
+      negative: Type.Optional(Type.String({ description: "Negative prompt" })),
+      resolution: Type.Optional(Type.String({ description: "Preset '<W>x<H>' (e.g. '1024x1024', '1280x720'), 'custom', or 'ref' (video i2v)" })),
+      width: Type.Optional(Type.Number({ minimum: 64, description: "Width in px" })),
+      height: Type.Optional(Type.Number({ minimum: 64, description: "Height in px" })),
+      steps: Type.Optional(Type.Number({ minimum: 1, description: "Sampling steps" })),
+      cfg: Type.Optional(Type.Number({ minimum: 0, description: "CFG scale" })),
+      sampler: Type.Optional(Type.String({ description: "Sampler name" })),
+      scheduler: Type.Optional(Type.String({ description: "Scheduler name" })),
+      seed: Type.Optional(Type.Number({ description: "-1 = random, >=0 = fixed" })),
+      batch_size: Type.Optional(Type.Number({ minimum: 1, description: "Batch size" })),
+      prefix: Type.Optional(Type.String({ description: "Output filename prefix" })),
+      format: Type.Optional(Type.String({ description: "Output format: png | webp | jpg" })),
+      run_mode: Type.Optional(Type.Union([Type.Literal("normal"), Type.Literal("live"), Type.Literal("background")], { description: "Run mode" })),
+      max_iterations: Type.Optional(Type.Number({ minimum: 0, description: "Background loop limit (0 = unlimited)" })),
+      loras: Type.Optional(Type.Array(LoraItemSchema, { description: "Replaces full LoRA list" })),
+      add_lora: Type.Optional(LoraItemSchema),
+      remove_lora: Type.Optional(Type.String({ description: "LoRA filename to remove" })),
+      i2i: Type.Optional(
+        Type.Object({
+          enabled: Type.Optional(Type.Boolean()),
+          mode: Type.Optional(Type.Union([Type.Literal("i2i"), Type.Literal("inpaint")])),
+          image: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "input/ filename; null clears" })),
+          mask: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "input/ mask; null clears" })),
+          denoise: Type.Optional(Type.Number({ description: "0-1" })),
+          grow_mask_by: Type.Optional(Type.Number()),
         })
       ),
-      model_type: Type.Optional(
-        Type.String({
-          description: "生图模型架构键名，如 sdxl / flux1 / flux2dev / zimage / wan22_i2v / wan22_t2v",
+      control_nets: Type.Optional(
+        Type.Record(Type.String(), ControlNetSlotSchema, {
+          description: "Slots: pose, canny, depth, lineart, tile",
         })
       ),
-      checkpoint: Type.Optional(Type.String({ description: "底模 (Checkpoint) 文件名" })),
-      unet: Type.Optional(Type.String({ description: "独立 UNet / Diffusion 模型文件名" })),
-      vae: Type.Optional(Type.String({ description: "VAE 模型文件名" })),
-      clip: Type.Optional(Type.String({ description: "CLIP / Text Encoder 模型文件名" })),
-      clip2: Type.Optional(Type.String({ description: "第二个 CLIP 模型文件名（如双编码器架构）" })),
-      positive: Type.Optional(Type.String({ description: "正面提示词" })),
-      negative: Type.Optional(Type.String({ description: "负面提示词" })),
-      width: Type.Optional(Type.Number({ description: "图片宽度（像素）" })),
-      height: Type.Optional(Type.Number({ description: "图片高度（像素）" })),
-      steps: Type.Optional(Type.Number({ description: "采样步数" })),
-      cfg: Type.Optional(Type.Number({ description: "CFG 引导系数" })),
-      sampler: Type.Optional(Type.String({ description: "采样器名称" })),
-      scheduler: Type.Optional(Type.String({ description: "调度器名称" })),
-      seed: Type.Optional(Type.Number({ description: "随机种子（-1 表示随机）" })),
-      batch_size: Type.Optional(Type.Number({ description: "单批生成张数" })),
-      denoise: Type.Optional(Type.Number({ description: "重绘幅度 (0~1)" })),
-      loras: Type.Optional(
+      hires: Type.Optional(
+        Type.Object({
+          enabled: Type.Optional(Type.Boolean()),
+          scale: Type.Optional(Type.Number()),
+          denoise: Type.Optional(Type.Number({ description: "0-1" })),
+          steps: Type.Optional(Type.Number()),
+          cfg: Type.Optional(Type.Number()),
+          sampler: Type.Optional(Type.String()),
+          scheduler: Type.Optional(Type.String()),
+        })
+      ),
+      upscale: Type.Optional(
+        Type.Object({
+          enabled: Type.Optional(Type.Boolean()),
+          engine: Type.Optional(Type.Union([Type.Literal("aurasr"), Type.Literal("seedvr2")])),
+          factor: Type.Optional(Type.Number()),
+          svr_model: Type.Optional(Type.String({ description: "SeedVR2 model filename" })),
+        })
+      ),
+      face_detailer: Type.Optional(
+        Type.Object({
+          enabled: Type.Optional(Type.Boolean()),
+          denoise: Type.Optional(Type.Number()),
+          steps: Type.Optional(Type.Number()),
+          prompt: Type.Optional(Type.String()),
+        })
+      ),
+      refs: Type.Optional(
         Type.Array(
           Type.Object({
-            name: Type.String(),
-            strength_model: Type.Optional(Type.Number()),
-            strength_clip: Type.Optional(Type.Number()),
-            enabled: Type.Optional(Type.Boolean()),
+            name: Type.String({ description: "Filename in input/" }),
+            type: Type.Optional(Type.Union([Type.Literal("image"), Type.Literal("video"), Type.Literal("audio")])),
           }),
-          { description: "LoRA 列表（传入将替换当前 LoRA 列表）" }
+          { description: "Multi-modal reference list (replaces current list)" }
         )
       ),
-      extra: Type.Optional(
-        Type.Record(Type.String(), Type.Unknown(), {
-          description:
-            "其他架构专属扩展字段（与前端 agentBridge 对齐）：i2i / control_nets / hires / upscale / face_detailer / refs / video / mode / fast / resolution",
+      video: Type.Optional(
+        Type.Object({
+          mode: Type.Optional(Type.Union([Type.Literal("t2v"), Type.Literal("i2v"), Type.Literal("ref")])),
+          ref_image: Type.Optional(Type.String({ description: "First frame in input/" })),
+          last_image: Type.Optional(Type.String({ description: "End frame in input/" })),
+          duration_s: Type.Optional(Type.Number({ description: "Duration in seconds" })),
         })
       ),
     }),
@@ -115,52 +244,122 @@ export function createUiTools(dispatch: UiToolDispatcher): ToolDefinition[] {
   const uiGenerateSubmit = defineTool({
     name: "ui_generate_submit",
     label: "提交生图任务",
-    description:
-      "触发当前生图画布的真实参数校验与生图提交逻辑（自动跳转生图页并等待就绪），返回校验错误或提交后的 prompt_id。",
+    description: "Validate and submit the current Generate canvas (auto-navigates to Generate page; normal mode is async-tracked via bg_task, background/live return immediately).",
     parameters: Type.Object({
-      background: Type.Optional(
-        Type.Boolean({ description: "是否启动后台连续生成模式（默认 false，即普通单次提交）" })
+      mode: Type.Optional(
+        Type.Union([Type.Literal("normal"), Type.Literal("background"), Type.Literal("live")], {
+          description: "Default: normal",
+        })
       ),
+      wait_seconds: Type.Optional(Type.Number({ description: "Normal mode sync wait in seconds (0-60, default: 0)" })),
     }),
     async execute(toolCallId, params, signal) {
-      const res = await dispatch(toolCallId, "ui_generate_submit", params as Record<string, unknown>, signal);
+      const uiArgs: Record<string, unknown> = {};
+      if (params.mode !== undefined) uiArgs.mode = params.mode;
+      const res = await dispatch(toolCallId, "ui_generate_submit", uiArgs, signal);
+      if (!res.ok) return formatUiResult(res);
+
+      const rec = res.result && typeof res.result === "object" ? (res.result as Record<string, unknown>) : null;
+      const promptId = typeof rec?.prompt_id === "string" ? rec.prompt_id : "";
+      const mode = typeof rec?.mode === "string" ? rec.mode : params.mode || "normal";
+      if (taskCtx && promptId && rec?.submitted === true && mode === "normal") {
+        const tracked = await taskCtx.runtime.trackAsyncJob({
+          sessionId: taskCtx.sessionId,
+          callId: toolCallId,
+          toolName: "ui_generate_submit",
+          label: `Generate (${promptId.slice(0, 8)})`,
+          kind: "generation",
+          targetId: promptId,
+          waitSeconds: params.wait_seconds ?? 0,
+          signal,
+        });
+        const merged = {
+          ...rec,
+          background: tracked.background,
+          ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
+          status: tracked.status,
+          summary: tracked.summary,
+          ...(tracked.result && typeof tracked.result === "object" ? { task_result: tracked.result } : {}),
+        };
+        const failed = !tracked.background && (tracked.status === "error" || tracked.status === "cancelled");
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(merged) }],
+          details: merged,
+          ...(failed ? { isError: true } : {}),
+        };
+      }
       return formatUiResult(res);
     },
   });
 
   const uiGenerateInterrupt = defineTool({
     name: "ui_generate_interrupt",
-    label: "中断当前生图",
-    description: "中断当前正在执行的 ComfyUI 生图任务，并停止后台连续生成或 Live 循环。",
-    parameters: Type.Object({}),
+    label: "停止生图或清理队列",
+    description: "Stop the running generation/background loop and/or remove queued prompts.",
+    parameters: Type.Object({
+      target: Type.Optional(
+        Type.Union([Type.Literal("auto"), Type.Literal("background"), Type.Literal("comfyui"), Type.Literal("none")], {
+          description: "Default: auto",
+        })
+      ),
+      clear_queue: Type.Optional(Type.Boolean({ description: "Clear all queued prompts" })),
+      delete_prompt_ids: Type.Optional(Type.Array(Type.String(), { description: "Specific prompt_ids to remove" })),
+    }),
     async execute(toolCallId, params, signal) {
       const res = await dispatch(toolCallId, "ui_generate_interrupt", params as Record<string, unknown>, signal);
+      if (res.ok && taskCtx) {
+        if (params.clear_queue || params.target === "comfyui" || params.target === "auto" || !params.target) {
+          taskCtx.runtime.cancelGenerationTasks(taskCtx.sessionId, { cancelAll: true });
+        } else if (params.delete_prompt_ids?.length) {
+          taskCtx.runtime.cancelGenerationTasks(taskCtx.sessionId, { promptIds: params.delete_prompt_ids });
+        }
+      }
       return formatUiResult(res);
     },
   });
 
-  const uiRefreshView = defineTool({
-    name: "ui_refresh_view",
-    label: "刷新前端视图",
-    description:
-      "在后端完成下载、收藏、通配符或模型文件变更后，通知浏览器刷新对应视图状态（queue/history/downloads/favorites/generate_options/local_models/wildcards）。",
+  const askUser = defineTool({
+    name: "ask_user",
+    label: "向用户提问",
+    description: "Show a compact choice card and wait for user input when a decision or preference is genuinely needed (returns { cancelled, selected, custom_text? }).",
     parameters: Type.Object({
-      scopes: Type.Array(
-        Type.Union([
-          Type.Literal("queue"),
-          Type.Literal("history"),
-          Type.Literal("downloads"),
-          Type.Literal("favorites"),
-          Type.Literal("generate_options"),
-          Type.Literal("local_models"),
-          Type.Literal("wildcards"),
-        ]),
-        { description: "需要刷新的视图范围列表", minItems: 1 }
+      question: Type.String({ description: "Concise question to ask the user" }),
+      options: Type.Array(
+        Type.Object({
+          label: Type.String({ description: "Short option label" }),
+          description: Type.Optional(Type.String({ description: "Optional option detail" })),
+        }),
+        { description: "1-6 options", minItems: 1, maxItems: 6 }
       ),
+      multi_select: Type.Optional(Type.Boolean({ description: "Allow multiple selections (default: false)" })),
+      allow_custom: Type.Optional(Type.Boolean({ description: "Allow free-text input (default: true)" })),
     }),
     async execute(toolCallId, params, signal) {
-      const res = await dispatch(toolCallId, "ui_refresh_view", params as Record<string, unknown>, signal);
-      return formatUiResult(res);
+      if (!dispatchQuestion) {
+        const errPayload: unknown = {
+          ok: false,
+          error: "Interactive user prompts are not supported in this environment",
+        };
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(errPayload) }],
+          details: errPayload,
+          isError: true,
+        };
+      }
+      const answer = await dispatchQuestion(
+        toolCallId,
+        {
+          question: params.question,
+          options: params.options,
+          multi_select: Boolean(params.multi_select),
+          allow_custom: params.allow_custom !== false,
+        },
+        signal
+      );
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(answer) }],
+        details: answer as unknown,
+      };
     },
   });
 
@@ -170,6 +369,6 @@ export function createUiTools(dispatch: UiToolDispatcher): ToolDefinition[] {
     uiGenerateSetParams,
     uiGenerateSubmit,
     uiGenerateInterrupt,
-    uiRefreshView,
+    askUser,
   ];
 }

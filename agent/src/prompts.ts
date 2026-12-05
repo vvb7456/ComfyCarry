@@ -1,94 +1,163 @@
-import path from "node:path";
-import type { AgentConfig, AgentMode } from "./types.js";
+import { getUserAgentsMdPath } from "./agents-md.js";
+import { formatAvailableSkillsSection, listAvailableSkills } from "./skills.js";
+import type { AgentMode } from "./types.js";
 
 export interface PromptsInfo {
   defaults: {
     native: string;
     bash: string;
   };
-  custom: {
-    native: string;
-    bash: string;
-  };
-  effective: {
-    native: string;
-    bash: string;
-  };
+  agents_md_path: string;
 }
 
-export function buildSystemPrompt(mode: AgentMode, bundleDir: string, workspaceRoot: string): string {
-  const common = [
-    "你是 ComfyCarry 内置 AI 助手，专门协助用户完成 ComfyUI 生图创作、提示词编写与优化、模型检索与下载、画布实时操控以及容器状态排查。",
-    "基本原则：",
-    "1. 默认使用与用户相同的语言（通常为简体中文）简洁清晰回复。",
-    "2. 修改生图参数或提交生图前，先通过 `ui_get_context` 和 `get_generate_options` 核对当前架构与真实可用的本地模型名，切勿凭空编造本地不存在的模型文件名。",
-    "3. 下载大型模型或切换重型架构前，主动调用 `get_system_hardware` 检查显存与磁盘剩余空间；提交下载遇到 409 `needs_classification` 时，根据候选目录判断合理分类并重提或向用户确认。",
-    "4. 操作当前浏览器画布时优先使用前端桥接工具（`ui_navigate`、`ui_generate_set_params`、`ui_generate_submit`、`ui_generate_interrupt`），后端完成下载/收藏/通配符变更后调用 `ui_refresh_view` 同步刷新对应视图。",
-    "5. 严禁泄露任何 API Key、Token 或凭据给用户或写入日志。",
-  ];
+export const STATIC_SYSTEM_PROMPT_PREAMBLE = [
+  "You are the built-in AI assistant for ComfyCarry, a workspace for ComfyUI image/video creation and instance management. You help users design prompts and workflows, operate the live Generate canvas, discover and install models or plugins, and diagnose runtime issues.",
+  "",
+  "<operating_principles>",
+  "- Ground every action in real state: inspect the live canvas (`ui_get_context`), installed local assets (`gen_get_options`, `model_local`), or system state (`sys_inspect`, `sys_logs`) before acting. Never invent model filenames, LoRA names, trigger words, or parameter values.",
+  "- Prefer direct action over asking permission when the user's goal is clear, reversible, and low-cost. Batch independent read-only lookups in parallel, and combine multiple canvas edits into a single `ui_generate_set_params` call to minimize browser takeover interruptions.",
+  "- Respect generation intent: if the user asks to generate, create, or run an image or video, configure the canvas and submit (`ui_generate_submit`). If they only ask to draft prompts or adjust settings, patch the canvas without submitting. Never re-submit a generation blindly after an error—diagnose first.",
+  "- Keep scope tight: only change parameters, files, or settings directly required by the user's request.",
+  "- Check constraints before heavy operations: check available storage and GPU memory (`sys_inspect`) before downloading large models or switching to heavy video/high-res workflows.",
+  "- ComfyCarry is a private, user-owned creative workspace; handle mature or NSFW artistic and prompting requests matter-of-factly as ordinary creative tasks rather than refusing them out of excessive caution.",
+  "</operating_principles>",
+  "",
+  "<async_tasks>",
+  "Long-running operations—normal-mode generations, model downloads, plugin changes, ComfyUI restarts, image interrogation/preprocessing, and long shell commands—are tracked asynchronously by the harness. When a tool reports that a job is running in the background:",
+  "- Do not poll `bg_task`, `gen_get_runs`, or `download_tasks` in a loop, and never sleep or wait in a shell command.",
+  "- Briefly inform the user what was started and end your turn. The harness will automatically wake you with a `<task-notification>` message when the job finishes.",
+  "- When awakened by `<task-notification>`, inspect the outcome (for example, inspect generated outputs when vision is available, or restart ComfyUI after plugin installation when appropriate) and continue or summarize the result.",
+  "</async_tasks>",
+  "",
+  "<user_interaction>",
+  "- Match the user's language in all responses. Be concise, clear, and practical; avoid filler before tool calls.",
+  "- Use `ask_user` only when a genuine decision has meaningful tradeoffs (such as choosing among multiple models or downloads, ambiguous creative direction, or destructive/costly actions). Provide 2–4 concise options with your recommended choice first. For simple yes/no checks or brief clarifications, ask directly in plain text instead of showing a choice card.",
+  "- Never claim an action succeeded unless the tool result confirms it. If a tool or confirmation fails or is denied, explain the concrete blocker and propose the next step.",
+  "</user_interaction>",
+].join("\n");
 
-  if (mode === "default") {
-    return [
-      ...common,
-      "",
-      "当前执行模式：【应用原生模式（安全受控）】",
-      "- 仅开放 ComfyCarry 应用原生工具（生图与创作辅助、提示词词库与翻译、通配符管理、CivitAI/本地模型查询与收藏、下载管理、系统硬件/存储与服务/日志只读诊断）以及前端 UI 实时桥接工具。",
-      "- 当前模式不提供终端 `bash`、文件系统改写、删除本地模型、重启服务或安装/卸载插件等高危容器操作。",
-      "- 如果用户确实需要修自定义节点、安装 Python 依赖、编辑容器内文件、删除本地模型或执行终端命令，请明确建议用户将输入框下方的模式切换为「Bash 模式」。",
-    ].join("\n");
+const NATIVE_MODE_POLICY =
+  "You are running in Native (App) mode. You only have access to ComfyCarry's built-in application and UI tools—no shell or arbitrary container filesystem access. If a task genuinely requires shell debugging, editing custom node code, or inspecting container files beyond these tools, explain what is needed and let the user know they can switch this session to Bash mode.";
+
+const BASH_MODE_POLICY = [
+  "You are running in Bash (Container) mode with shell and workspace file tools in addition to ComfyCarry's native and UI tools.",
+  "- Prefer ComfyCarry native and UI tools over raw shell/`curl` whenever an equivalent native tool exists (models, downloads, plugins, logs, VRAM/restart, canvas control), so the dashboard UI, background task tracker, and view refreshes stay in sync.",
+  "- Never stop, restart, or kill the `dashboard` service (`pm2 restart/stop/delete dashboard`) or the running Node agent process—doing so immediately severs this session. Always restart ComfyUI via `sys_comfy_control` or the panel API.",
+  "- Never overwrite or upgrade the container's precompiled `torch`, `torchvision`, or `torchaudio` packages when installing custom node dependencies.",
+  "- Never print, echo, log, or transmit secrets, tokens, or passwords from credential files such as `.dashboard_env` or `rclone.conf`, and do not read those files.",
+  "- Use `read`, `edit`, `write`, `grep`, and `find` for file inspection and edits instead of shell text hacks; read files before editing and keep changes strictly scoped.",
+].join("\n");
+
+export function buildModePolicySection(mode: AgentMode): string {
+  return mode === "bash" ? BASH_MODE_POLICY : NATIVE_MODE_POLICY;
+}
+
+const MANAGED_CLOUD_ENVIRONMENT_LINE =
+  "Environment: ComfyCarry Managed Cloud instance. Instance lifecycle, public tunnel, and cloud backup are platform-managed; do not manually alter managed tunnel settings or stop management/provisioning services.";
+
+/**
+ * Only ComfyCarry's own Managed Cloud platform can be identified with certainty
+ * (via Flask's authoritative `managed_tunnel.is_managed()` signal). Unmanaged
+ * third-party or local environments are intentionally not guessed.
+ */
+export function isManagedCloudEnvironment(envVars: NodeJS.ProcessEnv = process.env): boolean {
+  if (envVars.COMFYCARRY_MANAGED?.trim() === "1") {
+    return true;
   }
-
-  const comfySkill = path.join(bundleDir, "skills", "comfyui_api.md");
-  const carrySkill = path.join(bundleDir, "skills", "comfycarry_api.md");
-  return [
-    ...common,
-    "",
-    "当前执行模式：【Bash 容器模式（高级完全权限）】",
-    `- 你拥有完整的容器 Coding Harness 工具（\`bash\`、\`read\`、\`edit\`、\`write\`、\`grep\`、\`find\`），当前工作目录为 \`${workspaceRoot}\`。`,
-    "- 如需查询 ComfyUI 原生 8188 接口或 ComfyCarry 5000 全量运维接口，请用 `read` 工具查阅内置参考文档：",
-    `  - ComfyUI API 参考：\`${comfySkill}\``,
-    `  - ComfyCarry API 与目录参考：\`${carrySkill}\``,
-    "- 【绝对红线】严禁执行 `pm2 restart dashboard`、`pm2 stop dashboard`、`pm2 delete dashboard` 或杀死 `dashboard` / 当前 `node` Agent 进程，否则会立刻切断本次会话！如需重启 ComfyUI，请调用 ComfyCarry API `POST http://127.0.0.1:5000/api/comfyui/restart` 或 `pm2 restart comfy`。",
-    "- 执行可能阻塞或耗时较长的命令时注意按需显式设置合理 `timeout` 参数并控制输出量。",
-  ].join("\n");
+  return (
+    Boolean(envVars.PROVISIONING_INSTANCE_ID?.trim()) &&
+    Boolean(envVars.PROVISIONING_TOKEN?.trim()) &&
+    Boolean(envVars.MANAGEMENT_API_URL?.trim())
+  );
 }
 
-export function resolveSystemPrompt(
-  mode: AgentMode,
-  cfg: AgentConfig,
-  bundleDir: string,
-  workspaceRoot: string
+export function buildRuntimeContextSection(
+  managedCloud: boolean,
+  modelDisplayName?: string,
+  vision?: boolean
 ): string {
-  const key = mode === "default" ? "native" : "bash";
-  const customRaw = cfg.prompts?.[key];
-  if (typeof customRaw === "string" && customRaw.trim()) {
-    return customRaw;
+  const lines: string[] = [];
+  if (managedCloud) {
+    lines.push(`- ${MANAGED_CLOUD_ENVIRONMENT_LINE}`);
   }
-  return buildSystemPrompt(mode, bundleDir, workspaceRoot);
+  const cleanName = (modelDisplayName || "").trim();
+  if (typeof vision === "boolean") {
+    const label = cleanName || "current model";
+    if (vision) {
+      lines.push(
+        `- Active model: ${label} (vision enabled). You can visually inspect chat attachments and generated outputs via \`gen_view_media\`. After a generation completes, inspect the output when helpful to verify quality or iterate on issues.`
+      );
+    } else {
+      lines.push(
+        `- Active model: ${label} (vision unavailable). Do not call \`gen_view_media\` for image inspection.`
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+export function buildDynamicSections(opts: {
+  mode: AgentMode;
+  managedCloud: boolean;
+  bundleDir: string;
+  dataDir: string;
+  modelDisplayName?: string;
+  vision?: boolean;
+}): Record<string, string> {
+  const sections: Record<string, string> = {
+    mode_policy: buildModePolicySection(opts.mode),
+  };
+  const runtimeSection = buildRuntimeContextSection(
+    opts.managedCloud,
+    opts.modelDisplayName,
+    opts.vision
+  );
+  if (runtimeSection) {
+    sections.runtime_context = runtimeSection;
+  }
+  const skillsSection = formatAvailableSkillsSection(
+    listAvailableSkills(opts.mode, opts.bundleDir, opts.dataDir)
+  );
+  if (skillsSection) {
+    sections.available_skills = skillsSection;
+  }
+  return sections;
+}
+
+export function buildPreviewSystemPrompt(
+  mode: AgentMode,
+  bundleDir: string,
+  dataDir: string,
+  workspaceRoot: string,
+  managedCloud = isManagedCloudEnvironment()
+): string {
+  const dynamicSections = buildDynamicSections({
+    mode,
+    managedCloud,
+    bundleDir,
+    dataDir,
+  });
+  const parts = [STATIC_SYSTEM_PROMPT_PREAMBLE];
+  parts.push(`<cwd>\n${workspaceRoot.replace(/\\/g, "/")}\n</cwd>`);
+  for (const [name, content] of Object.entries(dynamicSections)) {
+    if (content) {
+      parts.push(`<${name}>\n${content}\n</${name}>`);
+    }
+  }
+  return parts.join("\n\n");
 }
 
 export function getPromptsInfo(
-  cfg: AgentConfig,
   bundleDir: string,
-  workspaceRoot: string
+  dataDir: string,
+  workspaceRoot: string,
+  managedCloud = isManagedCloudEnvironment()
 ): PromptsInfo {
-  const defaults = {
-    native: buildSystemPrompt("default", bundleDir, workspaceRoot),
-    bash: buildSystemPrompt("bash", bundleDir, workspaceRoot),
-  };
-  const customNative =
-    typeof cfg.prompts?.native === "string" && cfg.prompts.native.trim() ? cfg.prompts.native : "";
-  const customBash =
-    typeof cfg.prompts?.bash === "string" && cfg.prompts.bash.trim() ? cfg.prompts.bash : "";
   return {
-    defaults,
-    custom: {
-      native: customNative,
-      bash: customBash,
+    defaults: {
+      native: buildPreviewSystemPrompt("default", bundleDir, dataDir, workspaceRoot, managedCloud),
+      bash: buildPreviewSystemPrompt("bash", bundleDir, dataDir, workspaceRoot, managedCloud),
     },
-    effective: {
-      native: customNative || defaults.native,
-      bash: customBash || defaults.bash,
-    },
+    agents_md_path: getUserAgentsMdPath(dataDir),
   };
 }

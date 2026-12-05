@@ -73,6 +73,42 @@ export class FlaskClient {
     };
   }
 
+  async requestFormData<T = unknown>(
+    endpointPath: string,
+    form: FormData,
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    }
+  ): Promise<FlaskJsonResponse<T>> {
+    const url = new URL(endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`, this.baseUrl);
+    const headers = this.buildHeaders();
+    const timeoutSignal = AbortSignal.timeout(options?.timeoutMs ?? 25_000);
+    const signal = options?.signal
+      ? AbortSignal.any([options.signal, timeoutSignal])
+      : timeoutSignal;
+
+    const resp = await fetch(url, {
+      method: "POST",
+      headers,
+      body: form,
+      signal,
+    });
+
+    const text = await resp.text();
+    let parsed: unknown = text;
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = { raw: text };
+    }
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      data: parsed as T,
+    };
+  }
+
   async requestBinary(
     endpointPath: string,
     options?: {
@@ -156,51 +192,4 @@ export function stripHtml(html: unknown, maxLen = 600): string {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   return plain.length > maxLen ? `${plain.slice(0, maxLen)}...` : plain;
-}
-
-export function sanitizeUrlTokens(value: string): string {
-  try {
-    const u = new URL(value);
-    for (const key of ["token", "api_key", "apikey", "key", "secret", "password", "auth"]) {
-      if (u.searchParams.has(key)) {
-        u.searchParams.set(key, "***");
-      }
-    }
-    return u.toString();
-  } catch {
-    return value.replace(/([?&](?:token|api_key|apikey|key|secret|password|auth)=)[^&#\s]+/gi, "$1***");
-  }
-}
-
-const SECRET_KEYS = new Set([
-  "api_key",
-  "civitai_key",
-  "api_token",
-  "token",
-  "password",
-  "secret",
-  "client_secret",
-  "access_token",
-  "refresh_token",
-]);
-
-export function redactSecretsDeep(input: unknown): unknown {
-  if (typeof input === "string") {
-    return /^https?:\/\//i.test(input) ? sanitizeUrlTokens(input) : input;
-  }
-  if (Array.isArray(input)) {
-    return input.map((v) => redactSecretsDeep(v));
-  }
-  if (input && typeof input === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
-      const lk = k.toLowerCase();
-      if (SECRET_KEYS.has(lk)) {
-        continue;
-      }
-      out[k] = redactSecretsDeep(v);
-    }
-    return out;
-  }
-  return input;
 }

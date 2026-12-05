@@ -1,14 +1,20 @@
+---
+name: comfyui-api
+description: Raw ComfyUI 8188 API endpoints, directory layout, and custom node debugging reference.
+modes: bash
+---
+
 # ComfyUI Native API Reference (Bash Mode)
 
 Base URL: `http://127.0.0.1:8188` (no auth required inside container).
 
 ## Key Directories
-- ComfyUI root: `/workspace/ComfyUI` (or `$COMFYUI_DIR`)
-- Models: `/workspace/ComfyUI/models/{checkpoints,diffusion_models,loras,vae,text_encoders,clip,controlnet,upscale_models,embeddings}`
-- Custom nodes: `/workspace/ComfyUI/custom_nodes/`
-- Output / Input / Temp: `/workspace/ComfyUI/{output,input,temp}`
-- Workflows: `/workspace/ComfyUI/user/default/workflows/`
-- Wildcards: `/workspace/ComfyUI/wildcards/`
+- ComfyUI root: `$COMFYUI_DIR` (typically `$WORKSPACE_ROOT/ComfyUI`)
+- Models: `$COMFYUI_DIR/models/{checkpoints,diffusion_models,loras,vae,text_encoders,clip,controlnet,upscale_models,embeddings}`
+- Custom nodes: `$COMFYUI_DIR/custom_nodes/`
+- Output / Input / Temp: `$COMFYUI_DIR/{output,input,temp}`
+- Workflows: `$COMFYUI_DIR/user/default/workflows/`
+- Wildcards: `$COMFYUI_DIR/wildcards/`
 
 ## Core Endpoints
 - `GET /system_stats` — ComfyUI version, Python/PyTorch versions, GPU VRAM stats.
@@ -23,7 +29,7 @@ Base URL: `http://127.0.0.1:8188` (no auth required inside container).
 - `POST /free` — `{ "unload_models": true, "free_memory": true }` to reclaim VRAM.
 
 ## Custom Node Debugging Tips
-- Check logs via `/workspace/comfy.log` or ComfyCarry `GET /api/logs/comfy?lines=150`.
-- Python executable in container: `/usr/local/bin/python3` (Python 3.13) or `$COMFYCARRY_PYTHON`.
-- Never overwrite pinned `torch`/`torchvision`/`torchaudio` versions when installing custom node dependencies.
-- To restart ComfyUI after installing/fixing custom nodes, prefer ComfyCarry API `POST http://127.0.0.1:5000/api/comfyui/restart` (with `X-Agent-Internal-Token` or API key) rather than manually killing processes.
+- Check logs via the `sys_logs(service="comfy")` tool or `$WORKSPACE_ROOT/comfy.log`.
+- Python executable in container: `$COMFYCARRY_PYTHON` or `/usr/local/bin/python3`.
+- Never overwrite or upgrade precompiled `torch`, `torchvision`, or `torchaudio` when installing custom node dependencies.
+- To restart ComfyUI after installing or fixing custom nodes, use `sys_comfy_control(action="restart")` rather than killing processes manually.

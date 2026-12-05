@@ -1,0 +1,338 @@
+import { truncateHeadTail, type FlaskJsonResponse } from "../flask-client.js";
+
+export interface ToolTextResult {
+  content: Array<{ type: "text"; text: string }>;
+  details: unknown;
+  isError?: boolean;
+}
+
+const KNOWN_ERROR_HINTS: Record<string, { message: string; hint?: string }> = {
+  civitai_key_required: {
+    message: "CivitAI API Key is not configured",
+    hint: "Ask the user to configure their CivitAI API Key in Models -> CivitAI -> Settings.",
+  },
+  dl_civitai_key_required: {
+    message: "CivitAI API Key is required to download CivitAI models",
+    hint: "Ask the user to configure their CivitAI API Key in Models -> CivitAI -> Settings.",
+  },
+  search_timeout: {
+    message: "CivitAI search timed out",
+    hint: "Retry later or simplify the search query.",
+  },
+  search_unavailable: {
+    message: "CivitAI search service is temporarily unavailable",
+    hint: "Check network connectivity or retry later.",
+  },
+  civitai_api_timeout: {
+    message: "CivitAI API request timed out",
+    hint: "Retry later.",
+  },
+  civitai_api_failed: {
+    message: "CivitAI API request failed",
+    hint: "Verify the CivitAI API key or retry later.",
+  },
+  civitai_not_found: {
+    message: "Model or file not found on CivitAI",
+    hint: "This model ID or SHA256 is not indexed or public on CivitAI; do not retry.",
+  },
+  dl_no_retry_needed: {
+    message: "Download task cannot be retried in its current state",
+    hint: "Only failed tasks can be retried; call download_submit to re-download cancelled or completed tasks.",
+  },
+  dl_retry_failed: {
+    message: "Failed to retry download task",
+    hint: "Inspect detail for the root cause before retrying or re-submitting.",
+  },
+  folder_not_empty: {
+    message: "Wildcard folder is not empty",
+    hint: "Delete files inside the folder first, then call delete_folder.",
+  },
+  folder_not_found: {
+    message: "Wildcard folder not found",
+    hint: "Call wildcard(action='list') to verify existing folder names.",
+  },
+  dl_url_required: {
+    message: "Missing download url",
+    hint: "Provide url for direct downloads, or pass source='civitai' with model_id.",
+  },
+  dl_model_id_required: {
+    message: "Missing CivitAI model_id",
+    hint: "Use model_search to find the exact CivitAI model_id first.",
+  },
+  dl_filename_required: {
+    message: "Missing or invalid filename",
+    hint: "Filename must be non-empty and contain no '/'.",
+  },
+  dl_save_dir_or_model_type_required: {
+    message: "Missing target directory",
+    hint: "Provide model_type (e.g. checkpoints, loras, vae) or save_dir.",
+  },
+  path_invalid: {
+    message: "Invalid or out-of-bounds target path",
+    hint: "Prefer model_type over manually constructing paths.",
+  },
+  dl_probe_auth: {
+    message: "Download requires additional authorization or payment",
+    hint: "Inform the user that this file is gated and cannot be downloaded automatically.",
+  },
+  dl_early_access: {
+    message: "Model version is in CivitAI Early Access",
+    hint: "Try another public version or inform the user that it requires credits.",
+  },
+  dl_no_downloadable: {
+    message: "Model version has no downloadable weight files",
+    hint: "Check other versions of this model.",
+  },
+  dl_civitai_invalid: {
+    message: "Invalid CivitAI model parameters",
+    hint: "Verify model_id and version_id.",
+  },
+  dl_civitai_runtime: {
+    message: "Failed to resolve CivitAI model download",
+    hint: "Inspect detail for the cause (API error, unavailable file, or invalid model ID).",
+  },
+  dl_cannot_cancel: {
+    message: "Download task cannot be cancelled in its current state",
+    hint: "Only active, queued, or paused downloads can be cancelled.",
+  },
+  dl_cannot_pause: {
+    message: "Download task cannot be paused in its current state",
+    hint: "Only active or queued downloads can be paused.",
+  },
+  dl_cannot_resume: {
+    message: "Download task cannot be resumed in its current state",
+    hint: "Only paused downloads can be resumed.",
+  },
+  dl_task_not_found: {
+    message: "Download task not found",
+    hint: "Call download_tasks(action='snapshot') to get active download_id values.",
+  },
+  dl_submit_failed: {
+    message: "Failed to submit download to aria2",
+    hint: "Inspect detail and check download service health or URL reachability.",
+  },
+  model_not_found: {
+    message: "Local model record not found",
+    hint: "Call model_local(action='list') to verify local_model_id.",
+  },
+  not_in_comfy_dir: {
+    message: "Path is outside the allowed ComfyUI directory",
+    hint: "Use paths inside the ComfyUI workspace or pass model_type.",
+  },
+  file_not_found: {
+    message: "Target file not found",
+    hint: "Verify the filename exists in the expected directory.",
+  },
+  fav_not_found: {
+    message: "Favorite entry not found",
+    hint: "Call model_favorites(action='list') to verify fav_key or model_id.",
+  },
+  fav_model_id_required: {
+    message: "Missing model_id for favorite operation",
+  },
+  comfyui_offline: {
+    message: "ComfyUI is offline",
+    hint: "Check ComfyUI status with sys_inspect(sections=['comfyui']) or restart via sys_comfy_control.",
+  },
+  workflow_build_failed: {
+    message: "Failed to build ComfyUI workflow",
+    hint: "Inspect detail for missing models, invalid parameters, or unsupported workflow options.",
+  },
+  submit_failed: {
+    message: "Failed to submit workflow to ComfyUI",
+    hint: "Inspect detail and verify ComfyUI is healthy.",
+  },
+  install_failed: {
+    message: "Plugin installation request failed",
+    hint: "Inspect detail and check sys_logs(service='comfy') for ComfyUI-Manager errors.",
+  },
+  uninstall_failed: {
+    message: "Plugin uninstall request failed",
+    hint: "Inspect detail and verify plugin_id via sys_plugins(action='list').",
+  },
+  update_failed: {
+    message: "Plugin update request failed",
+    hint: "Inspect detail and check sys_logs(service='comfy').",
+  },
+  action_failed: {
+    message: "Plugin action request failed",
+    hint: "Inspect detail and verify plugin state via sys_plugins(action='list').",
+  },
+  result_not_found: {
+    message: "Job result is not available in ComfyUI history yet",
+  },
+  missing_parent: {
+    message: "Missing required parent parameter",
+    hint: "Pass parent group name (from prompt_library(action='tree')) when action='tags'.",
+  },
+  unsupported_preprocess_type: {
+    message: "Unsupported ControlNet preprocessor type",
+    hint: "Use one of: pose, canny, depth, lineart.",
+  },
+  no_image_or_input: {
+    message: "Missing input image",
+    hint: "Provide input_name for an existing image in ComfyUI input/.",
+  },
+  wildcard_not_found: {
+    message: "Wildcard file not found",
+    hint: "Call wildcard(action='list') to check existing names.",
+  },
+  invalid_wildcard_name: {
+    message: "Invalid wildcard name",
+    hint: "Use a relative name without traversal or illegal characters.",
+  },
+  no_comfyui: {
+    message: "Cannot connect to ComfyUI",
+    hint: "ComfyUI may be offline or restarting; inspect with sys_inspect(sections=['comfyui']) or sys_logs(service='comfy').",
+  },
+  unreachable: {
+    message: "ComfyUI is temporarily unreachable",
+    hint: "ComfyUI may be restarting or stopped; check comfy logs or retry later.",
+  },
+  free_failed: {
+    message: "Failed to free ComfyUI VRAM",
+    hint: "Verify ComfyUI is running, or restart via sys_comfy_control(action='restart').",
+  },
+  unknown_needs_files: {
+    message: "Plugin is missing repository/source metadata (files)",
+    hint: "Call sys_plugins(action='list') or sys_plugins(action='search') to get the exact plugin_id.",
+  },
+  url_required: {
+    message: "Missing Git repository URL",
+    hint: "Provide an http:// or https:// git_url for install_git.",
+  },
+};
+
+function extractErrorKey(data: unknown): string | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const rec = data as Record<string, unknown>;
+  const raw =
+    (typeof rec.error_key === "string" && rec.error_key) ||
+    (typeof rec.error === "string" && rec.error) ||
+    (typeof rec.code === "string" && rec.code) ||
+    "";
+  if (!raw) return undefined;
+  // Strip i18n namespaces such as "models.err.dl_url_required" -> "dl_url_required"
+  const lastDot = raw.lastIndexOf(".");
+  return lastDot >= 0 ? raw.slice(lastDot + 1) : raw;
+}
+
+function extractRawDetail(data: unknown): string | undefined {
+  if (typeof data === "string" && data.trim()) return data.trim();
+  if (!data || typeof data !== "object") return undefined;
+  const rec = data as Record<string, unknown>;
+  for (const key of ["detail", "message", "error", "raw"]) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  const params = rec.error_params;
+  if (params && typeof params === "object") {
+    const pRec = params as Record<string, unknown>;
+    for (const key of ["detail", "message", "error"]) {
+      const val = pRec[key];
+      if (typeof val === "string" && val.trim()) return val.trim();
+    }
+    const entries = Object.entries(pRec).filter(
+      ([, v]) => v !== undefined && v !== null && String(v).trim() !== ""
+    );
+    if (entries.length > 0) {
+      return entries.map(([k, v]) => `${k}=${String(v)}`).join(", ");
+    }
+  }
+  return undefined;
+}
+
+function fallbackHttpHint(status: number): string | undefined {
+  if (status === 404) return "Target resource not found; query the latest list to verify its ID or name.";
+  if (status === 401 || status === 403) return "Insufficient permissions or credentials; check the relevant API key or auth configuration.";
+  if (status === 502 || status === 503 || status === 504) {
+    return "Upstream or backend service is temporarily unavailable; check service status or retry later.";
+  }
+  return undefined;
+}
+
+export function toolOk(data: unknown, maxChars = 16_000): ToolTextResult {
+  const text = truncateHeadTail(JSON.stringify(data), maxChars);
+  return {
+    content: [{ type: "text" as const, text }],
+    details: data,
+  };
+}
+
+export function toolTextOk(text: string, details: unknown, maxChars = 16_000): ToolTextResult {
+  return {
+    content: [{ type: "text" as const, text: truncateHeadTail(text, maxChars) }],
+    details,
+  };
+}
+
+export function toolError(
+  opts: {
+    status?: number;
+    error?: string;
+    hint?: string;
+    data?: unknown;
+  },
+  maxChars = 16_000
+): ToolTextResult {
+  const errorKey = extractErrorKey(opts.data);
+  const known = errorKey ? KNOWN_ERROR_HINTS[errorKey] : undefined;
+  const rawDetail = extractRawDetail(opts.data);
+  const message =
+    opts.error ||
+    known?.message ||
+    rawDetail ||
+    (opts.status ? `Request failed (HTTP ${opts.status})` : "Tool execution failed");
+  const hint = opts.hint || known?.hint || (opts.status ? fallbackHttpHint(opts.status) : undefined);
+
+  const payload: Record<string, unknown> = {
+    ok: false,
+    ...(opts.status !== undefined ? { status: opts.status } : {}),
+    error: message,
+    ...(errorKey ? { error_code: errorKey } : {}),
+    ...(rawDetail && rawDetail !== message ? { detail: rawDetail } : {}),
+    ...(hint ? { hint } : {}),
+  };
+
+  return {
+    content: [{ type: "text" as const, text: truncateHeadTail(JSON.stringify(payload), maxChars) }],
+    details: payload,
+    isError: true,
+  };
+}
+
+export function formatFlaskError(
+  resp: FlaskJsonResponse<unknown>,
+  maxChars = 16_000,
+  extraHint?: string
+): ToolTextResult {
+  return toolError({ status: resp.status, data: resp.data, hint: extraHint }, maxChars);
+}
+
+export function formatCaughtError(err: unknown, maxChars = 16_000): ToolTextResult {
+  const isTimeout =
+    err instanceof Error &&
+    (err.name === "TimeoutError" || /timed?\s*out/i.test(err.message));
+  if (isTimeout) {
+    return toolError(
+      {
+        status: 504,
+        error: "Backend request timed out",
+        hint: "The operation is taking longer than expected or upstream is slow; check service status or retry later.",
+      },
+      maxChars
+    );
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return toolError({ error: msg }, maxChars);
+}
+
+/**
+ * Determine whether a tool result represents a failed outcome (used to skip
+ * automatic frontend view refreshes when a mutating call did not succeed).
+ */
+export function isFailedToolDetails(details: unknown): boolean {
+  if (!details || typeof details !== "object") return false;
+  const rec = details as Record<string, unknown>;
+  return rec.ok === false;
+}
