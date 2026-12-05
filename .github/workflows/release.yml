@@ -47,7 +47,7 @@ jobs:
     steps:
       # ── 检出代码 (完整历史用于对比变更与更新 dev-latest 标签) ──
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.channel == 'release' && inputs.tag || github.ref }}
           fetch-depth: 0
@@ -153,7 +153,7 @@ jobs:
       # ── 前端与 Agent 构建 ──
       - name: Setup Node.js
         if: steps.meta.outputs.should_build == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -247,7 +247,7 @@ jobs:
       # ── 发布 Pre-release (dev 通道) ──
       - name: Publish dev Pre-release
         if: steps.meta.outputs.should_build == 'true' && steps.meta.outputs.channel == 'dev'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.DEV_TAG }}
           target_commitish: ${{ steps.meta.outputs.commit_sha }}
@@ -260,7 +260,7 @@ jobs:
       # ── 发布正式 Release (release 通道) ──
       - name: Publish Release
         if: steps.meta.outputs.should_build == 'true' && steps.meta.outputs.channel == 'release'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           target_commitish: ${{ steps.meta.outputs.commit_sha }}
