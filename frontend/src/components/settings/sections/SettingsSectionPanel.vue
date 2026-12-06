@@ -148,11 +148,10 @@ async function applyConfigImport(config: ExportedConfig, isRecovery = false) {
   if (!confirmed) return
 
   if (hasState) {
-    // 停止当前任务并清空队列: 队列里的 pending 由旧配置编译, 不应继续跑。
-    // interrupt 端点内部对后台会话会走完整的 stop_session (置 idle +
-    // interrupt + 清队列); 非后台模式下原生 interrupt 不清队列, 故显式补一次。
-    await post('/api/comfyui/interrupt', {}, { silent: true })
+    // 先清空待执行队列再中断当前任务，防止中断瞬间下一条 pending 抢跑；
+    // 若后台连跑会话在运行，interrupt 端点内部会走 stop_session (置 idle + 清队列 + interrupt)。
     await del('/api/comfyui/queue', undefined, { silent: true })
+    await post('/api/comfyui/interrupt', {}, { silent: true })
   }
 
   const body: Record<string, unknown> = {

@@ -145,6 +145,7 @@ export const ICON_CODEPOINTS = {
   'token': '\uea25',
   'translate': '\ue8e2',
   'tune': '\ue429',
+  'undo': '\ue166',
   'update': '\ue923',
   'upload': '\uf09b',
   'upload_file': '\ue9fc',

@@ -3,29 +3,27 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import { useToast } from '@/composables/useToast'
-import { useEscapeLayer } from '@/composables/useEscapeStack'
-import { usePopoverDismiss } from '@/composables/usePopoverDismiss'
 import { useAgentStore } from '@/stores/agent'
-import type { AgentTreeNode } from '@/types/agent'
+import type { AgentImageAttachment, AgentTreeNode } from '@/types/agent'
 import { formatShortTime, toEpochMs } from './agentImageUtils'
 
 defineOptions({ name: 'AgentBranchPanel' })
 
-const props = defineProps<{
-  open: boolean
-}>()
+const props = withDefaults(defineProps<{
+  active?: boolean
+}>(), {
+  active: true,
+})
 
 const emit = defineEmits<{
-  close: []
   navigated: [nodeId: string]
-  restoreInput: [text: string]
+  restoreInput: [draft: { text: string; images?: AgentImageAttachment[] }]
 }>()
 
 const { t, locale } = useI18n({ useScope: 'global' })
 const { toast } = useToast()
 const agentStore = useAgentStore()
 
-const popoverRef = ref<HTMLElement | null>(null)
 const bodyRef = ref<HTMLElement | null>(null)
 const navigatingId = ref<string | null>(null)
 
@@ -186,7 +184,7 @@ const flatTree = computed<FlatTreeRow[]>(() => {
 })
 
 async function scrollToCurrentLeaf() {
-  if (!props.open) return
+  if (!props.active) return
   await nextTick()
   const container = bodyRef.value
   if (!container) return
@@ -201,40 +199,21 @@ async function checkoutNode(node: AgentTreeNode) {
   try {
     const res = await agentStore.navigateTree(node.id)
     if (res.ok) {
-      if (res.editorText !== undefined) {
-        emit('restoreInput', res.editorText)
+      if (res.editorText !== undefined || (res.editorImages && res.editorImages.length > 0)) {
+        emit('restoreInput', { text: res.editorText ?? '', images: res.editorImages })
       }
       toast(t('agent.tree.checkout_done'), 'info')
       emit('navigated', node.id)
-      emit('close')
     }
   } finally {
     navigatingId.value = null
   }
 }
 
-useEscapeLayer({
-  priority: 'popover',
-  enabled: () => props.open,
-  elements: () => [popoverRef.value],
-  onEscape: () => {
-    emit('close')
-  },
-})
-
-usePopoverDismiss({
-  enabled: () => props.open,
-  elements: () => [popoverRef.value],
-  isInside: (target) => target instanceof Element && Boolean(target.closest('[data-popover-trigger="branch"]')),
-  onDismiss: () => {
-    emit('close')
-  },
-})
-
 watch(
-  () => props.open,
-  async (isOpen) => {
-    if (isOpen && agentStore.activeSessionId) {
+  () => [props.active, agentStore.activeSessionId] as const,
+  async ([isActive, sessionId]) => {
+    if (isActive && sessionId) {
       await scrollToCurrentLeaf()
       await agentStore.loadTree()
       await scrollToCurrentLeaf()
@@ -245,30 +224,22 @@ watch(
 </script>
 
 <template>
-  <Transition name="popover-fade">
-    <div v-if="props.open" class="branch-popover-layer">
-      <div class="branch-popover-backdrop" aria-hidden="true" @click="emit('close')" />
-      <aside
-        ref="popoverRef"
-        class="branch-popover"
-        role="dialog"
-        :aria-label="t('agent.tree.title')"
+  <section class="branch-panel" :aria-label="t('agent.tree.title')">
+    <div class="branch-caption">
+      <span class="branch-caption-title">{{ t('agent.tree.title') }}</span>
+      <button
+        type="button"
+        class="branch-refresh-btn"
+        :disabled="agentStore.treeLoading"
+        :aria-label="t('agent.tree.refresh')"
+        :title="t('agent.tree.refresh')"
+        @click="agentStore.loadTree()"
       >
-        <div class="branch-caption">
-          <span class="branch-caption-title">{{ t('agent.tree.title') }}</span>
-          <button
-            type="button"
-            class="branch-refresh-btn"
-            :disabled="agentStore.treeLoading"
-            :aria-label="t('agent.tree.refresh')"
-            :title="t('agent.tree.refresh')"
-            @click="agentStore.loadTree()"
-          >
-            <MsIcon name="refresh" size="xxs" :class="{ 'is-spin': agentStore.treeLoading }" />
-          </button>
-        </div>
+        <MsIcon name="refresh" size="xxs" :class="{ 'is-spin': agentStore.treeLoading }" />
+      </button>
+    </div>
 
-        <div ref="bodyRef" class="branch-body" data-scrollable>
+    <div ref="bodyRef" class="branch-body" data-scrollable>
           <div v-if="agentStore.treeLoading && !flatTree.length" class="branch-empty">
             <MsIcon name="progress_activity" size="sm" class="is-spin" />
           </div>
@@ -350,46 +321,22 @@ watch(
                 </span>
               </button>
             </li>
-          </ul>
-        </div>
-      </aside>
+      </ul>
     </div>
-  </Transition>
+  </section>
 </template>
 
 <style scoped>
-.branch-popover-layer {
-  position: absolute;
-  inset: 0;
-  z-index: 25;
-  pointer-events: none;
-}
-
-.branch-popover-backdrop {
-  position: absolute;
-  inset: 0;
-  pointer-events: auto;
-  background: transparent;
-}
-
-.branch-popover {
-  position: absolute;
-  top: 6px;
-  right: 8px;
-  width: min(280px, calc(100% - 16px));
-  max-height: calc(100% - 16px);
-  pointer-events: auto;
+.branch-panel {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  border-radius: var(--r-lg);
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
-  background: var(--bg3);
-  box-shadow: var(--sh);
+  background: var(--bg-in);
+  color: var(--t1);
   overflow: hidden;
-}
-
-:global([data-theme="light"]) .branch-popover {
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--t1) 10%, transparent), var(--sh);
 }
 
 .branch-caption {
@@ -398,8 +345,14 @@ watch(
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 8px 5px 10px;
+  min-height: 34px;
+  padding: 0 8px 0 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
+  background: var(--bg2);
+}
+
+:global([data-theme="light"]) .branch-caption {
+  background: var(--bg3);
 }
 
 .branch-caption-title {

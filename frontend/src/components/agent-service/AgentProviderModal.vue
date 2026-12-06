@@ -44,7 +44,7 @@ import FieldLabel from '@/components/form/FieldLabel.vue'
 import BaseSelect, { type SelectOption } from '@/components/form/BaseSelect.vue'
 import { useApiFetch } from '@/composables/useApiFetch'
 import { useToast } from '@/composables/useToast'
-import { apiErrorText } from '@/utils/apiError'
+import { apiErrorText, httpStatusFallback } from '@/utils/apiError'
 import { cloneCustomModel as cloneSharedCustomModel } from '@/utils/agentConfig'
 import {
   hasProviderCredential,
@@ -508,9 +508,11 @@ async function fetchCustomModels() {
 
   const baseUrl = customDraft.base_url.trim()
   if (!baseUrl) {
-    const msg = t('agent.config.custom.base_url_required')
-    fetchModelsError.value = msg
-    toast(msg, 'warning')
+    fetchModelsError.value = t('agent.config.custom.base_url_required')
+    return
+  }
+  if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) {
+    fetchModelsError.value = t('agent.config.custom.invalid_base_url')
     return
   }
 
@@ -559,10 +561,8 @@ async function fetchCustomModels() {
       toast(t('agent.config.custom.fetched_models_count', { count: normalized.length }), 'success')
       return
     }
-    const errMsg = apiErrorText(res.errorData ?? res.data, res.error || `HTTP ${res.status}`)
-    const fullMsg = t('agent.config.custom.fetch_failed', { error: errMsg })
-    fetchModelsError.value = fullMsg
-    toast(fullMsg, 'error')
+    const errMsg = apiErrorText(res.errorData ?? res.data, res.error || httpStatusFallback(res.status))
+    fetchModelsError.value = t('agent.config.custom.fetch_failed', { error: errMsg })
   } finally {
     if (seq === fetchModelsReqSeq) {
       fetchingModels.value = false
@@ -853,7 +853,7 @@ async function testConnection() {
       }
       return
     }
-    const errMsg = apiErrorText(res.errorData ?? res.data, res.error || `HTTP ${res.status}`)
+    const errMsg = apiErrorText(res.errorData ?? res.data, res.error || httpStatusFallback(res.status))
     testResult.value = {
       ok: false,
       message: t('agent.config.test_failed', { error: errMsg }),
@@ -1275,6 +1275,7 @@ function handleConfirm() {
             <BaseButton
               size="sm"
               :loading="fetchingModels"
+              :disabled="!customDraft.base_url.trim()"
               @click="fetchCustomModels"
             >
               <MsIcon name="cloud_download" size="xs" />

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import DiffChangesBadge from '@/components/agent/diff/DiffChangesBadge.vue'
@@ -22,12 +22,16 @@ defineOptions({ name: 'AgentToolCard' })
 
 const LONG_SUBTITLE_THRESHOLD = 56
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   toolCall: AgentToolCall
   pendingConfirm?: AgentPendingConfirm
-}>()
+  open?: boolean
+}>(), {
+  open: undefined,
+})
 
 const emit = defineEmits<{
+  'update:open': [open: boolean]
   previewImage: [images: string[], index: number]
   imageLoad: []
 }>()
@@ -36,7 +40,9 @@ const { t, locale } = useI18n({ useScope: 'global' })
 const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
 const fileViewerStore = useFileViewerStore()
 
-const copiedOutput = ref(false)
+const copiedBlock = ref<'error' | 'output' | null>(null)
+const outputScrollRef = ref<HTMLElement | null>(null)
+let outputPinned = true
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null
 
 onBeforeUnmount(() => {
@@ -187,22 +193,27 @@ const semanticArgs = computed<{ command: string; extra: string }>(() => {
   }
 })
 
-const formattedOutput = computed(() => {
+const rawOutputText = computed(() => {
   if (props.toolCall.status === 'running' && props.toolCall.partial_output) {
-    const partial = props.toolCall.partial_output
-    return partial.length > 6000 ? `…\n${partial.slice(-6000)}` : partial
+    return props.toolCall.partial_output
   }
   const res = props.toolCall.result
   if (res === undefined || res === null) return props.toolCall.partial_output || ''
-  if (typeof res === 'string') {
-    return res.length > 6000 ? `${res.slice(0, 6000)}\n…` : res
-  }
+  if (typeof res === 'string') return res
   try {
-    const str = JSON.stringify(res, null, 2)
-    return str.length > 6000 ? `${str.slice(0, 6000)}\n…` : str
+    return JSON.stringify(res, null, 2)
   } catch {
     return String(res)
   }
+})
+
+const formattedOutput = computed(() => {
+  const raw = rawOutputText.value
+  if (!raw) return ''
+  if (props.toolCall.status === 'running' && props.toolCall.partial_output) {
+    return raw.length > 6000 ? `…\n${raw.slice(-6000)}` : raw
+  }
+  return raw.length > 6000 ? `${raw.slice(0, 6000)}\n…` : raw
 })
 
 const toolImages = computed<string[]>(() => {
@@ -235,12 +246,36 @@ const hasDetails = computed(() =>
 )
 
 const disclosure = useDisclosure({
+  open: () => props.open,
   defaultOpen: () => false,
   defer: true,
   queue: 'deferred',
   locked: () => !hasDetails.value,
   pending: () => isRunning.value && !hasDetails.value,
   allowOpenWhilePending: true,
+  onOpenChange: (next) => emit('update:open', next),
+})
+
+function onOutputScroll() {
+  const el = outputScrollRef.value
+  if (!el) return
+  outputPinned = el.scrollHeight - el.clientHeight - el.scrollTop <= 24
+}
+
+watch(
+  [() => props.toolCall.partial_output, () => disclosure.open.value, () => disclosure.mounted.value],
+  ([, isOpen, isMounted]) => {
+    if (!isOpen || !isMounted || !isRunning.value) return
+    if (!outputPinned) return
+    void nextTick(() => {
+      const el = outputScrollRef.value
+      if (el) el.scrollTop = el.scrollHeight
+    })
+  },
+)
+
+watch(isRunning, (running) => {
+  if (running) outputPinned = true
 })
 
 const showHeaderSubtitle = computed(() => {
@@ -267,15 +302,17 @@ function openInReview() {
   fileViewerStore.openReview([fileDiff.value], fileDiff.value.path)
 }
 
-async function copyOutput() {
-  const text = props.toolCall.error || formattedOutput.value || semanticArgs.value.command
+async function copyOutput(kind: 'error' | 'output') {
+  const text = kind === 'error'
+    ? (props.toolCall.error || '')
+    : (rawOutputText.value || semanticArgs.value.command)
   if (!text) return
   const ok = await copyTextToClipboard(text)
   if (!ok) return
-  copiedOutput.value = true
+  copiedBlock.value = kind
   if (copyResetTimer) clearTimeout(copyResetTimer)
   copyResetTimer = setTimeout(() => {
-    copiedOutput.value = false
+    if (copiedBlock.value === kind) copiedBlock.value = null
   }, 1500)
 }
 </script>
@@ -407,11 +444,11 @@ async function copyOutput() {
             <button
               type="button"
               class="tool-copy-sticky"
-              :class="{ 'is-positive': copiedOutput }"
-              :title="copiedOutput ? t('agent.message.copied') : t('agent.message.copy_code')"
-              @click="copyOutput"
+              :class="{ 'is-positive': copiedBlock === 'error' }"
+              :title="copiedBlock === 'error' ? t('agent.message.copied') : t('agent.message.copy_code')"
+              @click="copyOutput('error')"
             >
-              <MsIcon :name="copiedOutput ? 'check' : 'content_copy'" size="xxs" />
+              <MsIcon :name="copiedBlock === 'error' ? 'check' : 'content_copy'" size="xxs" />
             </button>
           </div>
         </div>
@@ -419,15 +456,20 @@ async function copyOutput() {
         <div v-if="formattedOutput && !fileDiff" class="tool-detail-block">
           <div class="tool-detail-label">{{ t('agent.tool.output') }}</div>
           <div class="tool-output-grid">
-            <pre class="tool-detail-code tool-output-scroll" data-scrollable><code>{{ formattedOutput }}</code></pre>
+            <pre
+              ref="outputScrollRef"
+              class="tool-detail-code tool-output-scroll"
+              data-scrollable
+              @scroll.passive="onOutputScroll"
+            ><code>{{ formattedOutput }}</code></pre>
             <button
               type="button"
               class="tool-copy-sticky"
-              :class="{ 'is-positive': copiedOutput }"
-              :title="copiedOutput ? t('agent.message.copied') : t('agent.message.copy_code')"
-              @click="copyOutput"
+              :class="{ 'is-positive': copiedBlock === 'output' }"
+              :title="copiedBlock === 'output' ? t('agent.message.copied') : t('agent.message.copy_code')"
+              @click="copyOutput('output')"
             >
-              <MsIcon :name="copiedOutput ? 'check' : 'content_copy'" size="xxs" />
+              <MsIcon :name="copiedBlock === 'output' ? 'check' : 'content_copy'" size="xxs" />
             </button>
           </div>
         </div>

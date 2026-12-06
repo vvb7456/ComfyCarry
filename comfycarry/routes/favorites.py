@@ -98,7 +98,7 @@ def api_favorites_delete_one(fav_key: str):
     ok = store.remove_favorite(fav_key)
     if not ok:
         return _err("fav_not_found", 404)
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "removed": 1})
 
 
 @bp.route("/api/favorites", methods=["DELETE"])

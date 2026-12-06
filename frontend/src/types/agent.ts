@@ -17,9 +17,9 @@ export const AGENT_WINDOW_SIZE_PRESETS: Record<
   AgentWindowSizePreset,
   { width: number; height: number }
 > = {
-  compact: { width: 420, height: 620 },
-  standard: { width: 540, height: 740 },
-  wide: { width: 680, height: 820 },
+  compact: { width: 560, height: 680 },
+  standard: { width: 860, height: 760 },
+  wide: { width: 1120, height: 860 },
 }
 
 export type AgentFontSizePreset = 'sm' | 'md' | 'lg'
@@ -354,18 +354,20 @@ export interface AgentCustomModelsResponse {
 }
 
 export interface AgentImageAttachment {
-  /** 纯 base64、data URL 或接口预览 URL（如 /api/generate/input-image-preview?name=...） */
+  /** 纯 base64、data URL 或接口预览 URL（如 /api/agent/attachments/...） */
   data: string
   mime_type: string
   name?: string
   /** 仅前端展示用的本地或接口预览 URL */
   preview_url?: string
-  /** 待上传到容器 input/ 目录的原始文件对象 */
+  /** 待上传到容器附件目录的原始文件对象 */
   file?: File
-  /** 已上传到容器 input/ 目录的相对文件名 */
+  /** 已上传到容器附件目录的文件名 */
   uploaded_filename?: string
   width?: number
   height?: number
+  size?: number
+  path?: string
 }
 
 export interface AgentUploadedAttachment {
@@ -374,6 +376,8 @@ export interface AgentUploadedAttachment {
   width?: number
   height?: number
   mime_type?: string
+  size?: number
+  path?: string
 }
 
 export interface AgentQuestionOption {
@@ -523,9 +527,17 @@ export interface AgentContextUsage {
   stats?: AgentContextStats
 }
 
+export interface AgentQueuedItem {
+  id: string
+  kind: 'steer' | 'followUp'
+  text: string
+  image_count?: number
+}
+
 export interface AgentQueuedMessages {
   steering: string[]
   follow_up: string[]
+  items?: AgentQueuedItem[]
 }
 
 export interface AgentStatusNotice {

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useToast } from '@/composables/useToast'
+import { useEscapeLayer } from '@/composables/useEscapeStack'
+import { isImeEvent, useArrivalGuard } from '@/composables/agent/useArrivalGuard'
 import { useAgentStore } from '@/stores/agent'
 
 defineOptions({ name: 'AgentConfirmDock' })
@@ -15,6 +17,9 @@ const props = defineProps<{
 const { t } = useI18n({ useScope: 'global' })
 const { toast } = useToast()
 const agentStore = useAgentStore()
+
+const cardRef = ref<HTMLElement | null>(null)
+const { arm: armArrivalGuard } = useArrivalGuard(cardRef)
 
 const activeConfirm = computed(() => agentStore.activeConfirmation)
 const totalCount = computed(() => agentStore.activeConfirmations.length)
@@ -71,11 +76,33 @@ const previewText = computed(() => {
 
 const submittingDecision = ref<'allow' | 'allow_always' | 'deny' | null>(null)
 
+function focusDock() {
+  const card = cardRef.value
+  if (!card || card.closest('[inert]')) return
+  const active = document.activeElement
+  const shouldFocusDock =
+    !active
+    || active === document.body
+    || active === document.documentElement
+    || Boolean(active.closest('[data-agent-takeover-allow], .agent-shell'))
+  if (shouldFocusDock) {
+    card.focus({ preventScroll: true })
+  }
+}
+
+defineExpose({ focusDock })
+
 watch(
   () => activeConfirm.value?.call_id,
-  () => {
+  (callId) => {
     submittingDecision.value = null
+    if (!callId) return
+    void nextTick(() => {
+      armArrivalGuard(cardRef.value)
+      focusDock()
+    })
   },
+  { immediate: true },
 )
 
 const isSubmitting = computed(() => {
@@ -104,6 +131,27 @@ async function onConfirm(decision: 'allow' | 'allow_always' | 'deny') {
     }
   }
 }
+
+function onCardKeydown(event: KeyboardEvent) {
+  if (!activeConfirm.value || isSubmitting.value || event.defaultPrevented || isImeEvent(event)) return
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+    event.preventDefault()
+    if (!event.repeat) void onConfirm('allow')
+  }
+}
+
+useEscapeLayer({
+  priority: 'drawer',
+  enabled: () => Boolean(activeConfirm.value),
+  elements: () => [cardRef.value],
+  onEscape: () => {
+    const active = document.activeElement
+    if (!cardRef.value || !(active instanceof Node) || !cardRef.value.contains(active)) {
+      return false
+    }
+    void onConfirm('deny')
+  },
+})
 </script>
 
 <template>
@@ -115,13 +163,21 @@ async function onConfirm(decision: 'allow' | 'allow_always' | 'deny') {
     >
       <div
         :key="activeConfirm.call_id"
+        ref="cardRef"
         class="confirm-dock-card"
-        role="alert"
+        role="alertdialog"
+        tabindex="-1"
+        :aria-label="t('agent.tool.confirm_title')"
+        @keydown="onCardKeydown"
       >
         <div class="confirm-dock-header">
-          <MsIcon name="shield" size="xs" class="confirm-dock-icon" />
-          <span class="confirm-dock-title">{{ t('agent.tool.confirm_title') }}</span>
-          <span class="confirm-dock-tool" :title="labelTitle">{{ displayLabel }}</span>
+          <span class="confirm-dock-badge" aria-hidden="true">
+            <MsIcon name="shield" size="xs" />
+          </span>
+          <div class="confirm-dock-heading">
+            <span class="confirm-dock-title">{{ t('agent.tool.confirm_title') }}</span>
+            <span class="confirm-dock-tool" :title="labelTitle">{{ displayLabel }}</span>
+          </div>
           <span v-if="totalCount > 1" class="confirm-dock-count">1 / {{ totalCount }}</span>
         </div>
 
@@ -134,8 +190,7 @@ async function onConfirm(decision: 'allow' | 'allow_always' | 'deny') {
         <div class="confirm-dock-actions">
           <BaseButton
             size="sm"
-            variant="default"
-            class="confirm-dock-secondary"
+            variant="ghost"
             :loading="submittingDecision === 'deny'"
             :disabled="isSubmitting && submittingDecision !== 'deny'"
             @click="onConfirm('deny')"
@@ -145,7 +200,6 @@ async function onConfirm(decision: 'allow' | 'allow_always' | 'deny') {
           <BaseButton
             size="sm"
             variant="default"
-            class="confirm-dock-secondary"
             :loading="submittingDecision === 'allow_always'"
             :disabled="isSubmitting && submittingDecision !== 'allow_always'"
             @click="onConfirm('allow_always')"
@@ -155,7 +209,6 @@ async function onConfirm(decision: 'allow' | 'allow_always' | 'deny') {
           <BaseButton
             size="sm"
             variant="primary"
-            class="confirm-dock-allow"
             :loading="submittingDecision === 'allow'"
             :disabled="isSubmitting && submittingDecision !== 'allow'"
             @click="onConfirm('allow')"
@@ -172,48 +225,64 @@ async function onConfirm(decision: 'allow' | 'allow_always' | 'deny') {
 <style scoped>
 .confirm-dock-wrap {
   flex-shrink: 0;
-  padding: 6px 16px 2px;
+  padding: 8px 16px 12px;
   background: transparent;
 }
 
 .confirm-dock-wrap.is-mobile {
-  padding: 6px 10px 2px;
+  padding: 6px 10px calc(10px + env(safe-area-inset-bottom, 0px));
 }
 
 .confirm-dock-card {
   width: 100%;
   max-width: var(--agent-chat-max-w, 100%);
   margin: 0 auto;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: var(--r-lg);
   background: var(--bg3);
-  border: 1px solid color-mix(in srgb, var(--amber) 55%, var(--bd));
-  border-left: 3px solid var(--amber);
-  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.14);
+  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  outline: none;
 }
 
 :global([data-theme="light"]) .confirm-dock-card {
-  background: var(--bg2);
-  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.06);
+  background: var(--bg3);
+  border-color: var(--bd);
+  box-shadow: var(--sh);
 }
 
 .confirm-dock-header {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 10px;
   min-width: 0;
 }
 
-.confirm-dock-icon {
+.confirm-dock-badge {
   flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
   color: var(--amber);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.confirm-dock-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .confirm-dock-title {
-  flex-shrink: 0;
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--t1);
@@ -221,10 +290,9 @@ async function onConfirm(decision: 'allow' | 'allow_always' | 'deny') {
 }
 
 .confirm-dock-tool {
-  flex: 1;
-  min-width: 0;
   font-size: var(--text-xs);
   color: var(--t2);
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -232,17 +300,21 @@ async function onConfirm(decision: 'allow' | 'allow_always' | 'deny') {
 
 .confirm-dock-count {
   flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-family: var(--font-tabular);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xxs);
   color: var(--t3);
+  padding: 2px 6px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bd) 45%, transparent);
 }
 
 .confirm-dock-preview {
   margin: 0;
-  padding: 7px 10px;
-  border-radius: var(--r-sm);
+  padding: 8px 10px;
+  border-radius: var(--r-md);
   background: var(--bg-in);
-  border: 1px solid color-mix(in srgb, var(--bd) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--bd) 65%, transparent);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 1.5;
@@ -259,44 +331,18 @@ async function onConfirm(decision: 'allow' | 'allow_always' | 'deny') {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-}
-
-.confirm-dock-allow {
-  background: var(--ac);
-  border-color: var(--ac);
-  color: var(--t-inv);
-}
-
-.confirm-dock-allow:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ac) 88%, var(--t1));
-  border-color: color-mix(in srgb, var(--ac) 88%, var(--t1));
-}
-
-.confirm-dock-secondary {
-  background: transparent;
-  border-color: var(--bd);
-  color: var(--t2);
-}
-
-.confirm-dock-secondary:hover:not(:disabled) {
-  background: var(--bg4);
-  color: var(--t1);
-}
-
-:global([data-theme="light"]) .confirm-dock-secondary:hover:not(:disabled) {
-  background: var(--bg);
+  gap: 6px;
 }
 
 .confirm-dock-enter-active,
 .confirm-dock-leave-active {
-  transition: opacity .16s ease, transform .18s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .confirm-dock-enter-from,
 .confirm-dock-leave-to {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(6px);
 }
 
 @media (prefers-reduced-motion: reduce) {

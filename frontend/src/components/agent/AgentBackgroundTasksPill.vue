@@ -425,7 +425,7 @@ async function onStopClick(taskId: string, event?: Event) {
             class="bg-task-detail__terminal"
             data-scrollable
           >
-            <pre><code>{{ detailShellTail || (isZh ? '(暂无输出)' : '(No output yet)') }}</code></pre>
+            <pre><code>{{ detailShellTail || (panel.detailLoading.value ? (isZh ? '正在获取输出…' : 'Loading output…') : (isZh ? '(暂无输出)' : '(No output yet)')) }}</code></pre>
           </div>
 
           <div v-else class="bg-task-detail__info" data-scrollable>
@@ -478,22 +478,38 @@ async function onStopClick(taskId: string, event?: Event) {
   align-items: center;
   gap: 7px;
   padding: 0 10px 0 8px;
-  border: 1px solid color-mix(in srgb, var(--bd) 72%, transparent);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
+  border-radius: var(--r-md);
   background: var(--bg3);
   color: var(--t2);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-xs);
   line-height: 1;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+:global([data-theme="light"]) .bg-tasks-pill {
+  border-color: var(--bd);
+  box-shadow: var(--sh);
 }
 
 .bg-tasks-pill:hover,
 .bg-tasks-pill.is-open {
   background: var(--bg4);
   border-color: color-mix(in srgb, var(--ac) 40%, var(--bd));
+}
+
+:global([data-theme="light"]) .bg-tasks-pill:hover,
+:global([data-theme="light"]) .bg-tasks-pill.is-open {
+  background: var(--bg);
+}
+
+@media (max-width: 767px) {
+  .bg-tasks-lane {
+    padding: 0 10px 8px;
+  }
 }
 
 .bg-tasks-pill.is-entering {
@@ -574,13 +590,18 @@ async function onStopClick(taskId: string, event?: Event) {
 <style>
 .bg-tasks-popover {
   z-index: var(--z-popover, 700);
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--bd) 80%, transparent);
+  border-radius: var(--r-lg);
+  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
   background: var(--bg3);
   color: var(--t1);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+  box-shadow: var(--sh);
   padding: 4px;
   animation: bg-popover-in 0.15s ease-out;
+}
+
+[data-theme="light"] .bg-tasks-popover {
+  border-color: var(--bd);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--t1) 10%, transparent), var(--sh);
 }
 
 @keyframes bg-popover-in {
@@ -613,8 +634,8 @@ async function onStopClick(taskId: string, event?: Event) {
   column-gap: 6px;
   min-height: 28px;
   padding: 2px 6px;
-  border-radius: 6px;
-  font-size: 12.5px;
+  border-radius: var(--r-sm);
+  font-size: var(--text-xs);
   cursor: pointer;
   transition: background 0.12s ease;
 }
@@ -623,6 +644,11 @@ async function onStopClick(taskId: string, event?: Event) {
 .bg-task-row:focus-visible {
   background: var(--bg4);
   outline: none;
+}
+
+[data-theme="light"] .bg-task-row:hover,
+[data-theme="light"] .bg-task-row:focus-visible {
+  background: var(--bg);
 }
 
 .bg-task-row__icon {
@@ -751,7 +777,7 @@ async function onStopClick(taskId: string, event?: Event) {
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--t2);
   cursor: pointer;
@@ -760,6 +786,10 @@ async function onStopClick(taskId: string, event?: Event) {
 .bg-task-detail__back:hover {
   background: var(--bg4);
   color: var(--t1);
+}
+
+[data-theme="light"] .bg-task-detail__back:hover {
+  background: var(--bg);
 }
 
 .bg-task-detail__title {

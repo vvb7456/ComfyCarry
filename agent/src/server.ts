@@ -344,7 +344,7 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
       const navMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/navigate$/);
       if (navMatch && method === "POST") {
         const [sessionId] = navMatch;
-        const body = await readJsonBody<{ target_id?: string; abort_running?: boolean }>(req);
+        const body = await readJsonBody<{ target_id?: string; abort_running?: boolean; exact?: boolean }>(req);
         if (!body.target_id) {
           sendJson(res, 400, { ok: false, error: "缺少 target_id" });
           return;
@@ -352,7 +352,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
         const navRes = await runManager.navigateTree(
           sessionId,
           body.target_id,
-          body.abort_running !== false
+          body.abort_running !== false,
+          Boolean(body.exact)
         );
         if (!navRes.ok) {
           sendJson(res, navRes.status, { ok: false, error: navRes.error });
@@ -383,6 +384,31 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
         const clearRes = runManager.clearQueue(sessionId);
         if (!clearRes.ok) {
           sendJson(res, clearRes.status, { ok: false, error: clearRes.error });
+          return;
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // === Remove or promote a single queued item ===
+      const queueRemoveMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/queue\/([^/]+)\/remove$/);
+      if (queueRemoveMatch && method === "POST") {
+        const [sessionId, itemId] = queueRemoveMatch;
+        const removeRes = await runManager.removeQueueItem(sessionId, itemId);
+        if (!removeRes.ok) {
+          sendJson(res, removeRes.status, { ok: false, error: removeRes.error });
+          return;
+        }
+        sendJson(res, 200, { ok: true, removed: removeRes.removed });
+        return;
+      }
+
+      const queuePromoteMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/queue\/([^/]+)\/promote$/);
+      if (queuePromoteMatch && method === "POST") {
+        const [sessionId, itemId] = queuePromoteMatch;
+        const promoteRes = await runManager.promoteQueueItem(sessionId, itemId);
+        if (!promoteRes.ok) {
+          sendJson(res, promoteRes.status, { ok: false, error: promoteRes.error });
           return;
         }
         sendJson(res, 200, { ok: true });

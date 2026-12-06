@@ -46,6 +46,7 @@ const props = withDefaults(defineProps<{
   disableLineNumbers?: boolean
   overflow?: 'wrap' | 'scroll'
   maxHeight?: string
+  scrollToFirstChange?: boolean
 }>(), {
   mode: 'review',
   diffStyle: 'unified',
@@ -54,6 +55,7 @@ const props = withDefaults(defineProps<{
   forceRender: false,
   disableLineNumbers: false,
   overflow: 'wrap',
+  scrollToFirstChange: false,
 })
 
 const emit = defineEmits<{
@@ -131,6 +133,7 @@ let rowsObserver: MutationObserver | undefined
 let settleRaf: number | undefined
 let stopThemeObserver: (() => void) | undefined
 let disposed = false
+let lastAutoScrolledKey: string | null = null
 
 const ROWS_READY_TIMEOUT_MS = 2_000
 
@@ -190,6 +193,59 @@ function needsReset(prev: InstanceSpec, next: InstanceSpec): boolean {
   return prev.hunkSeparators !== next.hunkSeparators || prev.fileDiff !== next.fileDiff
 }
 
+function findScrollContainer(): HTMLElement | null {
+  let cur = containerRef.value?.parentElement ?? null
+  while (cur) {
+    const oy = window.getComputedStyle(cur).overflowY
+    if (oy === 'auto' || oy === 'scroll') return cur
+    cur = cur.parentElement
+  }
+  return null
+}
+
+function scrollToFirstChangedLineIfNeeded(): void {
+  if (!props.scrollToFirstChange || props.mode !== 'review') return
+  const targetLine = props.diff.first_changed_line
+  if (typeof targetLine !== 'number' || !Number.isFinite(targetLine) || targetLine <= 0) return
+
+  const key = `${props.diff.path}::${effectiveExpandUnchanged.value ? 'expand' : 'collapse'}`
+  if (lastAutoScrolledKey === key) return
+
+  const scroller = findScrollContainer()
+  if (!scroller) return
+
+  const shadow = getDiffHost()?.shadowRoot
+  const lineEl =
+    shadow?.querySelector<HTMLElement>(`[data-line="${targetLine}"][data-line-type="change-addition"]`)
+    ?? shadow?.querySelector<HTMLElement>(`[data-line="${targetLine}"][data-line-type="change-deletion"]`)
+    ?? shadow?.querySelector<HTMLElement>(`[data-line="${targetLine}"]`)
+  if (lineEl) {
+    const scrollerRect = scroller.getBoundingClientRect()
+    const lineRect = lineEl.getBoundingClientRect()
+    const nextTop = scroller.scrollTop + (lineRect.top - scrollerRect.top) - Math.round(scroller.clientHeight * 0.22)
+    scroller.scrollTo({ top: Math.max(0, nextTop), behavior: 'auto' })
+    lastAutoScrolledKey = key
+    return
+  }
+
+  if (
+    pierreInstance
+    && 'getLinePosition' in pierreInstance
+    && typeof (pierreInstance as VirtualizedFileDiff<undefined, undefined>).getLinePosition === 'function'
+  ) {
+    const side = props.diff.status === 'deleted' ? 'deletions' : 'additions'
+    const pos = (pierreInstance as VirtualizedFileDiff<undefined, undefined>).getLinePosition(targetLine, side)
+    if (pos && typeof pos.top === 'number') {
+      const hostRect = containerRef.value?.getBoundingClientRect()
+      const scrollerRect = scroller.getBoundingClientRect()
+      const hostOffset = hostRect ? scroller.scrollTop + (hostRect.top - scrollerRect.top) : 0
+      const nextTop = hostOffset + pos.top - Math.round(scroller.clientHeight * 0.22)
+      scroller.scrollTo({ top: Math.max(0, nextTop), behavior: 'auto' })
+      lastAutoScrolledKey = key
+    }
+  }
+}
+
 function watchRenderedRows(attempt: number): void {
   const finish = () => {
     if (disposed || attempt !== renderAttempt) return
@@ -203,6 +259,7 @@ function watchRenderedRows(attempt: number): void {
       settleRaf = undefined
       if (disposed || attempt !== renderAttempt) return
       applyHostThemeScheme(getDiffHost(), scheme.value)
+      scrollToFirstChangedLineIfNeeded()
       emit('rendered')
     })
   }

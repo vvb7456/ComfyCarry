@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { useToast } from '@/composables/useToast'
+import { apiErrorText, httpStatusFallback, networkErrorText, type ApiErrorBody } from '@/utils/apiError'
 import type { DiffItem, LineRange } from '@/components/agent/diff/types'
 import {
   buildRawFileUrl,
@@ -25,6 +26,10 @@ const EXISTS_BATCH_LIMIT = 200
 const LINK_OPEN_TIMEOUT_MS = 30_000
 
 export type ViewerTabKind = 'file' | 'review'
+
+export type ReviewSource =
+  | { kind: 'turn'; sessionId: string; turnId: string }
+  | { kind: 'tool' }
 
 export type TabViewMode = 'preview' | 'source'
 
@@ -129,6 +134,8 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
 
   const reviewDiffs = ref<DiffItem[]>([])
   const reviewActiveFile = ref<string | null>(null)
+  const reviewFocusSeq = ref(0)
+  const reviewSource = ref<ReviewSource | null>(null)
 
   // LRU 内容预算追踪（仅记录 ready / refreshing 占用）
   const lruBytes = new Map<string, number>()
@@ -316,7 +323,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
       })
       if (!statRes.ok) {
         const missing = statRes.status === 404
-        return { ok: false, missing, error: `HTTP ${statRes.status}` }
+        return { ok: false, missing, error: httpStatusFallback(statRes.status) }
       }
       const stat = (await statRes.json()) as {
         exists?: boolean
@@ -351,7 +358,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         signal,
       })
       if (!statRes.ok) {
-        return { ok: false, missing: statRes.status === 404, error: `HTTP ${statRes.status}` }
+        return { ok: false, missing: statRes.status === 404, error: httpStatusFallback(statRes.status) }
       }
       const stat = (await statRes.json()) as {
         exists?: boolean
@@ -386,10 +393,10 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     })
 
     if (!res.ok) {
-      let message = `HTTP ${res.status}`
+      let message = httpStatusFallback(res.status)
       try {
-        const body = (await res.json()) as { error?: string; error_key?: string }
-        message = body.error || body.error_key || message
+        const body = (await res.json()) as ApiErrorBody
+        message = apiErrorText(body, message)
       } catch {
         // 忽略非 JSON 错误体
       }
@@ -525,7 +532,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         return
       }
 
-      const message = err instanceof Error ? err.message : String(err || 'Failed to load file')
+      const message = networkErrorText(err)
       if (prevShown) {
         setEntry(path, { status: 'ready', content: prevShown, stale: true })
       } else {
@@ -768,9 +775,10 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   function openReview(
     diffItems: DiffItem[],
     focusPath?: string | null,
-    opts: { background?: boolean } = {},
+    opts: { background?: boolean; source?: ReviewSource | null } = {},
   ): void {
     reviewDiffs.value = diffItems
+    reviewSource.value = opts.source ?? null
     if (focusPath && diffItems.some((d) => d.path === focusPath)) {
       reviewActiveFile.value = focusPath
     } else if (!reviewActiveFile.value || !diffItems.some((d) => d.path === reviewActiveFile.value)) {
@@ -792,6 +800,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     }
 
     if (!opts.background) {
+      reviewFocusSeq.value += 1
       activeTabId.value = REVIEW_TAB_ID
       panelOpen.value = true
       setTabFlag(REVIEW_TAB_ID, { unseen: false })
@@ -829,6 +838,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     if (!tab || !tab.preview) return
     setTabFlag(tabId, { preview: false })
     if (previewTabId.value === tabId) previewTabId.value = null
+    if (tabId === REVIEW_TAB_ID) reviewSource.value = null
   }
 
   function closeTab(tabId: string): void {
@@ -838,6 +848,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     const nextTabs = tabs.value.filter((t) => t.id !== tabId)
     tabs.value = nextTabs
     if (previewTabId.value === tabId) previewTabId.value = null
+    if (tabId === REVIEW_TAB_ID) reviewSource.value = null
 
     if (activeTabId.value === tabId) {
       const fallback = nextTabs[idx - 1] ?? nextTabs[idx] ?? nextTabs[0] ?? null
@@ -858,6 +869,9 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     if (previewTabId.value && previewTabId.value !== keepTabId) {
       previewTabId.value = null
     }
+    if (keepTabId !== REVIEW_TAB_ID) {
+      reviewSource.value = null
+    }
     activeTabId.value = keepTabId
     setTabFlag(keepTabId, { unseen: false })
     updateViewState(keepTabId, { unseen: false }, kept.path)
@@ -868,6 +882,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     activeTabId.value = null
     previewTabId.value = null
     panelOpen.value = false
+    reviewSource.value = null
   }
 
   function setPanelOpen(open: boolean): void {
@@ -963,6 +978,8 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     viewStates,
     reviewDiffs,
     reviewActiveFile,
+    reviewFocusSeq,
+    reviewSource,
 
     openFile,
     openFileLink,

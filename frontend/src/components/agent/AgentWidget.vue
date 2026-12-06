@@ -5,9 +5,10 @@ import MsIcon from '@/components/ui/MsIcon.vue'
 import BrandIcon from '@/components/ui/BrandIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/components/ui/BaseModal.vue'
-import { provideToastScope } from '@/composables/useToast'
+import { provideToastScope, useToast } from '@/composables/useToast'
 import { useAgentStore } from '@/stores/agent'
 import { useFileViewerStore } from '@/stores/fileViewer'
+import type { AgentImageAttachment, AgentMessage } from '@/types/agent'
 import { resolveAgentFontSizePx, resolveAgentWindowSize } from '@/utils/agentConfig'
 import type { IconName } from '@/config/icon-codepoints'
 import AgentBranchPanel from './AgentBranchPanel.vue'
@@ -41,6 +42,7 @@ interface WidgetGeom {
 
 const { t, locale } = useI18n({ useScope: 'global' })
 provideToastScope('agent')
+const { toast } = useToast()
 const agentStore = useAgentStore()
 const fileViewerStore = useFileViewerStore()
 
@@ -49,8 +51,9 @@ const shellRef = ref<InstanceType<typeof AgentWorkspaceShell> | null>(null)
 const chatDockRef = ref<HTMLElement | null>(null)
 const messageListRef = ref<InstanceType<typeof AgentMessageList> | null>(null)
 const inputBarRef = ref<InstanceType<typeof AgentInputBar> | null>(null)
+const confirmDockRef = ref<InstanceType<typeof AgentConfirmDock> | null>(null)
+const questionDockRef = ref<InstanceType<typeof AgentQuestionDock> | null>(null)
 
-const branchOpen = ref(false)
 const interacting = ref(false)
 const morphing = ref(false)
 let morphTimer: ReturnType<typeof setTimeout> | null = null
@@ -194,7 +197,6 @@ function closeAllPopovers() {
   if (shellRef.value?.layout.isNarrow.value) {
     shellRef.value.layout.closeSidebar()
   }
-  branchOpen.value = false
   inputBarRef.value?.closeMenus()
 }
 
@@ -380,7 +382,15 @@ watch(
     if (open) {
       void ensureLazyLoaded()
       await nextTick()
-      if (!isMobile.value && window.matchMedia('(pointer: fine)').matches) {
+      if (activeDockMode.value === 'confirm') {
+        confirmDockRef.value?.focusDock()
+      } else if (activeDockMode.value === 'question') {
+        questionDockRef.value?.focusDock()
+      } else if (
+        activeDockMode.value === 'composer'
+        && !isMobile.value
+        && window.matchMedia('(pointer: fine)').matches
+      ) {
         inputBarRef.value?.focusInput()
       }
     } else {
@@ -393,13 +403,16 @@ watch(
 watch(isMobile, () => syncBodyScrollLock())
 
 watch(
-  () => agentStore.config.ui?.window_size,
-  () => {
-    if (!geom.value.customized && !interacting.value) {
-      const next = defaultOpenRect()
-      geom.value = next
-      fixedFrameSize.value = { width: next.width, height: next.height }
-    }
+  () => [agentStore.config.ui?.window_size, agentStore.configLoaded] as const,
+  ([nextPreset, nextLoaded], [prevPreset, prevLoaded]) => {
+    if (interacting.value || !nextPreset) return
+    const userChangedPreset = Boolean(prevLoaded && nextLoaded && prevPreset !== nextPreset)
+    if (geom.value.customized && !userChangedPreset) return
+    if (prevPreset === nextPreset && prevLoaded === nextLoaded) return
+    const next = defaultOpenRect()
+    geom.value = next
+    fixedFrameSize.value = { width: next.width, height: next.height }
+    if (userChangedPreset) saveGeometry(next)
   },
 )
 
@@ -609,57 +622,140 @@ const headerTitle = computed(() =>
     : (agentStore.currentSession?.title?.trim() || t('agent.title')),
 )
 
-const showBranchButton = computed(() => {
-  if (isUnconfigured.value || !agentStore.activeSessionId || agentStore.currentSessionLock) return false
-  if (agentStore.treeNodes.length > 1) return true
-  if (agentStore.treeNodes.some(n => n.children_count > 1)) return true
-  return agentStore.messages.length > 1
-})
-
 const effectiveSessionLock = computed(() =>
   isUnconfigured.value ? null : agentStore.currentSessionLock,
 )
 
+// 底部 Dock 严格互斥：确认框 > 提问框 > 输入栏（输入栏保持挂载以保留草稿与附件）。
+const activeDockMode = computed<'confirm' | 'question' | 'composer'>(() => {
+  if (agentStore.activeConfirmation) return 'confirm'
+  if (agentStore.activeQuestion) return 'question'
+  return 'composer'
+})
+
+watch(activeDockMode, (next, prev) => {
+  if (next !== 'composer') {
+    inputBarRef.value?.closeMenus()
+    return
+  }
+  if ((prev === 'confirm' || prev === 'question') && agentStore.open) {
+    void nextTick(() => {
+      if (!isMobile.value && window.matchMedia('(pointer: fine)').matches) {
+        inputBarRef.value?.focusInput()
+      }
+    })
+  }
+})
+
 watch(isUnconfigured, (unconfigured) => {
-  if (unconfigured) closeAllPopovers()
+  if (unconfigured) {
+    closeAllPopovers()
+    shellRef.value?.layout.closePanel()
+  }
 })
 
-watch(showBranchButton, (visible) => {
-  if (!visible) branchOpen.value = false
-})
-
-async function onNewSession() {
+function onNewSession() {
   closeAllPopovers()
-  await agentStore.createSession()
+  agentStore.startNewSession()
+  if (shellRef.value?.layout.isNarrow.value) {
+    shellRef.value.layout.setNarrowView('chat')
+  }
   inputBarRef.value?.focusInput()
 }
 
 function onSidebarSessionCreated() {
+  if (shellRef.value?.layout.isNarrow.value) {
+    shellRef.value.layout.setNarrowView('chat')
+  }
   inputBarRef.value?.focusInput()
 }
 
 function onSidebarToggle(open: boolean) {
-  branchOpen.value = false
   inputBarRef.value?.closeMenus()
   if (open) {
     void agentStore.loadSessions()
   }
 }
 
-function toggleBranch() {
+function onBranchNavigated() {
   if (shellRef.value?.layout.isNarrow.value) {
-    shellRef.value.layout.closeSidebar()
+    shellRef.value.layout.setNarrowView('chat')
   }
-  inputBarRef.value?.closeMenus()
-  branchOpen.value = !branchOpen.value
 }
 
 function onQuickPrompt(promptText: string) {
   inputBarRef.value?.setInputText(promptText, true)
 }
 
-function onRestoreInput(text: string) {
-  inputBarRef.value?.setInputText(text, true)
+function onRestoreInput(draft: { text: string; images?: AgentImageAttachment[] }) {
+  inputBarRef.value?.restoreDraft(draft, { focus: true, revokePrevious: true })
+}
+
+const revertingMsgId = ref<string | null>(null)
+
+async function onRevertMessage(msg: AgentMessage) {
+  if (!msg.entry_id || revertingMsgId.value || agentStore.activeSessionCompacting) return
+  const sessionId = agentStore.activeSessionId
+  if (!sessionId) return
+  const prevDraft = inputBarRef.value?.captureDraftSnapshot() ?? { text: '', attachments: [] }
+  revertingMsgId.value = msg.id
+  try {
+    const res = await agentStore.navigateTree(msg.entry_id, sessionId)
+    if (!res.ok) {
+      if (res.error) toast(res.error, 'error')
+      return
+    }
+    if (agentStore.activeSessionId === sessionId) {
+      inputBarRef.value?.restoreDraft(
+        { text: res.editorText ?? '', images: res.editorImages ?? [] },
+        { focus: true, revokePrevious: false },
+      )
+      void messageListRef.value?.scrollToBottom(true)
+    }
+    const prevLeafId = res.prevLeafId
+    toast(
+      t('agent.message.reverted'),
+      'info',
+      5000,
+      prevLeafId
+        ? {
+            action: {
+              label: t('agent.message.undo'),
+              onClick: () => {
+                void undoRevert(sessionId, prevLeafId, prevDraft)
+              },
+            },
+          }
+        : undefined,
+    )
+  } finally {
+    revertingMsgId.value = null
+  }
+}
+
+async function undoRevert(
+  sessionId: string,
+  prevLeafId: string,
+  prevDraft: { text: string; attachments: AgentImageAttachment[] },
+) {
+  if (revertingMsgId.value) return
+  revertingMsgId.value = prevLeafId
+  try {
+    const res = await agentStore.navigateTree(prevLeafId, sessionId, { exact: true })
+    if (!res.ok) {
+      if (res.error) toast(res.error, 'error')
+      return
+    }
+    if (agentStore.activeSessionId === sessionId) {
+      inputBarRef.value?.restoreDraft(
+        { text: prevDraft.text, images: prevDraft.attachments },
+        { focus: true, revokePrevious: false },
+      )
+      void messageListRef.value?.scrollToBottom(true)
+    }
+  } finally {
+    revertingMsgId.value = null
+  }
 }
 
 function onNavigateSettings() {
@@ -688,6 +784,7 @@ function onMessageSent() {
 
 // ── Extension Panel & FileViewerStore Sync ──────────────────
 let unregisterFilesPanel: (() => void) | null = null
+let unregisterBranchPanel: (() => void) | null = null
 let stopFileChanged: (() => void) | null = null
 
 function resolveInvalidationPaths(rawPath: string): string[] {
@@ -711,51 +808,65 @@ function resolveInvalidationPaths(rawPath: string): string[] {
 watch(
   () => [
     shellRef.value?.layout,
+    isUnconfigured.value,
     fileViewerStore.tabCount,
-    fileViewerStore.hasTabs,
-    fileViewerStore.panelOpen,
     fileViewerStore.activeTab?.kind,
+    agentStore.activeSessionId,
     locale.value,
   ] as const,
-  ([layout, tabCount, hasTabs, panelOpen, activeKind]) => {
+  ([layout, unconfigured, tabCount, activeKind, activeSessionId]) => {
     if (!layout) return
     const isReviewOnly = activeKind === 'review' && tabCount === 1
-    const def = {
+    const filesDef = {
       id: 'files' as const,
       title: isReviewOnly ? t('agent.shell.review_tab') : t('agent.shell.files_tab'),
       icon: (isReviewOnly ? 'edit_note' : 'description') as IconName,
       badge: tabCount,
       order: 10,
-      visible: hasTabs || panelOpen,
+      visible: !unconfigured,
     }
     if (!unregisterFilesPanel) {
-      unregisterFilesPanel = layout.registerPanel(def)
+      unregisterFilesPanel = layout.registerPanel(filesDef)
     } else {
-      layout.updatePanel('files', def)
+      layout.updatePanel('files', filesDef)
+    }
+
+    const branchDef = {
+      id: 'branch' as const,
+      title: t('agent.shell.branch_tab'),
+      icon: 'account_tree' as IconName,
+      order: 20,
+      visible: !unconfigured && Boolean(activeSessionId),
+    }
+    if (!unregisterBranchPanel) {
+      unregisterBranchPanel = layout.registerPanel(branchDef)
+    } else {
+      layout.updatePanel('branch', branchDef)
     }
   },
   { immediate: true },
 )
 
 watch(
-  () => [agentStore.open, fileViewerStore.panelOpen, shellRef.value?.layout] as const,
-  ([active, storeOpen, layout]) => {
+  () => [agentStore.open, fileViewerStore.panelOpen, fileViewerStore.activeTabId, shellRef.value?.layout] as const,
+  ([active, storeOpen, _activeTabId, layout], prev) => {
     if (!active || !layout) return
-    if (storeOpen && !layout.isPanelShown.value) {
+    const prevStoreOpen = prev?.[1] ?? false
+    const prevTabId = prev?.[2]
+    if (storeOpen && (!prevStoreOpen || _activeTabId !== prevTabId || !layout.isPanelShown.value)) {
       layout.openPanel('files')
-    } else if (!storeOpen && layout.isPanelShown.value) {
-      layout.closePanel()
     }
   },
   { immediate: true },
 )
 
 watch(
-  () => shellRef.value?.layout.isPanelShown.value,
-  (shown) => {
+  () => [shellRef.value?.layout.isPanelShown.value, shellRef.value?.layout.activePanel.value?.id] as const,
+  ([shown, activeId]) => {
     if (!agentStore.open || shown === undefined) return
-    if (fileViewerStore.panelOpen !== shown) {
-      fileViewerStore.setPanelOpen(shown)
+    const filesShown = Boolean(shown && activeId === 'files')
+    if (fileViewerStore.panelOpen !== filesShown) {
+      fileViewerStore.setPanelOpen(filesShown)
     }
   },
 )
@@ -780,6 +891,8 @@ onBeforeUnmount(() => {
   stopFileChanged = null
   unregisterFilesPanel?.()
   unregisterFilesPanel = null
+  unregisterBranchPanel?.()
+  unregisterBranchPanel = null
   agentStore.disconnectGlobalEvents()
   mediaQuery?.removeEventListener('change', onMediaChange)
   window.removeEventListener('resize', clampGeometry)
@@ -834,10 +947,12 @@ onBeforeUnmount(() => {
             ref="shellRef"
             scope="widget"
             :title="headerTitle"
+            :running="agentStore.activeSessionRunning && !isUnconfigured"
             :default-left-open="false"
             :initial-width="geom.width"
             :mobile="isMobile"
             :show-sidebar="!isUnconfigured"
+            :show-panel-toggle="!isUnconfigured"
             :panel-unseen="fileViewerStore.unseenCount > 0"
             :draggable-header="!isMobile"
             :session-lock="effectiveSessionLock"
@@ -877,21 +992,6 @@ onBeforeUnmount(() => {
               </BaseButton>
 
               <BaseButton
-                v-if="showBranchButton"
-                :size="shellMobile ? 'md' : 'sm'"
-                variant="ghost"
-                icon-only
-                :class="['hdr-btn', { 'is-active': branchOpen }]"
-                data-popover-trigger="branch"
-                data-no-drag
-                :aria-expanded="branchOpen"
-                :aria-label="t('agent.tree_btn')"
-                @click="toggleBranch"
-              >
-                <MsIcon name="account_tree" size="sm" />
-              </BaseButton>
-
-              <BaseButton
                 :size="shellMobile ? 'md' : 'sm'"
                 variant="ghost"
                 icon-only
@@ -910,36 +1010,39 @@ onBeforeUnmount(() => {
                 :active="agentStore.open"
                 :mobile="shellMobile"
                 :dock-el="chatDockRef"
+                :reverting-id="revertingMsgId"
                 @quick-prompt="onQuickPrompt"
-                @restore-input="onRestoreInput"
+                @revert="onRevertMessage"
                 @navigate-settings="onNavigateSettings"
               />
 
               <div v-if="!isUnconfigured" ref="chatDockRef" class="agent-chat-dock">
-                <AgentBackgroundTasksPill @auto-closed="inputBarRef?.focusInput()" />
-                <AgentConfirmDock :mobile="shellMobile" />
-                <AgentQuestionDock :mobile="shellMobile" />
+                <AgentBackgroundTasksPill
+                  @auto-closed="activeDockMode === 'composer' && inputBarRef?.focusInput()"
+                />
+                <AgentConfirmDock v-if="activeDockMode === 'confirm'" ref="confirmDockRef" :mobile="shellMobile" />
+                <AgentQuestionDock v-else-if="activeDockMode === 'question'" ref="questionDockRef" :mobile="shellMobile" />
                 <AgentInputBar
+                  v-show="activeDockMode === 'composer'"
                   ref="inputBarRef"
                   :mobile="shellMobile"
                   @sent="onMessageSent"
                   @navigate-settings="onNavigateSettings"
                 />
               </div>
-
-              <AgentBranchPanel
-                v-if="!isUnconfigured"
-                :open="branchOpen"
-                @close="branchOpen = false"
-                @restore-input="onRestoreInput"
-              />
             </template>
 
-            <template #panel="{ narrow, close }">
+            <template #panel="{ activePanel, narrow, layout }">
+              <AgentBranchPanel
+                v-if="activePanel?.id === 'branch'"
+                :active="layout.isPanelShown.value && activePanel?.id === 'branch'"
+                @navigated="onBranchNavigated"
+                @restore-input="onRestoreInput"
+              />
               <FileViewerPanel
+                v-else
                 :narrow="narrow"
-                :show-collapse="true"
-                @close="close"
+                :show-collapse="false"
               />
             </template>
           </AgentWorkspaceShell>
@@ -994,8 +1097,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .agent-widget {
   --widget-bottom: max(calc(24px + env(safe-area-inset-bottom)), calc(var(--bottom-obstruction-h, 0px) + 16px));
-  --agent-open-w: 540px;
-  --agent-open-h: 740px;
+  --agent-open-w: 860px;
+  --agent-open-h: 760px;
   position: fixed;
   right: max(24px, env(safe-area-inset-right));
   bottom: var(--widget-bottom);

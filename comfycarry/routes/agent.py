@@ -13,6 +13,7 @@ from copy import deepcopy
 from functools import partial
 import json
 import logging
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -1286,6 +1287,24 @@ def api_agent_session_queue_clear(session_id: str):
     )
 
 
+@bp.route("/api/agent/sessions/<session_id>/queue/<item_id>/remove", methods=["POST"])
+def api_agent_session_queue_remove(session_id: str, item_id: str):
+    return _proxy_request(
+        f"/sessions/{quote(session_id, safe='')}/queue/{quote(item_id, safe='')}/remove",
+        method="POST",
+        timeout=(5.0, 15.0),
+    )
+
+
+@bp.route("/api/agent/sessions/<session_id>/queue/<item_id>/promote", methods=["POST"])
+def api_agent_session_queue_promote(session_id: str, item_id: str):
+    return _proxy_request(
+        f"/sessions/{quote(session_id, safe='')}/queue/{quote(item_id, safe='')}/promote",
+        method="POST",
+        timeout=(5.0, 15.0),
+    )
+
+
 @bp.route("/api/agent/sessions/<session_id>/tasks", methods=["GET"])
 def api_agent_session_tasks(session_id: str):
     return _proxy_request(
@@ -1330,14 +1349,17 @@ def api_agent_questions(call_id: str):
 
 # ── Agent 独立聊天附件目录（.Pi_Agent/attachments，避免污染 ComfyUI input/） ──
 
-_ATTACHMENT_ALLOWED_MIME = {
+_ATTACHMENT_IMAGE_MIME = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
     "image/bmp": ".bmp",
+    "image/gif": ".gif",
 }
-_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
 _ATTACHMENT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_ATTACHMENT_SAFE_EXT_RE = re.compile(r"^\.[a-z0-9]{1,12}$")
+_ATTACHMENT_FORCE_DOWNLOAD_EXTS = {".html", ".htm", ".xhtml", ".svg"}
 
 
 def _agent_attachments_dir() -> Path:
@@ -1359,43 +1381,60 @@ def _resolve_attachment_file(filename: str) -> Path | None:
     return target
 
 
+def _safe_attachment_ext(orig_name: str, mime: str) -> str:
+    suffix = Path(orig_name or "").suffix.lower()
+    if suffix and _ATTACHMENT_SAFE_EXT_RE.match(suffix):
+        return suffix
+    guessed = mimetypes.guess_extension(mime) if mime else None
+    if guessed and _ATTACHMENT_SAFE_EXT_RE.match(guessed.lower()):
+        return guessed.lower()
+    return ""
+
+
 @bp.route("/api/agent/attachments", methods=["POST"])
 def api_agent_attachments_upload():
     file = request.files.get("file")
     if file is None or not file.filename:
         return _err("invalid_attachment", 400)
-    mime = (file.mimetype or "").split(";")[0].strip().lower()
-    if mime not in _ATTACHMENT_ALLOWED_MIME:
-        return jsonify(ok=False, error=f"Unsupported image type: {mime or 'unknown'}"), 400
+    orig_name = Path(file.filename).name
+    raw_mime = (file.mimetype or "").split(";")[0].strip().lower()
+    guessed_mime = (mimetypes.guess_type(orig_name)[0] or "").lower()
+    mime = raw_mime if raw_mime and raw_mime != "application/octet-stream" else (guessed_mime or raw_mime or "application/octet-stream")
 
     raw = file.read(_ATTACHMENT_MAX_BYTES + 1)
     if len(raw) == 0:
-        return jsonify(ok=False, error="Empty image file"), 400
+        return jsonify(ok=False, error="Empty attachment file"), 400
     if len(raw) > _ATTACHMENT_MAX_BYTES:
-        return jsonify(ok=False, error="Image exceeds 20 MB limit"), 413
+        return jsonify(ok=False, error="Attachment exceeds 50 MB limit"), 413
 
     width = None
     height = None
-    ext = _ATTACHMENT_ALLOWED_MIME[mime]
-    try:
-        from io import BytesIO
-        from PIL import Image
+    is_image = mime in _ATTACHMENT_IMAGE_MIME
+    if is_image:
+        ext = _ATTACHMENT_IMAGE_MIME[mime]
+        try:
+            from io import BytesIO
+            from PIL import Image
 
-        with Image.open(BytesIO(raw)) as im:
-            im.verify()
-        with Image.open(BytesIO(raw)) as im:
-            width, height = im.size
-            fmt = (im.format or "").upper()
-            if fmt == "PNG":
-                ext, mime = ".png", "image/png"
-            elif fmt == "JPEG":
-                ext, mime = ".jpg", "image/jpeg"
-            elif fmt == "WEBP":
-                ext, mime = ".webp", "image/webp"
-            elif fmt == "BMP":
-                ext, mime = ".bmp", "image/bmp"
-    except Exception:
-        return jsonify(ok=False, error="Invalid or corrupted image file"), 400
+            with Image.open(BytesIO(raw)) as im:
+                im.verify()
+            with Image.open(BytesIO(raw)) as im:
+                width, height = im.size
+                fmt = (im.format or "").upper()
+                if fmt == "PNG":
+                    ext, mime = ".png", "image/png"
+                elif fmt == "JPEG":
+                    ext, mime = ".jpg", "image/jpeg"
+                elif fmt == "WEBP":
+                    ext, mime = ".webp", "image/webp"
+                elif fmt == "BMP":
+                    ext, mime = ".bmp", "image/bmp"
+                elif fmt == "GIF":
+                    ext, mime = ".gif", "image/gif"
+        except Exception:
+            return jsonify(ok=False, error="Invalid or corrupted image file"), 400
+    else:
+        ext = _safe_attachment_ext(orig_name, mime)
 
     out_name = f"att_{uuid.uuid4().hex[:12]}{ext}"
     target = _agent_attachments_dir() / out_name
@@ -1407,7 +1446,9 @@ def api_agent_attachments_upload():
     return jsonify(
         ok=True,
         filename=out_name,
+        path=str(target),
         mime_type=mime,
+        size=len(raw),
         **(dict(width=width, height=height) if width and height else {}),
     ), 201
 
@@ -1417,7 +1458,10 @@ def api_agent_attachments_get(filename: str):
     target = _resolve_attachment_file(filename)
     if target is None or not target.is_file():
         return jsonify(ok=False, error="Attachment not found"), 404
-    return send_file(target, max_age=86400)
+    as_att = target.suffix.lower() in _ATTACHMENT_FORCE_DOWNLOAD_EXTS
+    resp = send_file(target, max_age=86400, as_attachment=as_att)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 
 @bp.route("/api/agent/attachments/<path:filename>/copy-to-input", methods=["POST"])

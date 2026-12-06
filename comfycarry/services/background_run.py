@@ -371,8 +371,8 @@ def stop_session() -> None:
     三步顺序 (顺序不能反):
       1. epoch += 1 + state=idle + stop_reason={code:user_stopped,...}
          (让 worker 退出循环; worker 不会再提交)
-      2. POST /interrupt  (停止当前 ComfyUI 动作)
-      3. 清残留队列 (POST /queue clear)
+      2. 清残留队列 (POST /queue clear) —— 必须在 interrupt 之前, 避免中断后下一条 pending 抢跑
+      3. POST /interrupt  (停止当前 ComfyUI 动作)
     幂等: 不在 running 时整体退化为无操作。
     不能在 idle 时也 interrupt/clear —— 那会打断用户手动发起的生成并清空其队列。
       陈旧标签页上残留的「停止」按钮正是这种场景。
@@ -389,8 +389,8 @@ def stop_session() -> None:
             _epoch += 1
     if not was_running:
         return
-    _interrupt_comfyui()
     _clear_queue()
+    _interrupt_comfyui()
     # 不 join worker 线程。stop_session 跑在 Flask 请求线程里, 而 worker 可能正卡在
     #   submit_generation 的 requests.post(timeout=30) 上 —— join 会让「停止」按钮
     #   最长无响应 5 秒, 却换不来任何东西: epoch 已经变了, worker 返回后自己会做

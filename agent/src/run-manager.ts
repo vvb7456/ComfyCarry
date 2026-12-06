@@ -33,6 +33,7 @@ import {
   extractUploadedAttachmentImages,
   formatAttachmentPromptLines,
   formatTurnContextBlock,
+  isImageAttachmentMeta,
   normalizeAttachments,
   serializeBranchMessages,
   stripTurnContextBlock,
@@ -486,10 +487,24 @@ function normalizeImages(images?: RunInputImage[]): ImageContent[] {
 
 function extractUserMessageContent(content: unknown): {
   text: string;
-  images: Array<{ data: string; mime_type: string; name?: string }>;
+  images: Array<{
+    data: string;
+    mime_type: string;
+    name?: string;
+    uploaded_filename?: string;
+    size?: number;
+    path?: string;
+  }>;
 } {
   const textParts: string[] = [];
-  const images: Array<{ data: string; mime_type: string; name?: string }> = [];
+  const images: Array<{
+    data: string;
+    mime_type: string;
+    name?: string;
+    uploaded_filename?: string;
+    size?: number;
+    path?: string;
+  }> = [];
   if (typeof content === "string") {
     textParts.push(content);
   } else if (Array.isArray(content)) {
@@ -516,6 +531,15 @@ function extractUserMessageContent(content: unknown): {
   return { text: fromMarkers.text, images: [...images, ...fromMarkers.images] };
 }
 
+interface QueuedItemRecord {
+  id: string;
+  kind: "steer" | "followUp";
+  displayText: string;
+  effectiveText: string;
+  images: ImageContent[];
+  attachments: RunInputAttachment[];
+}
+
 export class RunManager {
   private readonly env: RuntimeEnv;
   private readonly managedCloud: boolean;
@@ -532,6 +556,9 @@ export class RunManager {
   private readonly questionCallToSession = new Map<string, string>();
   private readonly titleGenAborts = new Map<string, AbortController>();
   private readonly lastTurnMetrics = new Map<string, TurnPerformanceMetrics>();
+  private readonly shadowQueues = new Map<string, QueuedItemRecord[]>();
+  private readonly rebuildingQueueSessions = new Set<string>();
+  private queueItemSeq = 0;
   private readonly globalEventClients = new Set<{ res: ServerResponse; hb: ReturnType<typeof setInterval> }>();
   private idleSweepTimer?: NodeJS.Timeout;
 
@@ -828,14 +855,18 @@ export class RunManager {
     if (this.isSessionRunning(sessionId)) {
       const live = this.liveSessions.get(sessionId);
       if (live) {
+        // Use steer (inner-loop queue) so completed background tasks inject immediately before
+        // the next LLM call instead of stalling behind ongoing tool loops in followUp.
+        runLog.info`task notification queued session=${shortSessionId(sessionId)} task=${customMsg.details.task_id} via=steer`;
         await live.session.sendCustomMessage(customMsg, {
           triggerTurn: true,
-          deliverAs: "followUp",
+          deliverAs: "steer",
         });
       }
       return;
     }
 
+    runLog.info`task notification wakeup session=${shortSessionId(sessionId)} task=${customMsg.details.task_id}`;
     await this.startBackgroundRun(sessionId, customMsg);
   }
 
@@ -1799,10 +1830,11 @@ export class RunManager {
     if (!isRetry && !text && images.length === 0 && attachments.length === 0) {
       return { handled: false, status: 400, error: "消息内容不能为空" };
     }
-    const attachmentBlock = formatAttachmentPromptLines(attachments);
+    const attachmentBlock = formatAttachmentPromptLines(attachments, this.env.workspaceRoot);
     const turnContextBlock = formatTurnContextBlock(body.turn_context);
+    const allImageAttachments = attachments.length > 0 && attachments.every((a) => isImageAttachmentMeta(a));
     const promptText = [
-      text || (attachments.length > 0 ? "请查看我上传的图片。" : "请分析这张图片。"),
+      text || (attachments.length > 0 ? (allImageAttachments ? "请查看我上传的图片。" : "请查看我上传的附件。") : "请分析这张图片。"),
       attachmentBlock,
       turnContextBlock,
     ]
@@ -2123,17 +2155,120 @@ export class RunManager {
     };
   }
 
-  private getQueuedMessages(session?: AgentSession): SessionQueuedMessages {
+  private reconcileShadowQueue(sessionId: string, steeringLen: number, followUpLen: number): QueuedItemRecord[] {
+    const list = this.shadowQueues.get(sessionId);
+    if (!list || list.length === 0) return [];
+    let curSteer = list.filter((x) => x.kind === "steer").length;
+    let curFollow = list.filter((x) => x.kind === "followUp").length;
+    const next: QueuedItemRecord[] = [];
+    for (const item of list) {
+      if (item.kind === "steer" && curSteer > steeringLen) {
+        curSteer -= 1;
+        continue;
+      }
+      if (item.kind === "followUp" && curFollow > followUpLen) {
+        curFollow -= 1;
+        continue;
+      }
+      next.push(item);
+    }
+    if (next.length === 0) {
+      this.shadowQueues.delete(sessionId);
+    } else {
+      this.shadowQueues.set(sessionId, next);
+    }
+    return next;
+  }
+
+  private serializeQueuePayload(
+    sessionId: string,
+    steering: string[],
+    followUp: string[]
+  ): SessionQueuedMessages {
+    const reconciled = this.reconcileShadowQueue(sessionId, steering.length, followUp.length);
+    const items = reconciled.map((item) => {
+      const imageCount = item.attachments.length + item.images.length;
+      return {
+        id: item.id,
+        kind: item.kind,
+        text: item.displayText,
+        ...(imageCount > 0 ? { image_count: imageCount } : {}),
+      };
+    });
+    return {
+      steering,
+      follow_up: followUp,
+      items,
+    };
+  }
+
+  private getQueuedMessages(sessionId: string, session?: AgentSession): SessionQueuedMessages {
     if (!session) {
-      return { steering: [], follow_up: [] };
+      return { steering: [], follow_up: [], items: [] };
     }
     try {
-      return {
-        steering: Array.from(session.getSteeringMessages()).map((m) => stripTurnContextBlock(m)),
-        follow_up: Array.from(session.getFollowUpMessages()).map((m) => stripTurnContextBlock(m)),
-      };
+      const steering = Array.from(session.getSteeringMessages()).map((m) => stripTurnContextBlock(m));
+      const followUp = Array.from(session.getFollowUpMessages()).map((m) => stripTurnContextBlock(m));
+      return this.serializeQueuePayload(sessionId, steering, followUp);
     } catch {
-      return { steering: [], follow_up: [] };
+      return { steering: [], follow_up: [], items: [] };
+    }
+  }
+
+  // AgentSession.clearQueue() clears all agent queues including system custom messages
+  // (e.g. bg_task_finish notifications); preserve and restore those when rebuilding user queues.
+  private clearUserQueuesPreservingCustom(session: AgentSession): void {
+    const agent = session.agent as unknown as {
+      steeringQueue?: { peek?: () => unknown[] };
+      followUpQueue?: { peek?: () => unknown[] };
+      steer?: (msg: unknown) => void;
+      followUp?: (msg: unknown) => void;
+    };
+    const isCustom = (m: unknown): boolean =>
+      Boolean(m && typeof m === "object" && (m as { role?: unknown }).role === "custom");
+    const customSteering = (agent.steeringQueue?.peek?.() ?? []).filter(isCustom);
+    const customFollowUp = (agent.followUpQueue?.peek?.() ?? []).filter(isCustom);
+    session.clearQueue();
+    for (const msg of customSteering) agent.steer?.(msg);
+    for (const msg of customFollowUp) agent.followUp?.(msg);
+  }
+
+  private async rebuildSessionQueues(sessionId: string, handle: LiveSessionHandle, remaining: QueuedItemRecord[]): Promise<void> {
+    this.rebuildingQueueSessions.add(sessionId);
+    try {
+      this.clearUserQueuesPreservingCustom(handle.session);
+      const internal = handle.session as unknown as {
+        _queueSteer?: (text: string, images?: ImageContent[]) => Promise<void> | void;
+        _queueFollowUp?: (text: string, images?: ImageContent[]) => Promise<void> | void;
+      };
+      for (const item of remaining) {
+        const imgs = item.images.length > 0 ? item.images : undefined;
+        if (item.kind === "followUp") {
+          if (typeof internal._queueFollowUp === "function") {
+            await internal._queueFollowUp(item.effectiveText, imgs);
+          } else {
+            await handle.session.followUp(item.effectiveText, imgs);
+          }
+        } else {
+          if (typeof internal._queueSteer === "function") {
+            await internal._queueSteer(item.effectiveText, imgs);
+          } else {
+            await handle.session.steer(item.effectiveText, imgs);
+          }
+        }
+      }
+      if (remaining.length === 0) {
+        this.shadowQueues.delete(sessionId);
+      } else {
+        this.shadowQueues.set(sessionId, remaining);
+      }
+    } finally {
+      this.rebuildingQueueSessions.delete(sessionId);
+    }
+    const run = this.runs.get(sessionId);
+    if (run && !run.finished) {
+      const payload = this.getQueuedMessages(sessionId, handle.session);
+      this.emitEvent(run, "queue_update", payload as unknown as Record<string, unknown>);
     }
   }
 
@@ -2249,6 +2384,7 @@ export class RunManager {
     }
 
     if (ev.type === "queue_update") {
+      if (this.rebuildingQueueSessions.has(run.sessionId)) return;
       let steering: string[] = [];
       let followUp: string[] = [];
       try {
@@ -2262,10 +2398,8 @@ export class RunManager {
           ? Array.from(ev.followUp).map((m) => stripTurnContextBlock(String(m)))
           : [];
       }
-      this.emitEvent(run, "queue_update", {
-        steering,
-        follow_up: followUp,
-      });
+      const payload = this.serializeQueuePayload(run.sessionId, steering, followUp);
+      this.emitEvent(run, "queue_update", payload as unknown as Record<string, unknown>);
       return;
     }
 
@@ -2377,6 +2511,7 @@ export class RunManager {
 
     if (ev.type === "message_end") {
       const msg = ev.message as unknown as Record<string, unknown>;
+      const isUserMessage = msg?.role === "user";
       if (msg?.role === "assistant") {
         const stopReason = typeof msg.stopReason === "string" ? msg.stopReason : "";
         const errorMessage = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
@@ -2454,7 +2589,13 @@ export class RunManager {
       // AgentSession persists message_end to SessionManager synchronously right after notifying listeners.
       const seqAtEnd = run.seq;
       queueMicrotask(() => {
-        run.persistedSeq = Math.max(run.persistedSeq, seqAtEnd);
+        if (isUserMessage && !run.finished) {
+          const leaf = sm.getLeafEntry();
+          if (leaf?.type === "message" && leaf.message.role === "user") {
+            this.emitEvent(run, "user_entry", { entry_id: leaf.id });
+          }
+        }
+        run.persistedSeq = Math.max(run.persistedSeq, seqAtEnd, run.seq);
         if (!run.finished) {
           this.emitContextUsage(run, session, sm);
         }
@@ -2508,6 +2649,7 @@ export class RunManager {
     }
     run.pendingQuestions.clear();
 
+    this.shadowQueues.delete(run.sessionId);
     this.store.syncSessionState(run.sessionId, sm, { touch: true });
     const handle = this.liveSessions.get(run.sessionId);
     if (handle) {
@@ -2737,16 +2879,28 @@ export class RunManager {
       };
     }
     handle.lastUsedAt = Date.now();
-    const attachmentBlock = formatAttachmentPromptLines(attachments);
+    const attachmentBlock = formatAttachmentPromptLines(attachments, this.env.workspaceRoot);
     const turnContextBlock = formatTurnContextBlock(body.turn_context);
+    const allImageAttachments = attachments.length > 0 && attachments.every((a) => isImageAttachmentMeta(a));
     const effectiveText = [
-      text || (attachments.length > 0 ? "请查看我上传的图片。" : "请分析这张图片。"),
+      text || (attachments.length > 0 ? (allImageAttachments ? "请查看我上传的图片。" : "请查看我上传的附件。") : "请分析这张图片。"),
       attachmentBlock,
       turnContextBlock,
     ]
       .filter(Boolean)
       .join("\n\n");
     const behavior = normalizeQueueMode(body.behavior, this.catalog.getConfig().queue_mode);
+    const record: QueuedItemRecord = {
+      id: `q_${Date.now().toString(36)}_${++this.queueItemSeq}`,
+      kind: behavior,
+      displayText: text,
+      effectiveText,
+      images,
+      attachments,
+    };
+    const existingShadow = this.shadowQueues.get(sessionId) ?? [];
+    existingShadow.push(record);
+    this.shadowQueues.set(sessionId, existingShadow);
     if (behavior === "followUp") {
       await handle.session.followUp(effectiveText, images.length > 0 ? images : undefined);
     } else {
@@ -2782,7 +2936,13 @@ export class RunManager {
     }
     run.pendingQuestions.clear();
 
+    this.shadowQueues.delete(sessionId);
     if (handle) {
+      try {
+        handle.session.clearQueue();
+      } catch {
+        // ignore
+      }
       try {
         await handle.session.abort();
       } catch {
@@ -2800,14 +2960,110 @@ export class RunManager {
     if (!meta) {
       return { ok: false, status: 404, error: "会话不存在" };
     }
+    this.shadowQueues.delete(sessionId);
     const handle = this.liveSessions.get(sessionId);
     if (handle) {
       const run = this.runs.get(sessionId);
       const seqBefore = run?.seq ?? 0;
-      handle.session.clearQueue();
+      this.clearUserQueuesPreservingCustom(handle.session);
       if (run && !run.finished && run.seq === seqBefore) {
-        this.emitEvent(run, "queue_update", { steering: [], follow_up: [] });
+        this.emitEvent(run, "queue_update", { steering: [], follow_up: [], items: [] });
       }
+    }
+    return { ok: true, status: 200 };
+  }
+
+  async removeQueueItem(
+    sessionId: string,
+    itemId: string
+  ): Promise<
+    | {
+        ok: true;
+        status: 200;
+        removed: {
+          text: string;
+          images: Array<{
+            data: string;
+            mime_type: string;
+            name?: string;
+            uploaded_filename?: string;
+            preview_url?: string;
+            size?: number;
+            path?: string;
+          }>;
+        };
+      }
+    | { ok: false; status: number; error: string }
+  > {
+    const handle = this.liveSessions.get(sessionId);
+    if (!handle || !this.isSessionRunning(sessionId)) {
+      return { ok: false, status: 409, error: "当前会话未在运行中" };
+    }
+    const steeringLen = handle.session.getSteeringMessages().length;
+    const followUpLen = handle.session.getFollowUpMessages().length;
+    const current = this.reconcileShadowQueue(sessionId, steeringLen, followUpLen);
+    const idx = current.findIndex((item) => item.id === itemId);
+    if (idx < 0) {
+      return { ok: false, status: 404, error: "该排队消息已发送或不存在" };
+    }
+    const [removed] = current.splice(idx, 1);
+    await this.rebuildSessionQueues(sessionId, handle, current);
+
+    const restoredImages: Array<{
+      data: string;
+      mime_type: string;
+      name?: string;
+      uploaded_filename?: string;
+      preview_url?: string;
+      size?: number;
+      path?: string;
+    }> = [
+      ...removed.attachments.map((att) => {
+        const previewUrl = `/api/agent/attachments/${encodeURIComponent(att.filename)}`;
+        return {
+          data: previewUrl,
+          mime_type: att.mime_type || "application/octet-stream",
+          name: att.name || att.filename,
+          uploaded_filename: att.filename,
+          preview_url: previewUrl,
+          ...(att.size !== undefined ? { size: att.size } : {}),
+          ...(att.path ? { path: att.path } : {}),
+        };
+      }),
+      ...removed.images.map((img) => ({
+        data: img.data,
+        mime_type: img.mimeType || "image/png",
+      })),
+    ];
+
+    return {
+      ok: true,
+      status: 200,
+      removed: {
+        text: removed.displayText,
+        images: restoredImages,
+      },
+    };
+  }
+
+  async promoteQueueItem(
+    sessionId: string,
+    itemId: string
+  ): Promise<{ ok: true; status: 200 } | { ok: false; status: number; error: string }> {
+    const handle = this.liveSessions.get(sessionId);
+    if (!handle || !this.isSessionRunning(sessionId)) {
+      return { ok: false, status: 409, error: "当前会话未在运行中" };
+    }
+    const steeringLen = handle.session.getSteeringMessages().length;
+    const followUpLen = handle.session.getFollowUpMessages().length;
+    const current = this.reconcileShadowQueue(sessionId, steeringLen, followUpLen);
+    const target = current.find((item) => item.id === itemId);
+    if (!target) {
+      return { ok: false, status: 404, error: "该排队消息已发送或不存在" };
+    }
+    if (target.kind !== "steer") {
+      target.kind = "steer";
+      await this.rebuildSessionQueues(sessionId, handle, current);
     }
     return { ok: true, status: 200 };
   }
@@ -2882,7 +3138,30 @@ export class RunManager {
     }
   }
 
-  private extractRollbackEditorText(entry: ReturnType<SessionManager["getEntry"]>): string | undefined {
+  private isUserLikeEntry(entry: ReturnType<SessionManager["getEntry"]>): boolean {
+    if (!entry) return false;
+    const raw = entry as unknown as Record<string, unknown>;
+    if (raw.type === "message") {
+      const msg = raw.message as Record<string, unknown> | undefined;
+      return msg?.role === "user";
+    }
+    return raw.type === "custom_message";
+  }
+
+  private extractRollbackEditorDraft(
+    entry: ReturnType<SessionManager["getEntry"]>
+  ): {
+    text: string;
+    images: Array<{
+      data: string;
+      mime_type: string;
+      name?: string;
+      uploaded_filename?: string;
+      preview_url?: string;
+      size?: number;
+      path?: string;
+    }>;
+  } | undefined {
     if (!entry) return undefined;
     const raw = entry as unknown as Record<string, unknown>;
     let content: unknown;
@@ -2895,28 +3174,70 @@ export class RunManager {
     } else {
       return undefined;
     }
-    if (typeof content === "string") return content;
-    if (Array.isArray(content)) {
-      return content
-        .filter((c): c is { type: string; text: string } => Boolean(c && typeof c === "object" && (c as { type?: unknown }).type === "text" && typeof (c as { text?: unknown }).text === "string"))
-        .map((c) => c.text)
-        .join("");
+    const extracted = extractUserMessageContent(content);
+    let text = extracted.text;
+    // Strip synthetic placeholder text injected when the user originally sent attachments without caption.
+    if (
+      extracted.images.length > 0 &&
+      (text === "请查看我上传的图片。" || text === "请查看我上传的附件。" || text === "请分析这张图片。")
+    ) {
+      text = "";
     }
-    return "";
+    const images = extracted.images.map((img) => {
+      const isUploaded = img.data.startsWith("/api/agent/attachments/");
+      const uploadedFilename =
+        img.uploaded_filename ||
+        (isUploaded ? decodeURIComponent(img.data.slice("/api/agent/attachments/".length)) : undefined);
+      return {
+        data: img.data,
+        mime_type: img.mime_type,
+        ...(img.name ? { name: img.name } : {}),
+        ...(img.size !== undefined ? { size: img.size } : {}),
+        ...(img.path ? { path: img.path } : {}),
+        ...(uploadedFilename
+          ? { uploaded_filename: uploadedFilename, preview_url: img.data }
+          : img.data.startsWith("/")
+            ? { preview_url: img.data }
+            : {}),
+      };
+    });
+    return { text, images };
+  }
+
+  private disposeLiveHandle(sessionId: string, handle: LiveSessionHandle): void {
+    try {
+      handle.session.dispose();
+    } catch {
+      // ignore
+    }
+    if (this.liveSessions.get(sessionId) === handle) {
+      this.liveSessions.delete(sessionId);
+    }
   }
 
   async navigateTree(
     sessionId: string,
     targetId: string,
-    abortRunning = true
+    abortRunning = true,
+    exact = false
   ): Promise<
     | {
         ok: true;
         leaf_id: string | null;
+        prev_leaf_id: string | null;
         messages: ReturnType<typeof serializeBranchMessages>;
         tree: ReturnType<typeof buildTreeResponse>;
         context_usage: SessionContextUsage;
         editor_text?: string;
+        editor_images?: Array<{
+          data: string;
+          mime_type: string;
+          name?: string;
+          uploaded_filename?: string;
+          preview_url?: string;
+          size?: number;
+          path?: string;
+        }>;
       }
     | { ok: false; status: number; error: string }
   > {
@@ -2940,56 +3261,96 @@ export class RunManager {
       }
       const handle = this.liveSessions.get(sessionId);
       let sm: SessionManager | undefined;
-      let editorText: string | undefined;
+      let prevLeafId: string | null = null;
+      let editorDraft:
+        | {
+            text: string;
+            images: Array<{
+              data: string;
+              mime_type: string;
+              name?: string;
+              uploaded_filename?: string;
+              preview_url?: string;
+              size?: number;
+              path?: string;
+            }>;
+          }
+        | undefined;
+
       if (handle) {
-        const entry = handle.sessionManager.getEntry(targetId);
+        try {
+          handle.session.clearQueue();
+        } catch {
+          // ignore
+        }
+        sm = handle.sessionManager;
+        prevLeafId = sm.getLeafId();
+        const entry = sm.getEntry(targetId);
         if (!entry) {
           return { ok: false, status: 404, error: `未找到目标节点 ${targetId}` };
         }
-        const fallbackEditorText = this.extractRollbackEditorText(entry);
-        const isCurrentLeaf = handle.sessionManager.getLeafId() === targetId;
-        if (isCurrentLeaf && fallbackEditorText !== undefined) {
-          // AgentSession.navigateTree no-ops when targetId === currentLeafId; withdraw user leaf explicitly.
-          editorText = fallbackEditorText;
-          if (entry.parentId === null) {
-            handle.sessionManager.resetLeaf();
-            try {
-              handle.session.dispose();
-            } catch {
-              // ignore
+        if (exact) {
+          if (prevLeafId !== targetId) {
+            if (this.isUserLikeEntry(entry)) {
+              // Exact jump to a user leaf (e.g. undo-revert): branch directly without stepping to parent.
+              sm.branch(targetId);
+              this.disposeLiveHandle(sessionId, handle);
+            } else {
+              await handle.session.navigateTree(targetId);
             }
-            this.liveSessions.delete(sessionId);
-          } else {
-            await handle.session.navigateTree(entry.parentId);
           }
         } else {
-          const navResult = await handle.session.navigateTree(targetId);
-          if (typeof navResult?.editorText === "string") {
-            editorText = navResult.editorText;
-          } else if (fallbackEditorText !== undefined) {
-            editorText = fallbackEditorText;
+          const draft = this.extractRollbackEditorDraft(entry);
+          const isCurrentLeaf = prevLeafId === targetId;
+          if (isCurrentLeaf && draft !== undefined) {
+            // AgentSession.navigateTree no-ops when targetId === currentLeafId; withdraw user leaf explicitly.
+            editorDraft = draft;
+            if (entry.parentId === null) {
+              sm.resetLeaf();
+              this.disposeLiveHandle(sessionId, handle);
+            } else {
+              const parentEntry = sm.getEntry(entry.parentId);
+              if (this.isUserLikeEntry(parentEntry)) {
+                // Avoid calling session.navigateTree on a user parent (which would double-skip to grandparent).
+                sm.branch(entry.parentId);
+                this.disposeLiveHandle(sessionId, handle);
+              } else {
+                await handle.session.navigateTree(entry.parentId);
+              }
+            }
+          } else {
+            await handle.session.navigateTree(targetId);
+            if (draft !== undefined) {
+              editorDraft = draft;
+            }
           }
         }
         handle.lastUsedAt = Date.now();
-        sm = handle.sessionManager;
       } else {
         sm = this.store.openManager(sessionId);
         if (!sm) {
           return { ok: false, status: 404, error: "会话不存在" };
         }
+        prevLeafId = sm.getLeafId();
         const entry = sm.getEntry(targetId);
         if (!entry) {
           return { ok: false, status: 404, error: `未找到目标节点 ${targetId}` };
         }
-        editorText = this.extractRollbackEditorText(entry);
-        if (editorText !== undefined) {
-          if (entry.parentId === null) {
-            sm.resetLeaf();
-          } else {
-            sm.branch(entry.parentId);
+        if (exact) {
+          if (prevLeafId !== targetId) {
+            sm.branch(targetId);
           }
         } else {
-          sm.branch(targetId);
+          editorDraft = this.extractRollbackEditorDraft(entry);
+          if (editorDraft !== undefined) {
+            if (entry.parentId === null) {
+              sm.resetLeaf();
+            } else {
+              sm.branch(entry.parentId);
+            }
+          } else {
+            sm.branch(targetId);
+          }
         }
       }
 
@@ -2999,10 +3360,12 @@ export class RunManager {
       return {
         ok: true,
         leaf_id: sm.getLeafId(),
+        prev_leaf_id: prevLeafId,
         messages: serializeBranchMessages(sm.getBranch()),
         tree: buildTreeResponse(sm),
         context_usage: this.getContextUsageSnapshot(latestMeta, sm, activeHandle?.session),
-        ...(editorText !== undefined ? { editor_text: stripTurnContextBlock(editorText) } : {}),
+        ...(editorDraft !== undefined ? { editor_text: editorDraft.text } : {}),
+        ...(editorDraft && editorDraft.images.length > 0 ? { editor_images: editorDraft.images } : {}),
       };
     } finally {
       this.pendingSessionOps.delete(sessionId);
@@ -3028,7 +3391,7 @@ export class RunManager {
       messages: serializeBranchMessages(sm.getBranch()),
       tree: buildTreeResponse(sm),
       context_usage: this.getContextUsageSnapshot(meta, sm, handle?.session),
-      queued: this.getQueuedMessages(handle?.session),
+      queued: this.getQueuedMessages(sessionId, handle?.session),
       active_tasks: this.taskRuntime.listActiveTasks(sessionId),
     };
   }

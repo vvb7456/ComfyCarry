@@ -29,8 +29,57 @@ import type {
 } from "./types.js";
 
 const ATTACHED_IMAGE_LINE_RE =
-  /^\[Uploaded (attachment|input image):\s*([^\s|\]]+)(?:\s*\|[^\]]*)?\]$/gm;
+  /^\[Uploaded (attachment|input image):\s*([^\s|\]]+)(?:\s*\|([^\]]*))?\]$/gm;
 const TURN_CONTEXT_BLOCK_RE = /\n*<turn_context>[\s\S]*?<\/turn_context>\n*/g;
+
+const IMAGE_EXT_TO_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".gif": "image/gif",
+};
+
+const VIDEO_EXT_TO_MIME: Record<string, string> = {
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+};
+
+function inferAttachmentMime(filename: string, explicitMime?: string): string {
+  const clean = (explicitMime || "").split(";")[0].trim().toLowerCase();
+  if (clean && clean !== "application/octet-stream") return clean;
+  const ext = path.extname(filename).toLowerCase();
+  if (IMAGE_EXT_TO_MIME[ext]) return IMAGE_EXT_TO_MIME[ext];
+  if (VIDEO_EXT_TO_MIME[ext]) return VIDEO_EXT_TO_MIME[ext];
+  if (ext === ".json") return "application/json";
+  if (ext === ".pdf") return "application/pdf";
+  if (ext === ".txt" || ext === ".log" || ext === ".md" || ext === ".py" || ext === ".yaml" || ext === ".yml" || ext === ".csv") {
+    return "text/plain";
+  }
+  return clean || "application/octet-stream";
+}
+
+const RASTER_IMAGE_MIMES = new Set(Object.values(IMAGE_EXT_TO_MIME));
+
+export function isImageAttachmentMeta(a: Pick<RunInputAttachment, "filename" | "mime_type">): boolean {
+  const mime = inferAttachmentMime(a.filename, a.mime_type);
+  return RASTER_IMAGE_MIMES.has(mime);
+}
+
+function isVideoAttachmentMeta(a: Pick<RunInputAttachment, "filename" | "mime_type">): boolean {
+  const mime = inferAttachmentMime(a.filename, a.mime_type);
+  return mime.startsWith("video/");
+}
+
+function formatBytesCompact(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "")} MB`;
+}
 
 function sanitizeTurnField(value: unknown, maxLen = 64): string {
   if (typeof value !== "string") return "";
@@ -99,24 +148,45 @@ export function normalizeAttachments(raw: unknown): RunInputAttachment[] {
     if (!filename || filename.includes("..") || filename.startsWith("/")) continue;
     const width = typeof obj.width === "number" && Number.isFinite(obj.width) ? Math.round(obj.width) : undefined;
     const height = typeof obj.height === "number" && Number.isFinite(obj.height) ? Math.round(obj.height) : undefined;
+    const size = typeof obj.size === "number" && Number.isFinite(obj.size) && obj.size >= 0 ? Math.round(obj.size) : undefined;
+    const attPath = typeof obj.path === "string" && obj.path.trim() ? obj.path.trim().replace(/[\r\n|\]]/g, "") : undefined;
+    const origName = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().replace(/[\r\n|\]]/g, "") : undefined;
+    const mimeType = typeof obj.mime_type === "string" && obj.mime_type.trim() ? obj.mime_type.trim().replace(/[\r\n|\]]/g, "") : undefined;
     out.push({
       filename,
-      ...(typeof obj.name === "string" && obj.name.trim() ? { name: obj.name.trim() } : {}),
+      ...(origName ? { name: origName } : {}),
       ...(width ? { width } : {}),
       ...(height ? { height } : {}),
-      ...(typeof obj.mime_type === "string" && obj.mime_type.trim() ? { mime_type: obj.mime_type.trim() } : {}),
+      ...(size !== undefined ? { size } : {}),
+      ...(attPath ? { path: attPath } : {}),
+      ...(mimeType ? { mime_type: mimeType } : {}),
     });
   }
   return out;
 }
 
-export function formatAttachmentPromptLines(attachments: RunInputAttachment[]): string {
+export function formatAttachmentPromptLines(
+  attachments: RunInputAttachment[],
+  workspaceRoot?: string
+): string {
   if (attachments.length === 0) return "";
+  const rootPosix = (workspaceRoot || "").replace(/\\/g, "/").replace(/\/+$/, "");
   return attachments
     .map((a) => {
+      const mime = inferAttachmentMime(a.filename, a.mime_type);
       const dims = a.width && a.height ? ` | ${a.width}x${a.height}` : "";
+      const sizePart = typeof a.size === "number" && a.size > 0 ? ` | size=${a.size} (${formatBytesCompact(a.size)})` : "";
       const orig = a.name && a.name !== a.filename ? ` | original=${a.name}` : "";
-      return `[Uploaded attachment: ${a.filename}${dims}${orig} | use gen_view_media(filename="${a.filename}", type="attachment") to inspect; to use it in ComfyUI generation/ControlNet/interrogate/preprocess, first copy it into input/ via gen_input_media(action="copy_to_input", source_type="attachment", filename="${a.filename}")]`;
+      const absPath = a.path || (rootPosix ? `${rootPosix}/.Pi_Agent/attachments/${a.filename}` : `.Pi_Agent/attachments/${a.filename}`);
+      const pathPart = ` | path=${absPath}`;
+      const mimePart = ` | mime=${mime}`;
+      if (isImageAttachmentMeta(a)) {
+        return `[Uploaded attachment: ${a.filename}${dims}${orig}${pathPart}${mimePart} | use gen_view_media(filename="${a.filename}", type="attachment") to inspect; to use it in ComfyUI generation/ControlNet/interrogate/preprocess, first copy it into input/ via gen_input_media(action="copy_to_input", source_type="attachment", filename="${a.filename}")]`;
+      }
+      if (isVideoAttachmentMeta(a)) {
+        return `[Uploaded attachment: ${a.filename}${sizePart}${orig}${pathPart}${mimePart} | use gen_view_media(filename="${a.filename}", type="attachment", is_video=true) to preview frames; to use it in ComfyUI, copy it into input/ via gen_input_media(action="copy_to_input", source_type="attachment", filename="${a.filename}")]`;
+      }
+      return `[Uploaded attachment: ${a.filename}${sizePart}${orig}${pathPart}${mimePart}]`;
     })
     .join("\n");
 }
@@ -135,17 +205,43 @@ export function extractUploadedAttachmentImages(rawText: string): {
     return { text: withoutTurnCtx, images };
   }
   const cleaned = withoutTurnCtx
-    .replace(ATTACHED_IMAGE_LINE_RE, (_full, kind: string, filename: string) => {
+    .replace(ATTACHED_IMAGE_LINE_RE, (_full, kind: string, filename: string, metaRaw?: string) => {
       const cleanName = filename.trim();
       if (cleanName) {
         const url =
           kind === "input image"
             ? `/api/generate/input-image-preview?name=${encodeURIComponent(cleanName)}`
             : `/api/agent/attachments/${encodeURIComponent(cleanName)}`;
+        let origName: string | undefined;
+        let mime: string | undefined;
+        let attPath: string | undefined;
+        let size: number | undefined;
+        if (metaRaw) {
+          for (const seg of metaRaw.split("|")) {
+            const trimmed = seg.trim();
+            if (trimmed.startsWith("original=")) {
+              origName = trimmed.slice("original=".length).trim() || undefined;
+            } else if (trimmed.startsWith("mime=")) {
+              mime = trimmed.slice("mime=".length).trim() || undefined;
+            } else if (trimmed.startsWith("path=")) {
+              attPath = trimmed.slice("path=".length).trim() || undefined;
+            } else if (trimmed.startsWith("size=")) {
+              const n = parseInt(trimmed.slice("size=".length), 10);
+              if (Number.isFinite(n) && n >= 0) size = n;
+            }
+          }
+        }
+        const resolvedMime =
+          kind === "input image"
+            ? inferAttachmentMime(cleanName, mime || "image/png")
+            : inferAttachmentMime(cleanName, mime);
         images.push({
           data: url,
-          mime_type: "image/png",
-          name: cleanName,
+          mime_type: resolvedMime,
+          name: origName || cleanName,
+          ...(kind === "attachment" ? { uploaded_filename: cleanName } : {}),
+          ...(size !== undefined ? { size } : {}),
+          ...(attPath ? { path: attPath } : {}),
         });
       }
       return "";

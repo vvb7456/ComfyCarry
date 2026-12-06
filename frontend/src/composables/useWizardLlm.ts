@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useApiFetch } from '@/composables/useApiFetch'
 import { useWizardState } from './useWizardState'
-import { apiErrorText } from '@/utils/apiError'
+import { apiErrorText, httpStatusFallback } from '@/utils/apiError'
 import {
   cloneCustomModel,
   countConfiguredAgentProviders,
@@ -232,6 +232,10 @@ export function useWizardLlm() {
       fetchModelsError.value = t('agent.config.custom.base_url_required')
       return
     }
+    if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) {
+      fetchModelsError.value = t('agent.config.custom.invalid_base_url')
+      return
+    }
     const seq = ++fetchReqSeq
     fetchingModels.value = true
     try {
@@ -268,7 +272,7 @@ export function useWizardLlm() {
         }
         return
       }
-      const errMsg = apiErrorText(res.errorData ?? res.data, res.error || `HTTP ${res.status}`)
+      const errMsg = apiErrorText(res.errorData ?? res.data, res.error || httpStatusFallback(res.status))
       fetchModelsError.value = t('agent.config.custom.fetch_failed', { error: errMsg })
     } finally {
       if (seq === fetchReqSeq) fetchingModels.value = false
@@ -312,7 +316,7 @@ export function useWizardLlm() {
           message: t('wizard.step6.test_ok', { ms: res.data.latency_ms ?? 0 }),
         }
       } else {
-        const errMsg = apiErrorText(res.errorData ?? res.data, res.error || `HTTP ${res.status}`)
+        const errMsg = apiErrorText(res.errorData ?? res.data, res.error || httpStatusFallback(res.status))
         testResult.value = {
           ok: false,
           message: t('wizard.step6.test_failed', { error: errMsg }),

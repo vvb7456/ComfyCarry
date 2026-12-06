@@ -103,10 +103,25 @@ function compactHtmlSummary(raw: unknown, maxLen = 500): unknown {
  * descriptions from download task or local model payloads before returning to the LLM or
  * persisting in background task results.
  */
+function stripUrlToken(rawUrl: string): string {
+  if (!rawUrl || !rawUrl.includes("token=")) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has("token")) return rawUrl;
+    parsed.searchParams.delete("token");
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function compactDownloadTaskPayload<T>(raw: T): T {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
   const copy: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
 
+  if (typeof copy.url === "string") {
+    copy.url = stripUrlToken(copy.url);
+  }
   if (typeof copy.description === "string") {
     copy.description = compactHtmlSummary(copy.description, 600);
   }
@@ -748,7 +763,7 @@ export class TaskRuntime {
   private async fetchRecentManagerErrors(beforeLogTotal?: number, signal?: AbortSignal): Promise<string[]> {
     try {
       const resp = await this.flask.requestJson<Record<string, unknown>>("GET", "/api/logs/comfy", {
-        query: { lines: 60 },
+        query: { lines: 100 },
         signal,
       });
       if (!resp.ok || !Array.isArray(resp.data?.entries)) return [];
@@ -756,16 +771,29 @@ export class TaskRuntime {
       const recent =
         typeof beforeLogTotal === "number" && beforeLogTotal > 0
           ? entries.filter((e) => typeof e.line === "number" && e.line > beforeLogTotal)
-          : entries.slice(-25);
+          : entries.slice(-30);
       const hits: string[] = [];
-      for (const e of recent) {
-        const text = typeof e.text === "string" ? e.text.trim() : "";
-        if (!text) continue;
-        if (MANAGER_ERROR_LINE_RE.test(text)) {
-          hits.push(text.length > 260 ? `${text.slice(0, 260)}…` : text);
+      const seen = new Set<number>();
+      for (let i = 0; i < recent.length; i += 1) {
+        const text = typeof recent[i]?.text === "string" ? recent[i].text!.trim() : "";
+        if (!text || !MANAGER_ERROR_LINE_RE.test(text)) continue;
+        // Include up to 2 trailing context lines so multi-line errors (e.g. "Installation failed:\n<reason>") stay intact.
+        const lines = [text];
+        seen.add(i);
+        for (let k = 1; k <= 2 && i + k < recent.length; k += 1) {
+          if (seen.has(i + k)) break;
+          const nextText = typeof recent[i + k]?.text === "string" ? recent[i + k].text!.trim() : "";
+          if (!nextText) break;
+          if (/^\[(?:ComfyUI-Manager|START|FETCH)\]/i.test(nextText) && !MANAGER_ERROR_LINE_RE.test(nextText)) {
+            break;
+          }
+          lines.push(nextText);
+          seen.add(i + k);
         }
+        const combined = lines.join(" | ");
+        hits.push(combined.length > 420 ? `${combined.slice(0, 420)}…` : combined);
       }
-      return hits.slice(-4);
+      return hits.slice(-6);
     } catch {
       return [];
     }

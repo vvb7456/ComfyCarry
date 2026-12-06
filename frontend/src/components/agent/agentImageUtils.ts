@@ -1,7 +1,44 @@
+import type { IconName } from '@/config/icon-codepoints'
 import type { AgentImageAttachment } from '@/types/agent'
 
-export const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp'])
-export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+export const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp', 'image/gif'])
+export const MAX_IMAGE_BYTES = 50 * 1024 * 1024
+export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|bmp|gif)$/i
+const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|mkv|avi)$/i
+const AUDIO_EXT_RE = /\.(?:mp3|wav|ogg|flac|m4a|aac)$/i
+const ARCHIVE_EXT_RE = /\.(?:zip|tar|gz|tgz|7z|rar)$/i
+
+export function isImageAttachment(
+  att: Pick<AgentImageAttachment, 'mime_type' | 'name' | 'uploaded_filename' | 'data'> | null | undefined,
+): boolean {
+  if (!att) return false
+  const mime = (att.mime_type || '').split(';')[0]!.trim().toLowerCase()
+  if (ALLOWED_IMAGE_MIME.has(mime)) return true
+  if (mime && mime !== 'application/octet-stream') return false
+  const probe = att.name || att.uploaded_filename || att.data || ''
+  return IMAGE_EXT_RE.test(probe.split(/[?#]/)[0] || '')
+}
+
+export function getAttachmentIcon(
+  att: Pick<AgentImageAttachment, 'mime_type' | 'name' | 'uploaded_filename' | 'data'>,
+): IconName {
+  if (isImageAttachment(att)) return 'image'
+  const mime = (att.mime_type || '').toLowerCase()
+  const probe = (att.name || att.uploaded_filename || att.data || '').split(/[?#]/)[0] || ''
+  if (mime.startsWith('video/') || VIDEO_EXT_RE.test(probe)) return 'videocam'
+  if (mime.startsWith('audio/') || AUDIO_EXT_RE.test(probe)) return 'music_note'
+  if (ARCHIVE_EXT_RE.test(probe) || mime.includes('zip') || mime.includes('compressed')) return 'inventory_2'
+  return 'description'
+}
+
+export function formatAttachmentSize(bytes?: number): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return ''
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, '')} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB`
+}
 
 export function resolveImageSrc(img: AgentImageAttachment | string): string {
   if (typeof img === 'string') return img
@@ -94,13 +131,16 @@ export function revokeAttachmentPreviews(
 }
 
 export function fileToPendingUpload(file: File): AgentImageAttachment {
-  const previewUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+  const mime = file.type || 'application/octet-stream'
+  const isImg = mime.startsWith('image/') || (!file.type && IMAGE_EXT_RE.test(file.name || ''))
+  const previewUrl = isImg && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
     ? URL.createObjectURL(file)
     : undefined
   return {
     data: previewUrl || '',
-    mime_type: file.type || 'image/png',
-    name: file.name || 'image.png',
+    mime_type: mime,
+    name: file.name || 'file',
+    size: file.size,
     file,
     ...(previewUrl ? { preview_url: previewUrl } : {}),
   }

@@ -11,7 +11,9 @@
     "chat_tab": "对话",
     "files_tab": "文件",
     "review_tab": "变更",
+    "branch_tab": "分支",
     "panel_tab": "扩展栏",
+    "toggle_panel": "展开/收起扩展栏",
     "view_switcher": "视图切换",
     "resize_sidebar": "调整会话栏宽度",
     "resize_panel": "调整扩展栏宽度"
@@ -150,7 +152,7 @@
   "tree": {
     "title": "会话版本与分支",
     "empty": "当前会话暂无历史节点",
-    "checkout_done": "已切换到所选版本节点，继续发送消息将自动创建新分支",
+    "checkout_done": "已切换分支",
     "refresh": "刷新"
   },
   "composer": {
@@ -158,7 +160,7 @@
     "placeholder_running": "输入消息（Enter 发送）",
     "placeholder_ctrl_enter": "输入消息（{key} 发送，Enter 换行）",
     "placeholder_running_ctrl_enter": "输入消息（{key} 发送）",
-    "attach": "添加参考图",
+    "attach": "添加附件",
     "remove_attachment": "移除附件",
     "send": "发送",
     "stop": "立即停止",
@@ -168,12 +170,15 @@
     "search_model": "搜索",
     "no_configured_models": "暂无已启用模型，请前往 Pi Agent 服务页添加提供商。",
     "manage_models": "管理模型与服务",
-    "image_limit": "仅支持 PNG / JPEG / WebP / BMP 图片，单张不超过 20 MB。",
+    "image_limit": "单个附件大小须在 1 B ~ 50 MB 之间。",
     "new_messages": "有新回复",
     "scroll_bottom": "回到底部",
     "queued_label": "待发 ({count})",
     "queued_steer": "插话",
     "queued_followup": "追问",
+    "queue_promote": "改为立即插话",
+    "queue_withdraw": "撤回编辑",
+    "queue_remove": "移除",
     "clear_queue": "清空排队消息"
   },
   "context": {
@@ -201,7 +206,7 @@
     "bash": "Bash",
     "desc": {
       "default": "调用面板原生工具，用于日常生图与管理",
-      "bash": "开放容器终端与文件工具，用于排错与维护"
+      "bash": "开放终端与文件工具，用于排错与维护"
     }
   },
   "settings": {
@@ -237,8 +242,7 @@
     "font_size": "字号",
     "font_sm": "小",
     "font_md": "标准",
-    "font_lg": "大",
-    "saved": "设置已保存，将在下一条生效"
+    "font_lg": "大"
   },
   "notify": {
     "done_title": "Pi Agent 回复完成",
@@ -282,10 +286,11 @@
     "copy_reply": "复制内容",
     "copied": "已复制",
     "view_image": "查看大图",
-    "rollback_here": "回到此版本",
-    "rollback_confirm": "回到此处？",
-    "confirm": "确认",
-    "cancel": "取消"
+    "revert": "撤回到此消息",
+    "reverted": "已撤回",
+    "undo": "撤销",
+    "show_more": "展开全部",
+    "show_less": "收起"
   },
   "config": {
     "search": "搜索",
@@ -363,6 +368,7 @@
       "base_url": "Base URL",
       "base_url_placeholder": "https://api.example.com/v1",
       "base_url_required": "请输入 Base URL",
+      "invalid_base_url": "Base URL 格式无效",
       "models": "模型列表",
       "add_model": "添加模型",
       "fetch_models": "获取模型",

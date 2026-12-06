@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, provide, ref, useSlots, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { MarkdownProvider } from 'vue-stream-markdown'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import type { IconName } from '@/config/icon-codepoints'
 import { useEscapeLayer } from '@/composables/useEscapeStack'
+import { useTheme } from '@/composables/useTheme'
+import { createLeanCodeExtension } from '@/utils/shikiCodeExtension'
 import {
   LEFT_SIDEBAR_MAX,
   LEFT_SIDEBAR_MIN,
@@ -56,6 +59,7 @@ defineSlots<{
 const props = withDefaults(defineProps<{
   scope: AgentShellScope
   title: string
+  running?: boolean
   defaultLeftOpen?: boolean
   defaultRightOpen?: boolean
   initialWidth?: number
@@ -73,6 +77,7 @@ const props = withDefaults(defineProps<{
   active?: boolean
 }>(), {
   mobile: false,
+  running: false,
   showSidebar: true,
   showPanelToggle: true,
   panelFallbackIcon: 'layers',
@@ -94,9 +99,15 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
+const { isDark } = useTheme()
 const slots = useSlots()
 
+const markdownExtensions = {
+  code: createLeanCodeExtension(),
+}
+
 const shellRootRef = ref<HTMLElement | null>(null)
+const stageRef = ref<HTMLElement | null>(null)
 const chatBodyRef = ref<HTMLElement | null>(null)
 const chatHoldRef = ref<HTMLElement | null>(null)
 const leftAsideRef = ref<HTMLElement | null>(null)
@@ -104,7 +115,8 @@ const rightAsideRef = ref<HTMLElement | null>(null)
 const sidebarToggleBtnRef = ref<HTMLElement | null>(null)
 const panelToggleBtnRef = ref<HTMLElement | null>(null)
 
-provide(AGENT_MODAL_HOST_KEY, chatBodyRef)
+// Mount contained markdown modals on .shell-stage so maximize works from both Chat and FileViewer even in narrow mode.
+provide(AGENT_MODAL_HOST_KEY, stageRef)
 
 const layout = provideAgentShellLayout({
   scope: props.scope,
@@ -112,6 +124,7 @@ const layout = provideAgentShellLayout({
   defaultRightOpen: props.defaultRightOpen,
   initialWidth: props.initialWidth,
   containerRef: shellRootRef,
+  mobile: () => props.mobile,
 })
 
 holdLandingWidth(chatHoldRef, layout.chatHoldWidth, layout.isFlightActive)
@@ -130,7 +143,7 @@ useEscapeLayer({
 
 useEscapeLayer({
   priority: 'panel',
-  enabled: () => props.active && hasPanelSlot.value && layout.isPanelShown.value,
+  enabled: () => props.active && hasPanelSlot.value && layout.isNarrow.value && layout.isPanelShown.value,
   elements: () => [rightAsideRef.value],
   onEscape: () => {
     layout.closePanel()
@@ -142,15 +155,15 @@ const resolvedPanelBadge = computed(() => {
   return props.panelFallbackBadge ?? 0
 })
 
-const showHeaderPanelToggle = computed(() => {
-  if (!props.showPanelToggle) return false
-  return layout.visiblePanels.value.length > 0 || (hasPanelSlot.value && (resolvedPanelBadge.value > 0 || layout.isPanelShown.value))
-})
+// Wide mode: permanently pin a single right-panel toggle in the top header (OpenCode SessionReviewToggle pattern).
+// Narrow mode: hide the header toggle because MobileViewTabs right below is the sole view switcher (no duplicate buttons).
+const showHeaderPanelToggle = computed(() =>
+  props.showPanelToggle && hasPanelSlot.value && layout.isWide.value,
+)
 
 const narrowPanelTabs = computed<AgentExtensionPanelDef[]>(() => {
   if (layout.visiblePanels.value.length > 0) return layout.visiblePanels.value
   if (!hasPanelSlot.value) return []
-  if (resolvedPanelBadge.value <= 0 && layout.narrowView.value !== 'panel') return []
   return [{
     id: 'files',
     title: props.panelFallbackTitle || t('agent.shell.panel_tab'),
@@ -160,22 +173,14 @@ const narrowPanelTabs = computed<AgentExtensionPanelDef[]>(() => {
 })
 
 const showNarrowTabs = computed(() =>
-  layout.isNarrow.value && narrowPanelTabs.value.length > 0,
+  props.showPanelToggle && layout.isNarrow.value && narrowPanelTabs.value.length > 0,
 )
 
 const showMultiPanelBar = computed(() =>
   layout.isWide.value && layout.visiblePanels.value.length > 1,
 )
 
-const panelToggleTitle = computed(() => {
-  const active = layout.activePanel.value
-  if (active?.title) return active.title
-  return props.panelFallbackTitle || t('agent.shell.panel_tab')
-})
-
-const panelToggleIcon = computed<IconName>(() =>
-  layout.activePanel.value?.icon ?? props.panelFallbackIcon,
-)
+const panelToggleTitle = computed(() => t('agent.shell.toggle_panel'))
 
 const chatTabLabel = computed(() => t('agent.shell.chat_tab'))
 
@@ -256,13 +261,6 @@ watch(
 function onToggleSidebar() {
   layout.toggleSidebar()
   emit('sidebarToggle', layout.isSidebarOpen.value)
-}
-
-function onTitleClick() {
-  if (!props.showSidebar) return
-  if (layout.isNarrow.value) {
-    onToggleSidebar()
-  }
 }
 
 function onTogglePanel() {
@@ -450,28 +448,50 @@ defineExpose({
               :title="t('agent.sessions_btn')"
               @click="onToggleSidebar"
             >
-              <MsIcon name="menu" size="sm" />
+              <svg
+                v-if="layout.isWide.value"
+                class="shell-layout-icon"
+                viewBox="0 0 20 20"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect
+                  v-if="layout.isSidebarOpen.value"
+                  x="2.9"
+                  y="3.2"
+                  width="5"
+                  height="13.6"
+                  rx="1"
+                  fill="currentColor"
+                />
+                <rect
+                  x="2.9"
+                  y="3.2"
+                  width="14.2"
+                  height="13.6"
+                  rx="2"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <path d="M7.9 3.2V16.8" stroke="currentColor" stroke-width="1.4" />
+              </svg>
+              <MsIcon v-else name="menu" size="sm" />
             </BaseButton>
           </span>
 
           <slot name="header-title">
-            <button
-              v-if="props.showSidebar && layout.isNarrow.value"
-              type="button"
-              class="shell-title-btn"
-              data-popover-trigger="sessions"
-              data-no-drag
-              :aria-expanded="layout.isSidebarOpen.value"
-              :aria-label="t('agent.sessions_btn')"
-              :title="props.title"
-              @click="onTitleClick"
-            >
-              <span class="shell-title">{{ props.title }}</span>
-            </button>
-            <span v-else class="shell-title shell-title--static" :title="props.title">
+            <span class="shell-title shell-title--static" :title="props.title">
               {{ props.title }}
             </span>
           </slot>
+
+          <span
+            v-if="props.running"
+            class="shell-running-indicator"
+            role="status"
+            :title="t('agent.sessions.running')"
+            :aria-label="t('agent.sessions.running')"
+          />
         </div>
 
         <div class="shell-header__right">
@@ -487,8 +507,28 @@ defineExpose({
               :title="panelToggleTitle"
               @click="onTogglePanel"
             >
-              <MsIcon :name="panelToggleIcon" size="sm" />
-              <span v-if="resolvedPanelBadge > 0" class="shell-toggle-badge">
+              <svg class="shell-layout-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <rect
+                  v-if="layout.isPanelShown.value"
+                  x="12.1"
+                  y="3.2"
+                  width="5"
+                  height="13.6"
+                  rx="1"
+                  fill="currentColor"
+                />
+                <rect
+                  x="2.9"
+                  y="3.2"
+                  width="14.2"
+                  height="13.6"
+                  rx="2"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <path d="M12.1 3.2V16.8" stroke="currentColor" stroke-width="1.4" />
+              </svg>
+              <span v-if="!layout.isPanelShown.value && resolvedPanelBadge > 0" class="shell-toggle-badge">
                 {{ resolvedPanelBadge > 99 ? '99+' : resolvedPanelBadge }}
               </span>
               <span v-if="props.panelUnseen && !layout.isPanelShown.value" class="shell-unseen-dot" aria-hidden="true" />
@@ -544,7 +584,7 @@ defineExpose({
             {{ panel.badge > 99 ? '99+' : panel.badge }}
           </span>
           <span
-            v-if="props.panelUnseen && panel.id === 'files' && layout.narrowView.value !== 'panel'"
+            v-if="props.panelUnseen && panel.id === 'files' && !(layout.narrowView.value === 'panel' && layout.activePanel.value?.id === 'files')"
             class="shell-mobile-tab__unseen"
             aria-hidden="true"
           />
@@ -552,7 +592,8 @@ defineExpose({
       </div>
 
       <!-- Stage: Wide = horizontal squeeze [chat | right extension panel]; Narrow = stacked keep-alive views -->
-      <div class="shell-stage">
+      <MarkdownProvider :extensions="markdownExtensions" :is-dark="isDark">
+        <div ref="stageRef" class="shell-stage">
         <!-- Center chat pane: kept alive via v-show in narrow mode to preserve scroll & draft -->
         <div
           v-show="layout.isWide.value || layout.narrowView.value === 'chat'"
@@ -685,14 +726,15 @@ defineExpose({
             </div>
           </div>
         </aside>
-      </div>
+        </div>
+      </MarkdownProvider>
     </div>
 
     <!-- Full-shell drag-and-drop overlay (z-index: 50, highest internal layer) -->
     <Transition name="shell-fade">
       <div v-if="dragOver" class="shell-drop-overlay" aria-hidden="true">
         <div class="shell-drop-card">
-          <MsIcon name="add_photo_alternate" size="md" />
+          <MsIcon name="upload_file" size="md" />
           <span class="shell-drop-title">{{ t('agent.composer.attach') }}</span>
           <span class="shell-drop-hint">{{ t('common.upload.drop_hint') }}</span>
         </div>
@@ -858,32 +900,6 @@ defineExpose({
   position: relative;
 }
 
-.shell-title-btn {
-  flex: 0 1 auto;
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  max-width: 100%;
-  min-width: 0;
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--t1);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background .14s ease, color .14s ease;
-}
-
-.shell-title-btn:hover {
-  background: var(--bg4);
-}
-
-:global([data-theme="light"]) .shell-title-btn:hover {
-  background: var(--bg);
-}
-
 .shell-title {
   min-width: 0;
   overflow: hidden;
@@ -896,6 +912,26 @@ defineExpose({
 
 .shell-title--static {
   padding: 0 6px;
+}
+
+.shell-running-indicator {
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--ac) 26%, transparent);
+  border-top-color: var(--ac2);
+  animation: spin 0.9s linear infinite;
+}
+
+:global([data-theme="light"]) .shell-running-indicator {
+  border-top-color: var(--ac);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell-running-indicator {
+    animation: none;
+  }
 }
 
 :global([data-theme="light"]) .shell-hdr-btn:hover {
@@ -913,6 +949,12 @@ defineExpose({
 
 .shell-panel-toggle {
   position: relative;
+}
+
+.shell-layout-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .shell-toggle-badge {
@@ -944,28 +986,28 @@ defineExpose({
   pointer-events: none;
 }
 
-/* ── Narrow / Mobile View Switcher Tabs (OpenCode MobileViewTabs) ── */
+/* ── Narrow / Mobile View Switcher Tabs (OpenCode MobileViewTabs line variant) ── */
 .shell-mobile-tabs {
   flex-shrink: 0;
   display: flex;
   align-items: stretch;
-  gap: 2px;
-  padding: 4px 8px;
+  height: 36px;
+  padding: 0 4px;
   border-bottom: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
-  background: color-mix(in srgb, var(--bg) 35%, var(--bg2));
+  background: var(--bg2);
 }
 
 :global([data-theme="light"]) .shell-mobile-tabs {
-  background: color-mix(in srgb, var(--bg2) 55%, var(--bg3));
+  background: var(--bg3);
 }
 
 .shell-mobile-tab {
+  position: relative;
   flex: 1 1 0;
   min-width: 0;
-  height: 30px;
-  padding: 0 10px;
+  height: 100%;
+  padding: 0 8px;
   border: 0;
-  border-radius: var(--r-sm);
   background: transparent;
   color: var(--t2);
   font: inherit;
@@ -976,25 +1018,36 @@ defineExpose({
   justify-content: center;
   gap: 5px;
   cursor: pointer;
-  transition: background .14s ease, color .14s ease;
+  transition: color .14s ease;
+}
+
+.shell-mobile-tab::after {
+  content: '';
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: transparent;
+  transition: background .14s ease;
 }
 
 .shell-mobile-tab:hover {
   color: var(--t1);
-  background: color-mix(in srgb, var(--t1) 6%, transparent);
 }
 
 .shell-mobile-tab.is-active {
-  background: var(--bg3);
   color: var(--t1);
   font-weight: 600;
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--bg) 30%, transparent);
+}
+
+.shell-mobile-tab.is-active::after {
+  background: var(--ac);
 }
 
 :global([data-theme="light"]) .shell-mobile-tab.is-active {
-  background: var(--bg3);
   color: var(--ac);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--t1) 10%, transparent);
 }
 
 .shell-mobile-tab__label {
@@ -1146,43 +1199,58 @@ defineExpose({
 .shell-panel-switcher {
   flex-shrink: 0;
   display: flex;
-  align-items: center;
+  align-items: stretch;
   gap: 2px;
-  padding: 4px 8px;
+  height: 36px;
+  padding: 0 8px;
   border-bottom: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
-  background: color-mix(in srgb, var(--bg) 30%, var(--bg2));
+  background: var(--bg2);
 }
 
 :global([data-theme="light"]) .shell-panel-switcher {
-  background: color-mix(in srgb, var(--bg2) 45%, var(--bg3));
+  background: var(--bg3);
 }
 
 .shell-panel-switcher__btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 8px;
+  height: 100%;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--r-xs);
   background: transparent;
   color: var(--t2);
   font: inherit;
   font-size: var(--text-xs);
   font-weight: 500;
   cursor: pointer;
-  transition: background .12s ease, color .12s ease;
+  transition: color .12s ease;
+}
+
+.shell-panel-switcher__btn::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: transparent;
+  transition: background .14s ease;
 }
 
 .shell-panel-switcher__btn:hover {
-  background: color-mix(in srgb, var(--t1) 6%, transparent);
   color: var(--t1);
 }
 
 .shell-panel-switcher__btn.is-active {
-  background: color-mix(in srgb, var(--ac) 14%, transparent);
-  color: var(--ac2);
+  color: var(--t1);
   font-weight: 600;
+}
+
+.shell-panel-switcher__btn.is-active::after {
+  background: var(--ac);
 }
 
 :global([data-theme="light"]) .shell-panel-switcher__btn.is-active {

@@ -4,7 +4,7 @@ import { useApiFetch, redirectToLogin } from '@/composables/useApiFetch'
 import { useToast } from '@/composables/useToast'
 import i18n from '@/i18n/vue-i18n'
 import { executeUiTool, getTurnContextHint, refreshViews } from '@/services/agentBridge'
-import { apiErrorText } from '@/utils/apiError'
+import { apiErrorText, httpStatusFallback, networkErrorText } from '@/utils/apiError'
 import {
   findCatalogModel,
   hasConfiguredAgentConfig,
@@ -57,6 +57,7 @@ import {
   type AgentQuestionDraft,
   type AgentQuestionOption,
   type AgentQueueMode,
+  type AgentQueuedItem,
   type AgentQueuedMessages,
   type AgentSessionDetail,
   type AgentSessionSummary,
@@ -204,7 +205,7 @@ function normalizeContextUsage(raw: unknown): AgentContextUsage | null {
 }
 
 function normalizeQueuedMessages(raw: unknown): AgentQueuedMessages {
-  if (!raw || typeof raw !== 'object') return { steering: [], follow_up: [] }
+  if (!raw || typeof raw !== 'object') return { steering: [], follow_up: [], items: [] }
   const obj = raw as Record<string, unknown>
   const steering = Array.isArray(obj.steering)
     ? obj.steering.map(item => String(item ?? '').trim()).filter(Boolean)
@@ -212,7 +213,22 @@ function normalizeQueuedMessages(raw: unknown): AgentQueuedMessages {
   const follow_up = Array.isArray(obj.follow_up)
     ? obj.follow_up.map(item => String(item ?? '').trim()).filter(Boolean)
     : []
-  return { steering, follow_up }
+  const items: AgentQueuedItem[] = []
+  if (Array.isArray(obj.items)) {
+    for (const rawItem of obj.items) {
+      if (!rawItem || typeof rawItem !== 'object') continue
+      const rec = rawItem as Record<string, unknown>
+      const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+      if (!id) continue
+      const kind = rec.kind === 'followUp' ? 'followUp' : 'steer'
+      const text = typeof rec.text === 'string' ? rec.text.trim() : ''
+      const imageCount = typeof rec.image_count === 'number' && rec.image_count > 0
+        ? Math.round(rec.image_count)
+        : undefined
+      items.push({ id, kind, text, ...(imageCount ? { image_count: imageCount } : {}) })
+    }
+  }
+  return { steering, follow_up, items }
 }
 
 function pickSessionSummary(raw: Record<string, unknown>): AgentSessionSummary {
@@ -1937,6 +1953,15 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
+  function startNewSession() {
+    if (activeSessionId.value) {
+      revokeMessageBlobUrls(messagesBySession.value[activeSessionId.value])
+    }
+    activeSessionId.value = null
+    treeNodes.value = []
+    leafId.value = null
+  }
+
   async function createSession(opts?: {
     title?: string
     mode?: AgentMode
@@ -2230,30 +2255,78 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
+  function clearLocalRunState(sessionId: string) {
+    clearPendingDeltas(sessionId)
+    releaseTakeover(sessionId)
+    clearSessionLock(sessionId)
+    runErrorNotifiedBySession.delete(sessionId)
+    for (const q of pendingQuestions.value) {
+      if (q.session_id === sessionId) clearQuestionDraft(q.call_id)
+    }
+    pendingConfirmations.value = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
+    pendingQuestions.value = pendingQuestions.value.filter(q => q.session_id !== sessionId)
+
+    const ctrl = streamControllers.get(sessionId)
+    if (ctrl) {
+      ctrl.abort()
+      streamControllers.delete(sessionId)
+    }
+
+    markSessionRunning(sessionId, false)
+    markSessionCompacting(sessionId, false)
+    clearStaleStreamingFlags(sessionId)
+    statusNoticeBySession.value[sessionId] = null
+    queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
+  }
+
   async function navigateTree(
     targetId: string,
     sessionId = activeSessionId.value,
-  ): Promise<{ ok: boolean; editorText?: string }> {
+    opts?: { exact?: boolean },
+  ): Promise<{
+    ok: boolean
+    prevLeafId?: string | null
+    editorText?: string
+    editorImages?: AgentImageAttachment[]
+    error?: string
+  }> {
     if (!sessionId) return { ok: false }
-    if (runningSessionIds.value.has(sessionId)) {
-      await abortRun(sessionId)
+    const wasRunning = runningSessionIds.value.has(sessionId)
+    if (wasRunning) {
+      // Detach active SSE stream locally without flashing an "aborted" message before navigate replaces messages.
+      clearLocalRunState(sessionId)
     }
     const res = await postResult<{
       messages?: unknown[]
       leaf_id?: string | null
+      prev_leaf_id?: string | null
       nodes?: AgentTreeNode[]
       tree?: AgentTreeNode[] | AgentTreeResponse
       context_usage?: AgentContextUsage | null
       editor_text?: string
+      editor_images?: Array<{
+        data?: string
+        mime_type?: string
+        name?: string
+        uploaded_filename?: string
+        preview_url?: string
+        size?: number
+        path?: string
+      }>
     }>(
       `/api/agent/sessions/${encodeURIComponent(sessionId)}/navigate`,
-      { target_id: targetId, abort_running: true },
+      { target_id: targetId, abort_running: true, ...(opts?.exact ? { exact: true } : {}) },
       { silent: true },
     )
     if (!res.ok || !res.data) {
-      lastError.value = res.error || 'Failed to navigate session tree'
-      return { ok: false }
+      const errMsg = res.error || httpStatusFallback(res.status)
+      lastError.value = errMsg
+      if (wasRunning) {
+        void resyncSession(sessionId)
+      }
+      return { ok: false, error: errMsg }
     }
+    queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
     if (Array.isArray(res.data.messages)) {
       replaceSessionMessages(sessionId, normalizeMessages(res.data.messages))
     }
@@ -2274,9 +2347,24 @@ export const useAgentStore = defineStore('agent', () => {
         void loadTree(sessionId)
       }
     }
+    const editorImages: AgentImageAttachment[] = Array.isArray(res.data.editor_images)
+      ? res.data.editor_images
+          .filter((img): img is NonNullable<typeof img> => Boolean(img && typeof img.data === 'string' && img.data))
+          .map(img => ({
+            data: img.data!,
+            mime_type: img.mime_type || 'application/octet-stream',
+            ...(img.name ? { name: img.name } : {}),
+            ...(img.uploaded_filename ? { uploaded_filename: img.uploaded_filename } : {}),
+            ...(img.preview_url ? { preview_url: img.preview_url } : {}),
+            ...(typeof img.size === 'number' ? { size: img.size } : {}),
+            ...(img.path ? { path: img.path } : {}),
+          }))
+      : []
     return {
       ok: true,
+      ...(res.data.prev_leaf_id !== undefined ? { prevLeafId: res.data.prev_leaf_id } : {}),
       ...(typeof res.data.editor_text === 'string' ? { editorText: res.data.editor_text } : {}),
+      ...(editorImages.length > 0 ? { editorImages } : {}),
     }
   }
 
@@ -2375,7 +2463,12 @@ export const useAgentStore = defineStore('agent', () => {
                   data: rawData,
                   mime_type: mimeType,
                   ...(typeof img.name === 'string' && img.name ? { name: img.name } : {}),
+                  ...(typeof img.uploaded_filename === 'string' && img.uploaded_filename
+                    ? { uploaded_filename: img.uploaded_filename }
+                    : {}),
                   ...(typeof img.preview_url === 'string' && img.preview_url ? { preview_url: img.preview_url } : {}),
+                  ...(typeof img.size === 'number' ? { size: img.size } : {}),
+                  ...(typeof img.path === 'string' && img.path ? { path: img.path } : {}),
                 }
               })
               .filter(img => Boolean(img.data))
@@ -2391,6 +2484,22 @@ export const useAgentStore = defineStore('agent', () => {
           ...(typeof data.entry_id === 'string' ? { entry_id: data.entry_id } : {}),
         })
         bumpTakeoverWatchdog(sessionId)
+        break
+      }
+
+      case 'user_entry': {
+        const entryId = typeof data.entry_id === 'string' ? data.entry_id.trim() : ''
+        if (!entryId) break
+        const list = getSessionMessages(sessionId)
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          const item = list[i]
+          if (item?.role === 'user') {
+            if (!item.entry_id) {
+              item.entry_id = entryId
+            }
+            break
+          }
+        }
         break
       }
 
@@ -2889,6 +2998,8 @@ export const useAgentStore = defineStore('agent', () => {
           width: img.width,
           height: img.height,
           mime_type: img.mime_type,
+          size: img.size,
+          path: img.path,
         })
         displayImages.push(img)
         continue
@@ -2899,7 +3010,7 @@ export const useAgentStore = defineStore('agent', () => {
       }
 
       const form = new FormData()
-      form.append('file', img.file, img.name || img.file.name || 'image.png')
+      form.append('file', img.file, img.name || img.file.name || 'file')
       try {
         const resp = await fetch('/api/agent/attachments', {
           method: 'POST',
@@ -2911,30 +3022,39 @@ export const useAgentStore = defineStore('agent', () => {
         }
         const json = await resp.json().catch(() => ({})) as Record<string, unknown>
         if (!resp.ok || typeof json.filename !== 'string' || !json.filename) {
-          return { ok: false, error: String(json.error || `Upload failed (HTTP ${resp.status})`) }
+          return { ok: false, error: apiErrorText(json, httpStatusFallback(resp.status)) }
         }
         const filename = json.filename
         const width = typeof json.width === 'number' ? json.width : undefined
         const height = typeof json.height === 'number' ? json.height : undefined
+        const size = typeof json.size === 'number' ? json.size : img.size
+        const attPath = typeof json.path === 'string' ? json.path : undefined
+        const resolvedMime = typeof json.mime_type === 'string' && json.mime_type
+          ? json.mime_type
+          : (img.mime_type || 'application/octet-stream')
         const previewApi = `/api/agent/attachments/${encodeURIComponent(filename)}`
         attachments.push({
           filename,
-          name: img.name,
+          name: img.name || img.file.name,
           width,
           height,
-          mime_type: img.mime_type,
+          size,
+          path: attPath,
+          mime_type: resolvedMime,
         })
         displayImages.push({
           data: previewApi,
-          mime_type: img.mime_type,
-          name: filename,
+          mime_type: resolvedMime,
+          name: img.name || img.file.name || filename,
           preview_url: img.preview_url || previewApi,
           uploaded_filename: filename,
           width,
           height,
+          size,
+          path: attPath,
         })
       } catch (e: unknown) {
-        return { ok: false, error: e instanceof Error ? e.message : String(e) }
+        return { ok: false, error: networkErrorText(e) }
       }
     }
 
@@ -2957,21 +3077,11 @@ export const useAgentStore = defineStore('agent', () => {
     }
 
     let sessionId = activeSessionId.value
-    if (!sessionId) {
-      const created = await createSession({
-        mode: payload.mode,
-        provider: payload.provider,
-        model: payload.model,
-        thinking: payload.thinking,
-      })
-      if (!created) return { ok: false, error: lastError.value || 'Failed to create session', streamStarted: false }
-      sessionId = created.id
-    }
-
-    if (runningSessionIds.value.has(sessionId)) {
+    if (sessionId && runningSessionIds.value.has(sessionId)) {
       return await steer(trimmed, config.value.queue_mode ?? 'steer', images)
     }
 
+    // Upload images before lazily creating a new session so a failed upload never leaves an empty session behind.
     let uploadedAttachments: AgentUploadedAttachment[] = []
     let displayImages: AgentImageAttachment[] = images
     if (images.length > 0) {
@@ -2982,6 +3092,23 @@ export const useAgentStore = defineStore('agent', () => {
       }
       uploadedAttachments = up.attachments
       displayImages = up.displayImages
+    }
+
+    let createdFresh = false
+    if (!sessionId) {
+      const created = await createSession({
+        mode: payload.mode,
+        provider: payload.provider,
+        model: payload.model,
+        thinking: payload.thinking,
+      })
+      if (!created) return { ok: false, error: lastError.value || 'Failed to create session', streamStarted: false }
+      sessionId = created.id
+      createdFresh = true
+    }
+
+    if (runningSessionIds.value.has(sessionId)) {
+      return await steer(trimmed, config.value.queue_mode ?? 'steer', images)
     }
 
     const inlineImages = uploadedAttachments.length === 0
@@ -3018,6 +3145,15 @@ export const useAgentStore = defineStore('agent', () => {
     const removeUnsentUserMessage = () => {
       const idx = list.findIndex(m => m.id === userMsgId)
       if (idx >= 0) list.splice(idx, 1)
+      if (createdFresh && list.length === 0) {
+        createdFresh = false
+        if (activeSessionId.value === sessionId) {
+          activeSessionId.value = null
+          treeNodes.value = []
+          leafId.value = null
+        }
+        void deleteSession(sessionId, { skipAutoSelect: true })
+      }
     }
 
     try {
@@ -3056,8 +3192,8 @@ export const useAgentStore = defineStore('agent', () => {
 
       if (!res.ok) {
         removeUnsentUserMessage()
-        const errBody = await res.json().catch(() => null) as { error?: string; message?: string } | null
-        const errMsg = errBody?.error || errBody?.message || `HTTP ${res.status}`
+        const errBody = await res.json().catch(() => null) as { error?: string; message?: string; error_key?: string } | null
+        const errMsg = apiErrorText(errBody, httpStatusFallback(res.status))
         // Race recovery: a background wakeup or reconnect may have started a run right before POST /runs.
         // Transparently switch to steer + attach the running SSE stream instead of blocking the user.
         if (
@@ -3099,7 +3235,7 @@ export const useAgentStore = defineStore('agent', () => {
       if (controller.signal.aborted) {
         return { ok: true, streamStarted }
       }
-      const errMsg = e instanceof Error ? e.message : String(e)
+      const errMsg = networkErrorText(e)
       lastError.value = errMsg
       if (!streamStarted) {
         removeUnsentUserMessage()
@@ -3179,8 +3315,8 @@ export const useAgentStore = defineStore('agent', () => {
 
       if (!res.ok) {
         restoreRemoved()
-        const errBody = await res.json().catch(() => null) as { error?: string; message?: string } | null
-        const errMsg = errBody?.error || errBody?.message || `HTTP ${res.status}`
+        const errBody = await res.json().catch(() => null) as { error?: string; message?: string; error_key?: string } | null
+        const errMsg = apiErrorText(errBody, httpStatusFallback(res.status))
         lastError.value = errMsg
         return { ok: false, error: errMsg, streamStarted: false }
       }
@@ -3205,7 +3341,7 @@ export const useAgentStore = defineStore('agent', () => {
       if (controller.signal.aborted) {
         return { ok: true, streamStarted }
       }
-      const errMsg = e instanceof Error ? e.message : String(e)
+      const errMsg = networkErrorText(e)
       lastError.value = errMsg
       if (!streamStarted) {
         restoreRemoved()
@@ -3358,26 +3494,7 @@ export const useAgentStore = defineStore('agent', () => {
       releaseTakeover()
       return
     }
-    clearPendingDeltas(sessionId)
-    releaseTakeover(sessionId)
-    clearSessionLock(sessionId)
-    runErrorNotifiedBySession.delete(sessionId)
-    for (const q of pendingQuestions.value) {
-      if (q.session_id === sessionId) clearQuestionDraft(q.call_id)
-    }
-    pendingConfirmations.value = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
-    pendingQuestions.value = pendingQuestions.value.filter(q => q.session_id !== sessionId)
-
-    const ctrl = streamControllers.get(sessionId)
-    if (ctrl) {
-      ctrl.abort()
-      streamControllers.delete(sessionId)
-    }
-
-    markSessionRunning(sessionId, false)
-    markSessionCompacting(sessionId, false)
-    statusNoticeBySession.value[sessionId] = null
-    queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
+    clearLocalRunState(sessionId)
     finalizeStreamingMessage(sessionId, { aborted: true })
 
     await postResult(`/api/agent/sessions/${encodeURIComponent(sessionId)}/abort`, {}, { silent: true })
@@ -3460,11 +3577,79 @@ export const useAgentStore = defineStore('agent', () => {
       { silent: true },
     )
     if (!res.ok) {
-      lastError.value = res.error || `HTTP ${res.status}`
+      lastError.value = res.error || httpStatusFallback(res.status)
       return false
     }
-    queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
+    queuedBySession.value[sessionId] = { steering: [], follow_up: [], items: [] }
     return true
+  }
+
+  async function removeQueueItem(
+    itemId: string,
+    sessionId = activeSessionId.value,
+  ): Promise<{ ok: boolean; removed?: { text: string; images: AgentImageAttachment[] }; error?: string }> {
+    if (!sessionId || !itemId) return { ok: false }
+    const res = await postResult<{
+      ok?: boolean
+      removed?: {
+        text?: string
+        images?: Array<{
+          data?: string
+          mime_type?: string
+          name?: string
+          uploaded_filename?: string
+          preview_url?: string
+          size?: number
+          path?: string
+        }>
+      }
+    }>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/remove`,
+      {},
+      { silent: true },
+    )
+    if (!res.ok || !res.data?.ok) {
+      const errMsg = res.error || httpStatusFallback(res.status)
+      lastError.value = errMsg
+      return { ok: false, error: errMsg }
+    }
+    const rawImgs = res.data.removed?.images ?? []
+    const images: AgentImageAttachment[] = rawImgs
+      .filter((img): img is NonNullable<typeof img> => Boolean(img && typeof img.data === 'string' && img.data))
+      .map(img => ({
+        data: img.data!,
+        mime_type: img.mime_type || 'application/octet-stream',
+        ...(img.name ? { name: img.name } : {}),
+        ...(img.uploaded_filename ? { uploaded_filename: img.uploaded_filename } : {}),
+        ...(img.preview_url ? { preview_url: img.preview_url } : {}),
+        ...(typeof img.size === 'number' ? { size: img.size } : {}),
+        ...(img.path ? { path: img.path } : {}),
+      }))
+    return {
+      ok: true,
+      removed: {
+        text: res.data.removed?.text ?? '',
+        images,
+      },
+    }
+  }
+
+  async function promoteQueueItem(
+    itemId: string,
+    sessionId = activeSessionId.value,
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!sessionId || !itemId) return { ok: false }
+    const res = await postResult<{ ok?: boolean }>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/promote`,
+      {},
+      { silent: true },
+    )
+    if (!res.ok || !res.data?.ok) {
+      const errMsg = res.error || httpStatusFallback(res.status)
+      lastError.value = errMsg
+      return { ok: false, error: errMsg }
+    }
+    return { ok: true }
   }
 
   async function stopAndTakeOver(): Promise<void> {
@@ -3719,6 +3904,7 @@ export const useAgentStore = defineStore('agent', () => {
     loadTools,
     testConnection,
     loadSessions,
+    startNewSession,
     createSession,
     selectSession,
     refreshLockedSession,
@@ -3736,6 +3922,8 @@ export const useAgentStore = defineStore('agent', () => {
     abortRun,
     compactSession,
     clearSessionQueue,
+    removeQueueItem,
+    promoteQueueItem,
     stopAndTakeOver,
     releaseTakeover,
     submitConfirmation,

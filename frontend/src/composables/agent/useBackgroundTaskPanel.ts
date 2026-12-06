@@ -5,6 +5,7 @@ const STOP_TIMEOUT_MS = 10_000
 const ENDING_SETTLE_TIMEOUT_MS = 5_000
 const SHELL_POLL_MS = 1_000
 const JOB_POLL_MS = 1_500
+const MAX_LIVE_CACHE = 32
 
 // eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g
@@ -61,8 +62,22 @@ export function useBackgroundTaskPanel(options: UseBackgroundTaskPanelOptions) {
   const heldTask = ref<AgentBackgroundTask | null>(null)
   const detailStage = ref<DetailStage>('live')
   const liveStatus = ref<AgentLiveTaskStatus | null>(null)
+  const detailLoading = ref(false)
   const now = ref(Date.now())
   const shouldAnimateEnter = ref(false)
+
+  // Task id -> cached live snapshot so reopening or switching detail avoids flashing empty output.
+  const liveCache = new Map<string, AgentLiveTaskStatus>()
+
+  function cacheLiveStatus(taskId: string, status: AgentLiveTaskStatus) {
+    liveCache.delete(taskId)
+    liveCache.set(taskId, status)
+    while (liveCache.size > MAX_LIVE_CACHE) {
+      const oldest = liveCache.keys().next().value
+      if (oldest === undefined) break
+      liveCache.delete(oldest)
+    }
+  }
 
   // Task id -> monotonic stopping attempt token (survives panel close/reopen)
   const stoppingAttempts = reactive<Record<string, number>>({})
@@ -152,6 +167,7 @@ export function useBackgroundTaskPanel(options: UseBackgroundTaskPanelOptions) {
     heldTask.value = null
     detailStage.value = 'live'
     liveStatus.value = null
+    detailLoading.value = false
   }
 
   function openPanel() {
@@ -188,7 +204,9 @@ export function useBackgroundTaskPanel(options: UseBackgroundTaskPanelOptions) {
   async function pollDetailOnce(taskId: string, token: number, isFinalSettle = false) {
     const fetched = await options.fetchLiveStatus(taskId)
     if (token !== pollAttempt || selectedId.value !== taskId || !open.value) return
+    detailLoading.value = false
     if (fetched) {
+      cacheLiveStatus(taskId, fetched)
       liveStatus.value = fetched
       if (fetched.status !== 'running') {
         heldTask.value = fetched
@@ -223,7 +241,9 @@ export function useBackgroundTaskPanel(options: UseBackgroundTaskPanelOptions) {
     selectedId.value = task.id
     heldTask.value = { ...task }
     detailStage.value = task.status === 'running' ? 'live' : 'ended'
-    liveStatus.value = null
+    const cached = liveCache.get(task.id) ?? null
+    liveStatus.value = cached
+    detailLoading.value = cached === null
     view.value = 'detail'
     open.value = true
     syncTicker()
@@ -325,6 +345,7 @@ export function useBackgroundTaskPanel(options: UseBackgroundTaskPanelOptions) {
     stopTicker()
     for (const timer of stopTimers.values()) clearTimeout(timer)
     stopTimers.clear()
+    liveCache.clear()
   })
 
   return {
@@ -334,6 +355,7 @@ export function useBackgroundTaskPanel(options: UseBackgroundTaskPanelOptions) {
     activeDetailTask,
     detailStage,
     liveStatus,
+    detailLoading,
     now,
     shouldAnimateEnter,
     visibleCount,

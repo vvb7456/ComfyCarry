@@ -64,6 +64,7 @@
   "filter_hint": "Filter…",
   "chip_more": "+{n} more",
   "chip_collapse": "Collapse",
+  "saved": "Saved",
   "unsaved": "Unsaved changes",
   "upload": {
     "drop_hint": "Drop file here",
@@ -78,5 +79,10 @@
     "page_of": "Page {page} / {total}",
     "prev": "Previous Page",
     "next": "Next Page"
+  },
+  "err": {
+    "service_unavailable": "Service unavailable",
+    "request_timeout": "Request timed out",
+    "network_error": "Connection lost"
   }
 }

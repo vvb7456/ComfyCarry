@@ -18,8 +18,8 @@ const PRIORITY_WEIGHT: Record<EscapePriority, number> = {
   lightbox: 600,
   modal: 500,
   drawer: 400,
+  'session-drawer': 350,
   panel: 300,
-  'session-drawer': 200,
   takeover: 100,
 }
 

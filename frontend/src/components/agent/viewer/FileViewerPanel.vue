@@ -97,7 +97,7 @@ function handleOpenFromReview(path: string): void {
 
 <template>
   <section class="file-viewer-panel" :aria-label="isZh ? '文件与变更查看器' : 'File and diff viewer'">
-    <header class="fv-header">
+    <header v-if="store.tabs.length > 0 || props.showCollapse" class="fv-header">
       <div class="fv-tabs" role="tablist">
         <div
           v-for="tab in store.tabs"
@@ -169,6 +169,7 @@ function handleOpenFromReview(path: string): void {
           v-if="activeTab?.kind === 'review'"
           :diffs="store.reviewDiffs"
           :active-file="store.reviewActiveFile"
+          :focus-seq="store.reviewFocusSeq"
           :narrow="props.narrow"
           @select-file="store.setReviewActiveFile"
           @open-file="handleOpenFromReview"

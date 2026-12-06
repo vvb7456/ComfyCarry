@@ -72,12 +72,12 @@ function handleClose() {
   shellLayout?.closeSidebar()
 }
 
-async function onCreateSession() {
-  const created = await agentStore.createSession()
-  if (created) {
-    emit('created')
-    if (isDrawer.value) handleClose()
-  }
+function onCreateSession() {
+  confirmDeleteId.value = null
+  cancelRename()
+  agentStore.startNewSession()
+  emit('created')
+  if (isDrawer.value) handleClose()
 }
 
 async function onSelectSession(session: AgentSessionSummary) {
@@ -340,6 +340,7 @@ function onHeaderDblClick(event: MouseEvent) {
 
 <style scoped>
 .session-sidebar {
+  --sidebar-bg: color-mix(in srgb, var(--bg) 35%, var(--bg2));
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -347,16 +348,17 @@ function onHeaderDblClick(event: MouseEvent) {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: color-mix(in srgb, var(--bg) 35%, var(--bg2));
+  background: var(--sidebar-bg);
   color: var(--t1);
 }
 
 :global([data-theme="light"]) .session-sidebar {
-  background: color-mix(in srgb, var(--bg2) 55%, var(--bg3));
+  --sidebar-bg: color-mix(in srgb, var(--bg2) 55%, var(--bg3));
 }
 
-.session-sidebar.is-drawer {
-  background: var(--bg3);
+.session-sidebar.is-drawer,
+:global([data-theme="light"]) .session-sidebar.is-drawer {
+  --sidebar-bg: var(--bg3);
 }
 
 .sidebar-header {
@@ -574,20 +576,32 @@ function onHeaderDblClick(event: MouseEvent) {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding-left: 14px;
+  padding-left: 16px;
   border-radius: var(--r-sm);
   opacity: 0;
   pointer-events: none;
-  background: linear-gradient(90deg, transparent, var(--bg3) 26%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--t1) 6%, var(--sidebar-bg)) 28%
+  );
   transition: opacity .12s ease;
 }
 
 .session-item.is-active .session-hover-actions {
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ac) 16%, var(--bg2)) 26%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--ac) 12%, var(--sidebar-bg)) 28%
+  );
 }
 
-:global([data-theme="light"]) .session-item.is-active .session-hover-actions {
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ac) 14%, var(--bg3)) 26%);
+.session-item.is-active:hover .session-hover-actions {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--ac) 16%, var(--sidebar-bg)) 28%
+  );
 }
 
 .session-item:hover .session-time,

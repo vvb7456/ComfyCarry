@@ -7,7 +7,7 @@ import MsIcon from '@/components/ui/MsIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import type { IconName } from '@/config/icon-codepoints'
 import { useToast } from '@/composables/useToast'
-import { useEscapeLayer } from '@/composables/useEscapeStack'
+import { getEscapeStackSize, useEscapeLayer } from '@/composables/useEscapeStack'
 import { usePopoverDismiss } from '@/composables/usePopoverDismiss'
 import {
   isImeEvent,
@@ -28,9 +28,11 @@ import {
   type AgentThinkingLevel,
 } from '@/types/agent'
 import {
-  ALLOWED_IMAGE_MIME,
-  MAX_IMAGE_BYTES,
+  MAX_ATTACHMENT_BYTES,
   fileToPendingUpload,
+  formatAttachmentSize,
+  getAttachmentIcon,
+  isImageAttachment,
   resolveImageSrc,
   revokeAttachmentPreview,
   revokeAttachmentPreviews,
@@ -54,11 +56,49 @@ const router = useRouter()
 const { toast } = useToast()
 const agentStore = useAgentStore()
 
+const MAX_SESSION_DRAFTS = 30
+
+export interface ComposerDraftSnapshot {
+  text: string
+  attachments: AgentImageAttachment[]
+}
+
+interface StoredSessionDraft extends ComposerDraftSnapshot {
+  provider: string | null
+  model: string | null
+  mode: AgentMode | null
+  thinking: AgentThinkingLevel | null
+}
+
 const text = ref('')
 const attachments = ref<AgentImageAttachment[]>([])
 const attachmentFingerprints = new WeakMap<AgentImageAttachment, string>()
+const sessionDrafts = new Map<string, StoredSessionDraft>()
 const stopGuard = useStopAfterSendGuard()
 const isMac = isMacPlatform()
+
+function draftKey(sessionId: string | null | undefined): string {
+  return sessionId || '__new__'
+}
+
+function isEmptyDraft(d: StoredSessionDraft): boolean {
+  return !d.text && d.attachments.length === 0 && d.provider === null && d.model === null && d.mode === null && d.thinking === null
+}
+
+function saveDraftForKey(key: string, draft: StoredSessionDraft) {
+  sessionDrafts.delete(key)
+  if (isEmptyDraft(draft)) return
+  sessionDrafts.set(key, draft)
+  while (sessionDrafts.size > MAX_SESSION_DRAFTS) {
+    const oldestKey = sessionDrafts.keys().next().value
+    if (oldestKey === undefined) break
+    const evicted = sessionDrafts.get(oldestKey)
+    sessionDrafts.delete(oldestKey)
+    if (evicted?.attachments.length) {
+      revokeAttachmentPreviews(evicted.attachments)
+    }
+  }
+}
 
 const queueMode = computed<AgentQueueMode>(() => agentStore.config.queue_mode ?? 'steer')
 const sendKey = computed<AgentSendKey>(() => agentStore.config.ui?.send_key ?? 'enter')
@@ -92,14 +132,32 @@ const draftModel = ref<string | null>(null)
 const draftMode = ref<AgentMode | null>(null)
 const draftThinking = ref<AgentThinkingLevel | null>(null)
 
-watch(() => agentStore.activeSessionId, () => {
-  draftProvider.value = null
-  draftModel.value = null
-  draftMode.value = null
-  draftThinking.value = null
-  contextMenuOpen.value = false
-  stopGuard.reset()
-})
+watch(
+  () => agentStore.activeSessionId,
+  (nextId, prevId) => {
+    if (prevId !== undefined) {
+      saveDraftForKey(draftKey(prevId), {
+        text: text.value,
+        attachments: [...attachments.value],
+        provider: draftProvider.value,
+        model: draftModel.value,
+        mode: draftMode.value,
+        thinking: draftThinking.value,
+      })
+    }
+    const nextDraft = sessionDrafts.get(draftKey(nextId))
+    text.value = nextDraft?.text ?? ''
+    attachments.value = nextDraft ? [...nextDraft.attachments] : []
+    draftProvider.value = nextDraft?.provider ?? null
+    draftModel.value = nextDraft?.model ?? null
+    draftMode.value = nextDraft?.mode ?? null
+    draftThinking.value = nextDraft?.thinking ?? null
+    contextMenuOpen.value = false
+    stopGuard.reset()
+    void nextTick(resizeTextarea)
+  },
+  { flush: 'sync' },
+)
 
 const effectiveProvider = computed(() => draftProvider.value ?? agentStore.activeProviderId)
 const effectiveModel = computed(() => draftModel.value ?? agentStore.activeModelId)
@@ -149,7 +207,12 @@ const canSend = computed(() => hasDraftContent.value)
 const modelMenuOpen = ref(false)
 const modelTriggerRef = ref<HTMLButtonElement | null>(null)
 const modelMenuRef = ref<HTMLElement | null>(null)
+const modelSearchInputRef = ref<HTMLInputElement | null>(null)
+const modelListRef = ref<HTMLElement | null>(null)
 const modelSearch = ref('')
+const activeModelIndex = ref(-1)
+const activeSubmenuIndex = ref(-1)
+const mobileExpandedModelKey = ref<string | null>(null)
 
 const {
   floatingStyles: modelMenuStyles,
@@ -283,6 +346,7 @@ function cancelSubmenuClose() {
 function closeSubmenuImmediate() {
   cancelSubmenuClose()
   submenuOpen.value = false
+  activeSubmenuIndex.value = -1
 }
 
 function scheduleSubmenuClose() {
@@ -290,6 +354,7 @@ function scheduleSubmenuClose() {
   submenuCloseTimer = setTimeout(() => {
     submenuCloseTimer = null
     submenuOpen.value = false
+    activeSubmenuIndex.value = -1
   }, 150)
 }
 
@@ -300,8 +365,9 @@ function onSubmenuAfterLeave() {
   }
 }
 
-function openModelSubmenu(m: AgentCatalogModel, rowEl: HTMLElement | null) {
-  if (!rowEl || getModelThinkingOptions(m).length === 0) {
+function openModelSubmenu(m: AgentCatalogModel, rowEl: HTMLElement | null, highlightCurrent = false) {
+  const options = getModelThinkingOptions(m)
+  if (!rowEl || options.length === 0) {
     closeSubmenuImmediate()
     return
   }
@@ -309,15 +375,23 @@ function openModelSubmenu(m: AgentCatalogModel, rowEl: HTMLElement | null) {
   submenuModel.value = m
   submenuAnchorRef.value = rowEl
   submenuOpen.value = true
+  if (highlightCurrent) {
+    const curIdx = isModelSelected(m) ? options.indexOf(effectiveThinking.value) : -1
+    activeSubmenuIndex.value = curIdx >= 0 ? curIdx : 0
+  } else {
+    activeSubmenuIndex.value = -1
+  }
 }
 
 function onModelRowTouchStart() {
   lastTouchTime = Date.now()
 }
 
-function onModelRowMouseEnter(m: AgentCatalogModel, event: MouseEvent) {
+function onModelRowMouseEnter(m: AgentCatalogModel, flatIdx: number, event: MouseEvent) {
   // 触摸点击前浏览器会派发模拟 mouseenter，避免与点击切换子菜单冲突
   if (Date.now() - lastTouchTime < 600) return
+  activeModelIndex.value = flatIdx
+  if (props.mobile) return
   if (getModelThinkingOptions(m).length > 0) {
     openModelSubmenu(m, event.currentTarget as HTMLElement | null)
   } else if (submenuOpen.value && submenuCloseTimer === null) {
@@ -326,7 +400,7 @@ function onModelRowMouseEnter(m: AgentCatalogModel, event: MouseEvent) {
 }
 
 function onModelRowMouseLeave(m: AgentCatalogModel) {
-  if (getModelThinkingOptions(m).length === 0) return
+  if (props.mobile || getModelThinkingOptions(m).length === 0) return
   if (Date.now() - lastTouchTime < 600) return
   scheduleSubmenuClose()
 }
@@ -342,11 +416,17 @@ function onSubmenuMouseLeave() {
 function onModelRowClick(m: AgentCatalogModel, event: MouseEvent) {
   const isTouch = Date.now() - lastTouchTime < 600
   const clickedChevron = Boolean((event.target as HTMLElement | null)?.closest('.popover-chevron'))
-  if (isTouch && clickedChevron && getModelThinkingOptions(m).length > 0) {
+  const hasThinking = getModelThinkingOptions(m).length > 0
+  if (props.mobile && clickedChevron && hasThinking) {
+    const key = modelKey(m)
+    mobileExpandedModelKey.value = mobileExpandedModelKey.value === key ? null : key
+    return
+  }
+  if (!props.mobile && isTouch && clickedChevron && hasThinking) {
     toggleModelSubmenu(m, event)
     return
   }
-  selectModel(m)
+  void selectModel(m)
 }
 
 function toggleModelSubmenu(m: AgentCatalogModel, event: MouseEvent) {
@@ -359,14 +439,6 @@ function toggleModelSubmenu(m: AgentCatalogModel, event: MouseEvent) {
   const rowEl = (btn?.closest('.popover-item') as HTMLElement | null) ?? btn
   openModelSubmenu(m, rowEl)
 }
-
-watch(modelSearch, () => {
-  closeSubmenuImmediate()
-})
-
-watch(modelMenuOpen, (open) => {
-  if (!open) closeSubmenuImmediate()
-})
 
 const groupedConfiguredModels = computed(() => {
   const q = modelSearch.value.trim().toLowerCase()
@@ -391,11 +463,142 @@ const groupedConfiguredModels = computed(() => {
     byProv.set(m.provider, arr)
   }
 
-  const groups: Array<{ id: string; name: string; models: AgentCatalogModel[] }> = []
+  let flatIndex = 0
+  const groups: Array<{
+    id: string
+    name: string
+    models: Array<{ model: AgentCatalogModel; flatIndex: number }>
+  }> = []
   for (const [pid, models] of byProv) {
-    groups.push({ id: pid, name: providerNames.get(pid) || pid, models })
+    groups.push({
+      id: pid,
+      name: providerNames.get(pid) || pid,
+      models: models.map((model) => ({ model, flatIndex: flatIndex++ })),
+    })
   }
   return groups
+})
+
+const flatConfiguredModels = computed<AgentCatalogModel[]>(() =>
+  groupedConfiguredModels.value.flatMap(g => g.models.map(item => item.model)),
+)
+
+function scrollActiveModelIntoView() {
+  const idx = activeModelIndex.value
+  if (idx < 0 || !modelListRef.value) return
+  const el = modelListRef.value.querySelector<HTMLElement>(`[data-model-idx="${idx}"]`)
+  el?.scrollIntoView({ block: 'nearest' })
+}
+
+function onModelPopoverKeydown(event: KeyboardEvent) {
+  if (isImeEvent(event)) return
+
+  if (submenuOpen.value && submenuModel.value) {
+    const opts = submenuThinkingOptions.value
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      event.stopPropagation()
+      closeSubmenuImmediate()
+      return
+    }
+    if (event.key === 'ArrowDown' && opts.length > 0) {
+      event.preventDefault()
+      activeSubmenuIndex.value = activeSubmenuIndex.value < 0
+        ? 0
+        : (activeSubmenuIndex.value + 1) % opts.length
+      return
+    }
+    if (event.key === 'ArrowUp' && opts.length > 0) {
+      event.preventDefault()
+      activeSubmenuIndex.value = activeSubmenuIndex.value <= 0
+        ? opts.length - 1
+        : activeSubmenuIndex.value - 1
+      return
+    }
+    if (event.key === 'Home' && opts.length > 0) {
+      event.preventDefault()
+      activeSubmenuIndex.value = 0
+      return
+    }
+    if (event.key === 'End' && opts.length > 0) {
+      event.preventDefault()
+      activeSubmenuIndex.value = opts.length - 1
+      return
+    }
+    if (event.key === 'Enter' && activeSubmenuIndex.value >= 0 && opts[activeSubmenuIndex.value]) {
+      event.preventDefault()
+      void selectModelThinking(submenuModel.value, opts[activeSubmenuIndex.value]!)
+      return
+    }
+    return
+  }
+
+  const list = flatConfiguredModels.value
+  if (list.length === 0) return
+
+  const inSearch = event.target === modelSearchInputRef.value
+
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    activeModelIndex.value = activeModelIndex.value < 0
+      ? 0
+      : (activeModelIndex.value + 1) % list.length
+    void nextTick(scrollActiveModelIntoView)
+    return
+  }
+  if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    activeModelIndex.value = activeModelIndex.value <= 0
+      ? list.length - 1
+      : activeModelIndex.value - 1
+    void nextTick(scrollActiveModelIntoView)
+    return
+  }
+  if ((event.key === 'Home' || event.key === 'End') && (!inSearch || !modelSearch.value)) {
+    event.preventDefault()
+    activeModelIndex.value = event.key === 'Home' ? 0 : list.length - 1
+    void nextTick(scrollActiveModelIntoView)
+    return
+  }
+  if (event.key === 'ArrowRight' && activeModelIndex.value >= 0) {
+    const input = modelSearchInputRef.value
+    const cursorAtEnd = !inSearch || !input || input.selectionStart === input.value.length
+    if (!cursorAtEnd) return
+    const targetModel = list[activeModelIndex.value]
+    if (!targetModel || getModelThinkingOptions(targetModel).length === 0) return
+    event.preventDefault()
+    if (props.mobile) {
+      const key = modelKey(targetModel)
+      mobileExpandedModelKey.value = mobileExpandedModelKey.value === key ? null : key
+    } else {
+      const rowEl = modelListRef.value?.querySelector<HTMLElement>(`[data-model-idx="${activeModelIndex.value}"]`) ?? null
+      openModelSubmenu(targetModel, rowEl, true)
+    }
+    return
+  }
+  if (event.key === 'Enter' && activeModelIndex.value >= 0) {
+    if (event.target instanceof Element && event.target.closest('button, a')) return
+    const targetModel = list[activeModelIndex.value]
+    if (!targetModel) return
+    event.preventDefault()
+    void selectModel(targetModel)
+  }
+}
+
+watch(modelSearch, () => {
+  if (!modelMenuOpen.value) return
+  closeSubmenuImmediate()
+  mobileExpandedModelKey.value = null
+  activeModelIndex.value = flatConfiguredModels.value.length > 0 ? 0 : -1
+})
+
+watch(modelMenuOpen, (open) => {
+  if (!open) {
+    modelSearch.value = ''
+    closeSubmenuImmediate()
+    mobileExpandedModelKey.value = null
+    activeModelIndex.value = -1
+  }
 })
 
 const MODE_ICONS: Record<AgentMode, IconName> = {
@@ -633,32 +836,114 @@ async function onCompactContext() {
   await agentStore.compactSession()
 }
 
-// ── 排队中的插话/追问展示与清空 ────────────────────────────
+// ── 排队中的插话/追问队列管理（逐条提升/撤回/删除 + 清空） ────
 const clearingQueue = ref(false)
+const busyQueueId = ref<string | null>(null)
 
-const queuedItems = computed<Array<{ kind: 'steer' | 'followUp'; text: string }>>(() => {
+interface DisplayQueuedItem {
+  key: string
+  id: string
+  hasId: boolean
+  kind: 'steer' | 'followUp'
+  text: string
+  imageCount: number
+}
+
+const queuedItems = computed<DisplayQueuedItem[]>(() => {
   const q = agentStore.activeQueued
-  const out: Array<{ kind: 'steer' | 'followUp'; text: string }> = []
-  for (const s of q.steering) {
-    if (s) out.push({ kind: 'steer', text: s })
+  if (Array.isArray(q.items) && q.items.length > 0) {
+    return q.items.map((item) => ({
+      key: item.id,
+      id: item.id,
+      hasId: true,
+      kind: item.kind,
+      text: item.text,
+      imageCount: item.image_count ?? 0,
+    }))
   }
-  for (const f of q.follow_up) {
-    if (f) out.push({ kind: 'followUp', text: f })
-  }
+  const out: DisplayQueuedItem[] = []
+  q.steering.forEach((s, idx) => {
+    if (s) out.push({ key: `s-${idx}`, id: '', hasId: false, kind: 'steer', text: s, imageCount: 0 })
+  })
+  q.follow_up.forEach((f, idx) => {
+    if (f) out.push({ key: `f-${idx}`, id: '', hasId: false, kind: 'followUp', text: f, imageCount: 0 })
+  })
   return out
 })
 
-const showQueuedBar = computed(() => isRunning.value && queuedItems.value.length > 0)
-const queuedFirstKind = computed<'steer' | 'followUp'>(() => queuedItems.value[0]?.kind ?? 'steer')
-const queuedPreviewText = computed(() => queuedItems.value.map(item => item.text).join(' · '))
+const showQueuedPanel = computed(() => isRunning.value && queuedItems.value.length > 0)
 
 async function onClearQueue() {
   if (clearingQueue.value) return
   clearingQueue.value = true
   try {
-    await agentStore.clearSessionQueue()
+    const ok = await agentStore.clearSessionQueue()
+    if (!ok && agentStore.lastError) toast(agentStore.lastError, 'error')
   } finally {
     clearingQueue.value = false
+  }
+}
+
+async function onPromoteQueueItem(item: DisplayQueuedItem) {
+  if (!item.hasId || busyQueueId.value || clearingQueue.value) return
+  busyQueueId.value = item.id
+  try {
+    const res = await agentStore.promoteQueueItem(item.id)
+    if (!res.ok && res.error) toast(res.error, 'error')
+  } finally {
+    busyQueueId.value = null
+  }
+}
+
+async function onWithdrawQueueItem(item: DisplayQueuedItem) {
+  if (!item.hasId || busyQueueId.value || clearingQueue.value) return
+  const sourceKey = draftKey(agentStore.activeSessionId)
+  busyQueueId.value = item.id
+  try {
+    const res = await agentStore.removeQueueItem(item.id)
+    if (!res.ok) {
+      if (res.error) toast(res.error, 'error')
+      return
+    }
+    const restoredText = res.removed?.text ?? ''
+    const restoredImages = res.removed?.images ?? []
+    if (draftKey(agentStore.activeSessionId) !== sourceKey) {
+      const existing = sessionDrafts.get(sourceKey)
+      const mergedText = restoredText
+        ? (existing?.text.trim() ? `${existing.text}\n${restoredText}` : restoredText)
+        : (existing?.text ?? '')
+      saveDraftForKey(sourceKey, {
+        text: mergedText,
+        attachments: [...(existing?.attachments ?? []), ...restoredImages],
+        provider: existing?.provider ?? null,
+        model: existing?.model ?? null,
+        mode: existing?.mode ?? null,
+        thinking: existing?.thinking ?? null,
+      })
+      return
+    }
+    if (restoredText) {
+      text.value = text.value.trim() ? `${text.value}\n${restoredText}` : restoredText
+    }
+    if (restoredImages.length) {
+      attachments.value = [...attachments.value, ...restoredImages]
+    }
+    await nextTick()
+    resizeTextarea()
+    textareaRef.value?.focus()
+  } finally {
+    busyQueueId.value = null
+  }
+}
+
+async function onRemoveQueueItem(item: DisplayQueuedItem) {
+  if (!item.hasId || busyQueueId.value || clearingQueue.value) return
+  busyQueueId.value = item.id
+  try {
+    const res = await agentStore.removeQueueItem(item.id)
+    if (!res.ok && res.error) toast(res.error, 'error')
+  } finally {
+    busyQueueId.value = null
   }
 }
 
@@ -682,11 +967,19 @@ async function toggleModelMenu() {
     closeModeMenu()
     closeContextMenu()
     modelSearch.value = ''
+    mobileExpandedModelKey.value = null
     if (!agentStore.catalog && !agentStore.catalogLoading) {
       void agentStore.loadCatalog()
     }
+    const list = flatConfiguredModels.value
+    const selectedIdx = list.findIndex(m => isModelSelected(m))
+    activeModelIndex.value = selectedIdx >= 0 ? selectedIdx : (list.length > 0 ? 0 : -1)
     await nextTick()
     void updateModelMenuPosition()
+    scrollActiveModelIntoView()
+    if (!props.mobile && window.matchMedia('(pointer: fine)').matches) {
+      modelSearchInputRef.value?.focus()
+    }
   }
 }
 
@@ -837,7 +1130,7 @@ async function addFiles(files: FileList | File[]) {
   }
 
   for (const file of list) {
-    if (!ALLOWED_IMAGE_MIME.has(file.type) || file.size > MAX_IMAGE_BYTES) {
+    if (file.size <= 0 || file.size > MAX_ATTACHMENT_BYTES) {
       toast(t('agent.composer.image_limit'), 'error')
       continue
     }
@@ -873,13 +1166,13 @@ function onPaste(event: ClipboardEvent) {
 
   const files: File[] = []
   for (const item of Array.from(clipboard.items ?? [])) {
-    if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
+    if (item.kind !== 'file') continue
     const file = item.getAsFile()
     if (file) files.push(file)
   }
   if (!files.length) {
     for (const file of Array.from(clipboard.files ?? [])) {
-      if (file.type.startsWith('image/')) files.push(file)
+      files.push(file)
     }
   }
   if (files.length) {
@@ -898,6 +1191,23 @@ function resizeTextarea() {
 watch(text, () => nextTick(resizeTextarea))
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (
+      !event.defaultPrevented
+      && !event.repeat
+      && isRunning.value
+      && !modelMenuOpen.value
+      && !modeMenuOpen.value
+      && !contextMenuOpen.value
+      && getEscapeStackSize() === 0
+      && !isImeEvent(event)
+      && stopGuard.canStop(event.timeStamp)
+    ) {
+      event.preventDefault()
+      void agentStore.abortRun()
+    }
+    return
+  }
   if (event.key !== 'Enter' || isImeEvent(event)) return
   if (sendKey.value === 'ctrl_enter') {
     if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return
@@ -916,14 +1226,16 @@ async function submitInput(event?: Event) {
 
   const content = text.value.trim()
   const imgs = [...attachments.value]
+  const sourceDraftKey = draftKey(agentStore.activeSessionId)
 
   if (isRunning.value) {
     text.value = ''
     attachments.value = []
+    sessionDrafts.delete(sourceDraftKey)
     await nextTick(resizeTextarea)
     const res = await agentStore.steer(content, queueMode.value, imgs)
     if (!res.ok) {
-      if (!text.value.trim() && attachments.value.length === 0) {
+      if (draftKey(agentStore.activeSessionId) === sourceDraftKey && !text.value.trim() && attachments.value.length === 0) {
         text.value = content
         attachments.value = imgs
         await nextTick(resizeTextarea)
@@ -937,25 +1249,45 @@ async function submitInput(event?: Event) {
     return
   }
 
+  const sendMode = effectiveMode.value
+  const sendProvider = effectiveProvider.value || undefined
+  const sendModel = effectiveModel.value || undefined
+  const sendThinking = effectiveThinking.value
+  const savedDraftProvider = draftProvider.value
+  const savedDraftModel = draftModel.value
+  const savedDraftMode = draftMode.value
+  const savedDraftThinking = draftThinking.value
+
   stopGuard.markSent(event?.timeStamp)
   text.value = ''
   attachments.value = []
+  draftProvider.value = null
+  draftModel.value = null
+  draftMode.value = null
+  draftThinking.value = null
+  sessionDrafts.delete(sourceDraftKey)
   await nextTick(resizeTextarea)
 
   emit('sent')
   const res = await agentStore.sendMessage({
     text: content,
     images: imgs,
-    mode: effectiveMode.value,
-    provider: effectiveProvider.value || undefined,
-    model: effectiveModel.value || undefined,
-    thinking: effectiveThinking.value,
+    mode: sendMode,
+    provider: sendProvider,
+    model: sendModel,
+    thinking: sendThinking,
   })
   if (!res.ok) {
     if (!res.streamStarted) {
-      if (!text.value.trim() && attachments.value.length === 0) {
+      if (draftKey(agentStore.activeSessionId) === sourceDraftKey && !text.value.trim() && attachments.value.length === 0) {
         text.value = content
         attachments.value = imgs
+        if (sourceDraftKey === '__new__') {
+          draftProvider.value = savedDraftProvider
+          draftModel.value = savedDraftModel
+          draftMode.value = savedDraftMode
+          draftThinking.value = savedDraftThinking
+        }
         await nextTick(resizeTextarea)
       } else {
         revokeAttachmentPreviews(imgs)
@@ -972,6 +1304,34 @@ function onStop(event?: MouseEvent) {
   void agentStore.abortRun()
 }
 
+function captureDraftSnapshot(): ComposerDraftSnapshot {
+  return {
+    text: text.value,
+    attachments: [...attachments.value],
+  }
+}
+
+function restoreDraft(
+  draft: { text: string; images?: AgentImageAttachment[] },
+  opts?: { focus?: boolean; revokePrevious?: boolean },
+) {
+  const incoming = draft.images ? [...draft.images] : []
+  if (opts?.revokePrevious) {
+    const incomingSet = new Set(incoming.map(img => img.preview_url).filter(Boolean))
+    for (const prev of attachments.value) {
+      if (prev.preview_url && !incomingSet.has(prev.preview_url)) {
+        revokeAttachmentPreview(prev)
+      }
+    }
+  }
+  text.value = draft.text
+  attachments.value = incoming
+  void nextTick(() => {
+    resizeTextarea()
+    if (opts?.focus !== false) textareaRef.value?.focus()
+  })
+}
+
 function setInputText(val: string, autoFocus = true) {
   text.value = val
   void nextTick(() => {
@@ -984,7 +1344,7 @@ function focusInput() {
   textareaRef.value?.focus()
 }
 
-defineExpose({ addFiles, setInputText, focusInput, closeMenus })
+defineExpose({ addFiles, setInputText, captureDraftSnapshot, restoreDraft, focusInput, closeMenus })
 
 onMounted(() => {
   resizeTextarea()
@@ -1007,7 +1367,12 @@ onBeforeUnmount(() => {
   cancelSubmenuClose()
   textareaResizeObserver?.disconnect()
   textareaResizeObserver = null
-  revokeAttachmentPreviews(attachments.value)
+  const allAttachments: AgentImageAttachment[] = [...attachments.value]
+  for (const draft of sessionDrafts.values()) {
+    allAttachments.push(...draft.attachments)
+  }
+  sessionDrafts.clear()
+  revokeAttachmentPreviews(allAttachments)
 })
 </script>
 
@@ -1016,45 +1381,124 @@ onBeforeUnmount(() => {
     class="input-wrap"
     :class="{ 'is-mobile': props.mobile }"
   >
-    <div class="composer-box">
-      <!-- 运行中排队插话/追问紧凑条 -->
-      <div v-if="showQueuedBar" class="queue-bar" role="status">
-        <MsIcon
-          :name="queuedFirstKind === 'steer' ? 'bolt' : 'schedule'"
-          size="xxs"
-          class="queue-bar__icon"
-        />
-        <span class="queue-bar__badge">
-          {{
-            queuedItems.length > 1
-              ? t('agent.composer.queued_label', { count: queuedItems.length })
-              : (queuedFirstKind === 'steer' ? t('agent.composer.queued_steer') : t('agent.composer.queued_followup'))
-          }}
-        </span>
-        <span class="queue-bar__preview" :title="queuedPreviewText">
-          {{ queuedPreviewText }}
+    <!-- 运行中排队插话/追问挂接托盘（贴附于输入盒上方） -->
+    <div v-if="showQueuedPanel" class="queue-panel" role="status">
+      <div v-if="queuedItems.length > 1" class="queue-panel__head">
+        <span class="queue-panel__count">
+          {{ t('agent.composer.queued_label', { count: queuedItems.length }) }}
         </span>
         <button
           type="button"
-          class="queue-bar__clear"
-          :disabled="clearingQueue"
-          :title="t('agent.composer.clear_queue')"
-          :aria-label="t('agent.composer.clear_queue')"
+          class="queue-panel__clear-all"
+          :disabled="clearingQueue || busyQueueId !== null"
           @pointerdown.prevent
           @click="onClearQueue"
         >
-          <MsIcon name="close" size="xxs" />
+          {{ t('agent.composer.clear_queue') }}
         </button>
       </div>
 
-      <!-- 上方紧凑 44x44 附件缩略图方格 -->
+      <div class="queue-panel__list">
+        <div
+          v-for="item in queuedItems"
+          :key="item.key"
+          class="queue-item"
+          :class="{ 'is-busy': busyQueueId === item.id }"
+        >
+          <MsIcon
+            :name="item.kind === 'steer' ? 'bolt' : 'schedule'"
+            size="xxs"
+            class="queue-item__icon"
+            :class="`is-${item.kind}`"
+            :title="item.kind === 'steer' ? t('agent.composer.queued_steer') : t('agent.composer.queued_followup')"
+          />
+          <span class="queue-item__text" :title="item.text">
+            {{ item.text }}
+          </span>
+          <span v-if="item.imageCount > 0" class="queue-item__img-badge">
+            <MsIcon name="attach_file" size="xxs" />
+            <span>{{ item.imageCount }}</span>
+          </span>
+
+          <div class="queue-item__actions">
+            <button
+              v-if="item.hasId && item.kind === 'followUp'"
+              type="button"
+              class="queue-item__btn"
+              :disabled="clearingQueue || busyQueueId !== null"
+              :title="t('agent.composer.queue_promote')"
+              :aria-label="t('agent.composer.queue_promote')"
+              @pointerdown.prevent
+              @click="onPromoteQueueItem(item)"
+            >
+              <MsIcon name="arrow_upward" size="xxs" />
+            </button>
+            <button
+              v-if="item.hasId"
+              type="button"
+              class="queue-item__btn"
+              :disabled="clearingQueue || busyQueueId !== null"
+              :title="t('agent.composer.queue_withdraw')"
+              :aria-label="t('agent.composer.queue_withdraw')"
+              @pointerdown.prevent
+              @click="onWithdrawQueueItem(item)"
+            >
+              <MsIcon name="undo" size="xxs" />
+            </button>
+            <button
+              v-if="item.hasId"
+              type="button"
+              class="queue-item__btn"
+              :disabled="clearingQueue || busyQueueId !== null"
+              :title="t('agent.composer.queue_remove')"
+              :aria-label="t('agent.composer.queue_remove')"
+              @pointerdown.prevent
+              @click="onRemoveQueueItem(item)"
+            >
+              <MsIcon name="close" size="xxs" />
+            </button>
+            <button
+              v-else
+              type="button"
+              class="queue-item__btn"
+              :disabled="clearingQueue"
+              :title="t('agent.composer.clear_queue')"
+              :aria-label="t('agent.composer.clear_queue')"
+              @pointerdown.prevent
+              @click="onClearQueue"
+            >
+              <MsIcon name="close" size="xxs" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer-box">
+      <!-- 上方附件条：图片 44x44 缩略图 / 非图片紧凑文件卡片 -->
       <div v-if="attachments.length" class="att-strip">
         <div
           v-for="(att, idx) in attachments"
-          :key="`${att.name}-${idx}`"
-          class="att-thumb"
+          :key="`${att.uploaded_filename || att.name || 'att'}-${idx}`"
+          :class="isImageAttachment(att) ? 'att-thumb' : 'att-file-chip'"
         >
-          <img :src="resolveImageSrc(att)" :alt="att.name || 'image'" :title="att.name || 'image'" />
+          <img
+            v-if="isImageAttachment(att)"
+            :src="resolveImageSrc(att)"
+            :alt="att.name || 'image'"
+            :title="att.name || 'image'"
+          />
+          <template v-else>
+            <MsIcon :name="getAttachmentIcon(att)" size="xs" class="att-file-chip__icon" />
+            <span class="att-file-chip__meta">
+              <span class="att-file-chip__name" :title="att.name || att.uploaded_filename">
+                {{ att.name || att.uploaded_filename || 'file' }}
+              </span>
+              <span v-if="formatAttachmentSize(att.size)" class="att-file-chip__size">
+                {{ formatAttachmentSize(att.size) }}
+              </span>
+            </span>
+          </template>
           <button
             type="button"
             class="att-remove"
@@ -1087,7 +1531,6 @@ onBeforeUnmount(() => {
           <input
             ref="fileInputRef"
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/bmp"
             multiple
             hidden
             @change="onFileChange"
@@ -1222,17 +1665,19 @@ onBeforeUnmount(() => {
           :style="modelMenuCombinedStyle"
           role="dialog"
           :aria-label="t('agent.composer.model_select')"
+          @keydown="onModelPopoverKeydown"
         >
           <div class="popover-search">
             <MsIcon name="search" size="xs" />
             <input
+              ref="modelSearchInputRef"
               v-model="modelSearch"
               type="text"
               :placeholder="t('agent.composer.search_model')"
             />
           </div>
 
-          <div class="popover-list" @scroll="closeSubmenuImmediate">
+          <div ref="modelListRef" class="popover-list" @scroll="closeSubmenuImmediate">
             <div v-if="agentStore.catalogLoading && !groupedConfiguredModels.length" class="popover-empty">
               <MsIcon name="progress_activity" size="sm" class="is-spin" />
             </div>
@@ -1247,38 +1692,58 @@ onBeforeUnmount(() => {
               class="popover-group"
             >
               <div class="popover-group-title">{{ group.name }}</div>
-              <button
-                v-for="m in group.models"
-                :key="modelKey(m)"
-                type="button"
-                class="popover-item"
-                :class="{
-                  'is-selected': isModelSelected(m),
-                  'is-submenu-open': isModelSubmenuOpen(m),
-                }"
-                @click="onModelRowClick(m, $event)"
-                @mouseenter="onModelRowMouseEnter(m, $event)"
-                @mouseleave="onModelRowMouseLeave(m)"
-                @touchstart.passive="onModelRowTouchStart"
-              >
-                <span class="popover-item-name" :title="`${m.name || m.id} (${m.id})`">
-                  {{ m.name || m.id }}
-                </span>
+              <template v-for="entry in group.models" :key="modelKey(entry.model)">
+                <button
+                  type="button"
+                  class="popover-item"
+                  :data-model-idx="entry.flatIndex"
+                  :class="{
+                    'is-selected': isModelSelected(entry.model),
+                    'is-active-key': activeModelIndex === entry.flatIndex,
+                    'is-submenu-open': isModelSubmenuOpen(entry.model) || (props.mobile && mobileExpandedModelKey === modelKey(entry.model)),
+                  }"
+                  @mousedown.prevent
+                  @click="onModelRowClick(entry.model, $event)"
+                  @mouseenter="onModelRowMouseEnter(entry.model, entry.flatIndex, $event)"
+                  @mouseleave="onModelRowMouseLeave(entry.model)"
+                  @touchstart.passive="onModelRowTouchStart"
+                >
+                  <span class="popover-item-name" :title="`${entry.model.name || entry.model.id} (${entry.model.id})`">
+                    {{ entry.model.name || entry.model.id }}
+                  </span>
 
-                <MsIcon
-                  v-if="isModelSelected(m)"
-                  name="check"
-                  size="xs"
-                  class="popover-check"
-                />
+                  <MsIcon
+                    v-if="isModelSelected(entry.model)"
+                    name="check"
+                    size="xs"
+                    class="popover-check"
+                  />
 
-                <MsIcon
-                  v-if="getModelThinkingOptions(m).length > 0"
-                  name="chevron_right"
-                  size="xs"
-                  class="popover-chevron"
-                />
-              </button>
+                  <MsIcon
+                    v-if="getModelThinkingOptions(entry.model).length > 0"
+                    :name="props.mobile && mobileExpandedModelKey === modelKey(entry.model) ? 'expand_more' : 'chevron_right'"
+                    size="xs"
+                    class="popover-chevron"
+                  />
+                </button>
+
+                <div
+                  v-if="props.mobile && mobileExpandedModelKey === modelKey(entry.model) && getModelThinkingOptions(entry.model).length > 0"
+                  class="popover-inline-thinking"
+                >
+                  <button
+                    v-for="lvl in getModelThinkingOptions(entry.model)"
+                    :key="lvl"
+                    type="button"
+                    class="popover-inline-chip"
+                    :class="{ 'is-active': isModelSelected(entry.model) && effectiveThinking === lvl }"
+                    @mousedown.prevent
+                    @click="selectModelThinking(entry.model, lvl)"
+                  >
+                    {{ lvl }}
+                  </button>
+                </div>
+              </template>
             </div>
           </div>
 
@@ -1292,11 +1757,11 @@ onBeforeUnmount(() => {
       </Transition>
     </Teleport>
 
-    <!-- 思考等级右侧悬浮级联子菜单（保留原始字符串不翻译） -->
+    <!-- 思考等级右侧悬浮级联子菜单（保留原始字符串不翻译；移动端改为行内展开） -->
     <Teleport to="body">
       <Transition name="submenu-pop" @after-leave="onSubmenuAfterLeave">
         <div
-          v-if="submenuOpen && submenuModel"
+          v-if="!props.mobile && submenuOpen && submenuModel"
           ref="submenuRef"
           data-agent-takeover-allow
           class="model-submenu"
@@ -1307,13 +1772,18 @@ onBeforeUnmount(() => {
           @mouseleave="onSubmenuMouseLeave"
         >
           <button
-            v-for="lvl in submenuThinkingOptions"
+            v-for="(lvl, sIdx) in submenuThinkingOptions"
             :key="lvl"
             type="button"
             role="menuitemradio"
             :aria-checked="isModelSelected(submenuModel) && effectiveThinking === lvl"
             class="model-submenu-item"
-            :class="{ 'is-active': isModelSelected(submenuModel) && effectiveThinking === lvl }"
+            :class="{
+              'is-active': isModelSelected(submenuModel) && effectiveThinking === lvl,
+              'is-active-key': activeSubmenuIndex === sIdx,
+            }"
+            @mousedown.prevent
+            @mouseenter="activeSubmenuIndex = sIdx"
             @click="selectModelThinking(submenuModel, lvl)"
           >
             <span class="model-submenu-label">{{ lvl }}</span>
@@ -1464,67 +1934,159 @@ onBeforeUnmount(() => {
   padding: 4px 10px max(10px, env(safe-area-inset-bottom));
 }
 
-.composer-box {
+.queue-panel {
+  position: relative;
+  z-index: 0;
   width: 100%;
   max-width: var(--agent-chat-max-w, 100%);
-  margin: 0 auto;
+  margin: 0 auto -10px;
+  padding: 6px 8px 14px;
   border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
-  border-radius: var(--r-lg);
-  background: var(--bg-in);
+  border-bottom: 0;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  background: color-mix(in srgb, var(--bg-in) 78%, var(--bg3));
   display: flex;
   flex-direction: column;
-  transition: border-color .16s ease, box-shadow .16s ease;
+  gap: 2px;
+  max-height: 156px;
+  overflow-y: auto;
 }
 
-.composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--ac) 65%, var(--bd));
-  box-shadow: 0 0 0 2px var(--acg);
+:global([data-theme="light"]) .queue-panel {
+  border-color: var(--bd);
+  background: var(--bg-in);
 }
 
-.queue-bar {
+.queue-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 3px;
+}
+
+.queue-panel__count {
+  font-size: var(--text-xxs);
+  font-weight: 600;
+  color: var(--t3);
+}
+
+.queue-panel__clear-all {
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--t3);
+  font: inherit;
+  font-size: var(--text-xxs);
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+
+.queue-panel__clear-all:hover:not(:disabled) {
+  background: var(--bg4);
+  color: var(--t1);
+}
+
+:global([data-theme="light"]) .queue-panel__clear-all:hover:not(:disabled) {
+  background: var(--bg2);
+}
+
+.queue-panel__clear-all:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.queue-panel__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.queue-item {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 28px;
-  padding: 4px 8px 4px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
-  background: color-mix(in srgb, var(--bg3) 55%, transparent);
-  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  min-height: 26px;
+  padding: 2px 4px;
+  border-radius: var(--r-sm);
   font-size: var(--text-xs);
   color: var(--t2);
   min-width: 0;
+  transition: background .12s ease, opacity .12s ease;
 }
 
-.queue-bar__icon {
+.queue-item:hover {
+  background: color-mix(in srgb, var(--bg4) 55%, transparent);
+}
+
+:global([data-theme="light"]) .queue-item:hover {
+  background: color-mix(in srgb, var(--bg2) 65%, transparent);
+}
+
+.queue-item.is-busy {
+  opacity: 0.55;
+}
+
+.queue-item__icon {
   flex-shrink: 0;
+  color: var(--t3);
+}
+
+.queue-item__icon.is-steer {
   color: var(--ac2);
 }
 
-:global([data-theme="light"]) .queue-bar__icon {
+:global([data-theme="light"]) .queue-item__icon.is-steer {
   color: var(--ac);
 }
 
-.queue-bar__badge {
-  flex-shrink: 0;
-  font-size: var(--text-xxs);
-  font-weight: 600;
-  color: var(--t2);
-  white-space: nowrap;
-}
-
-.queue-bar__preview {
+.queue-item__text {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--t3);
+  color: var(--t2);
 }
 
-.queue-bar__clear {
+.queue-item__img-badge {
   flex-shrink: 0;
-  width: 20px;
-  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, var(--bd) 40%, transparent);
+  color: var(--t3);
+  font-size: var(--text-xxs);
+  font-family: var(--font-tabular);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-item__actions {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.45;
+  transition: opacity .12s ease;
+}
+
+.queue-item:hover .queue-item__actions,
+.queue-item:focus-within .queue-item__actions {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .queue-item__actions {
+    opacity: 1;
+  }
+}
+
+.queue-item__btn {
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: 0;
   border-radius: var(--r-xs);
@@ -1537,18 +2099,48 @@ onBeforeUnmount(() => {
   transition: background .12s ease, color .12s ease;
 }
 
-.queue-bar__clear:hover:not(:disabled) {
+.queue-item__btn:hover:not(:disabled) {
   background: var(--bg4);
   color: var(--t1);
 }
 
-:global([data-theme="light"]) .queue-bar__clear:hover:not(:disabled) {
-  background: var(--bg);
+:global([data-theme="light"]) .queue-item__btn:hover:not(:disabled) {
+  background: var(--bg3);
 }
 
-.queue-bar__clear:disabled {
-  opacity: 0.45;
+.queue-item__btn:disabled {
+  opacity: 0.4;
   cursor: not-allowed;
+}
+
+.composer-box {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: var(--agent-chat-max-w, 100%);
+  margin: 0 auto;
+  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
+  border-radius: var(--r-lg);
+  background: var(--bg3);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+
+:global([data-theme="light"]) .composer-box {
+  border-color: var(--bd);
+  background: var(--bg3);
+  box-shadow: var(--sh);
+}
+
+.composer-box:focus-within {
+  border-color: color-mix(in srgb, var(--ac) 65%, var(--bd));
+  box-shadow: 0 0 0 2px var(--acg), 0 2px 10px rgba(0, 0, 0, 0.22);
+}
+
+:global([data-theme="light"]) .composer-box:focus-within {
+  box-shadow: 0 0 0 2px var(--acg), var(--sh);
 }
 
 .att-strip {
@@ -1572,6 +2164,49 @@ onBeforeUnmount(() => {
   border: 1px solid color-mix(in srgb, var(--bd) 75%, transparent);
   object-fit: cover;
   display: block;
+}
+
+.att-file-chip {
+  position: relative;
+  height: 44px;
+  max-width: 196px;
+  padding: 0 10px 0 9px;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--bd) 80%, transparent);
+  background: var(--bg-in);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.att-file-chip__icon {
+  flex-shrink: 0;
+  color: var(--t2);
+}
+
+.att-file-chip__meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.att-file-chip__name {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--t1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-file-chip__size {
+  font-size: var(--text-xxs);
+  color: var(--t3);
+  font-family: var(--font-tabular);
+  font-variant-numeric: tabular-nums;
 }
 
 .att-remove {
@@ -1722,6 +2357,7 @@ onBeforeUnmount(() => {
 
 .toolbar-attach-btn {
   flex-shrink: 0;
+  border-radius: var(--r-sm);
 }
 
 :global([data-theme="light"]) .toolbar-attach-btn:hover {
@@ -1851,8 +2487,8 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: var(--z-popover);
   width: max-content;
-  min-width: 220px;
-  max-width: calc(100vw - 16px);
+  min-width: 228px;
+  max-width: min(320px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
   border-radius: var(--r-lg);
@@ -1945,11 +2581,13 @@ onBeforeUnmount(() => {
 }
 
 .model-popover .popover-item:hover,
+.model-popover .popover-item.is-active-key,
 .model-popover .popover-item.is-submenu-open {
   background: var(--bg4);
 }
 
 [data-theme="light"] .model-popover .popover-item:hover,
+[data-theme="light"] .model-popover .popover-item.is-active-key,
 [data-theme="light"] .model-popover .popover-item.is-submenu-open {
   background: var(--bg);
 }
@@ -1960,6 +2598,10 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
+.model-popover .popover-item.is-selected.is-active-key {
+  background: color-mix(in srgb, var(--ac) 16%, transparent);
+}
+
 [data-theme="light"] .model-popover .popover-item.is-selected {
   color: var(--ac);
 }
@@ -1967,8 +2609,39 @@ onBeforeUnmount(() => {
 .model-popover .popover-item-name {
   flex: 1 1 auto;
   min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-popover .popover-inline-thinking {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 8px 6px 14px;
+}
+
+.model-popover .popover-inline-chip {
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--bd) 75%, transparent);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--t2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xxs);
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+
+.model-popover .popover-inline-chip.is-active {
+  border-color: color-mix(in srgb, var(--ac) 55%, transparent);
+  background: color-mix(in srgb, var(--ac) 12%, transparent);
+  color: var(--ac2);
+  font-weight: 600;
+}
+
+[data-theme="light"] .model-popover .popover-inline-chip.is-active {
+  color: var(--ac);
 }
 
 .model-popover .popover-chevron {
@@ -2028,12 +2701,14 @@ onBeforeUnmount(() => {
   transition: background .12s ease, color .12s ease;
 }
 
-.model-submenu .model-submenu-item:hover {
+.model-submenu .model-submenu-item:hover,
+.model-submenu .model-submenu-item.is-active-key {
   background: var(--bg4);
   color: var(--t1);
 }
 
-[data-theme="light"] .model-submenu .model-submenu-item:hover {
+[data-theme="light"] .model-submenu .model-submenu-item:hover,
+[data-theme="light"] .model-submenu .model-submenu-item.is-active-key {
   background: var(--bg);
 }
 

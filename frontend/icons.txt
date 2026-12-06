@@ -154,6 +154,7 @@ toggle_on
 token
 translate
 tune
+undo
 update
 upload
 upload_file

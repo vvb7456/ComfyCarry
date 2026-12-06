@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
+import AgentMarkdown from '@/components/agent/AgentMarkdown.vue'
 import { extractReasoningHeading } from '@/composables/agent/timelineProjection'
 import { useDisclosure } from '@/composables/agent/useDisclosure'
 
@@ -29,7 +30,7 @@ const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith(
 const hasText = computed(() => props.text.trim().length > 0)
 
 const disclosure = useDisclosure({
-  open: props.open !== undefined ? () => Boolean(props.open) : undefined,
+  open: () => props.open,
   defaultOpen: () => Boolean(props.defaultOpen),
   pending: () => !hasText.value,
   allowOpenWhilePending: false,
@@ -103,8 +104,8 @@ const durationText = computed(() => {
         :aria-label="isZh ? '收起思考过程' : 'Collapse thought'"
         @click="disclosure.setOpen(false)"
       />
-      <div class="reasoning-body" data-scrollable>
-        {{ text }}
+      <div class="reasoning-body">
+        <AgentMarkdown :content="text" :streaming="streaming" class="reasoning-markdown" />
       </div>
     </div>
   </div>
@@ -259,14 +260,25 @@ const durationText = computed(() => {
 }
 
 .reasoning-body {
-  max-height: 240px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   color: var(--t2);
   font-size: 12.5px;
   line-height: 1.55;
-  white-space: pre-wrap;
+  min-width: 0;
   word-break: break-word;
+}
+
+.reasoning-markdown :deep(.stream-markdown) {
+  color: var(--t2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.reasoning-markdown :deep(.stream-markdown p) {
+  margin-block: 0 6px;
+}
+
+.reasoning-markdown :deep(.stream-markdown p:last-child) {
+  margin-bottom: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

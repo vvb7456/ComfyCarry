@@ -5,9 +5,11 @@ import {
   provide,
   readonly,
   ref,
+  toValue,
   watch,
   type ComputedRef,
   type InjectionKey,
+  type MaybeRefOrGetter,
   type Ref,
 } from 'vue'
 import type { IconName } from '@/config/icon-codepoints'
@@ -30,7 +32,7 @@ export const PANEL_FLIGHT_TIMEOUT_MS = 280
 const RESIZE_COLLAPSE_SLACK = 64
 
 export type AgentShellScope = 'widget' | (string & {})
-export type AgentExtensionPanelId = 'files' | 'review' | (string & {})
+export type AgentExtensionPanelId = 'files' | 'review' | 'branch' | (string & {})
 export type AgentNarrowView = 'chat' | 'panel'
 
 export interface AgentExtensionPanelDef {
@@ -49,6 +51,7 @@ export interface UseAgentShellLayoutOptions {
   defaultRightOpen?: boolean
   initialWidth?: number
   containerRef?: Ref<HTMLElement | null>
+  mobile?: MaybeRefOrGetter<boolean>
 }
 
 interface PersistedShellLayout {
@@ -222,10 +225,20 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
 
   const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
   const containerWidth = ref<number | undefined>(options.initialWidth)
+  const coarseTabletQuery = typeof window !== 'undefined' && window.matchMedia
+    ? window.matchMedia('(max-width: 1000px) and (pointer: coarse)')
+    : null
+  const isCoarseTablet = ref(Boolean(coarseTabletQuery?.matches))
 
-  const isMobileViewport = computed(() => viewportWidth.value < SHELL_MOBILE_BREAKPOINT)
+  const isMobileViewport = computed(() =>
+    viewportWidth.value < SHELL_MOBILE_BREAKPOINT || isCoarseTablet.value,
+  )
   const effectiveContainerWidth = computed(() => containerWidth.value ?? viewportWidth.value)
-  const isWide = computed(() => !isMobileViewport.value && effectiveContainerWidth.value >= SHELL_WIDE_MIN_WIDTH)
+  const isWide = computed(() =>
+    !Boolean(options.mobile !== undefined ? toValue(options.mobile) : false)
+    && !isMobileViewport.value
+    && effectiveContainerWidth.value >= SHELL_WIDE_MIN_WIDTH,
+  )
   const isNarrow = computed(() => !isWide.value)
   const canFitBothSidebars = computed(
     () => effectiveContainerWidth.value >= LEFT_SIDEBAR_MIN + CHAT_PANE_MIN + RIGHT_PANEL_MIN,
@@ -258,7 +271,7 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     const id = activePanelId.value
     if (id) {
       const found = panelMap.value[id]
-      if (found) return found
+      if (found && found.visible !== false) return found
     }
     return visiblePanels.value[0] ?? panels.value[0] ?? null
   })
@@ -340,19 +353,29 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     })
   }
 
-  function updateChatHoldWidth() {
+  function currentChatWidth(): number | null {
+    const avail = containerWidth.value
+    if (avail === undefined || avail <= 0) return null
+    const l = leftOpen.value ? effectiveLeftWidth.value : 0
+    const r = rightOpen.value ? effectiveRightWidth.value : 0
+    return Math.max(CHAT_PANE_MIN, avail - l - r)
+  }
+
+  function updateChatHoldWidth(startWidth?: number | null) {
     if (!isWide.value || isResizing.value || (!isLeftInFlight.value && !isRightInFlight.value)) {
       chatHoldWidth.value = null
       return
     }
-    const avail = containerWidth.value
-    if (avail === undefined || avail <= 0) {
+    const targetWidth = currentChatWidth()
+    if (targetWidth === null) {
       chatHoldWidth.value = null
       return
     }
-    const l = leftOpen.value ? effectiveLeftWidth.value : 0
-    const r = rightOpen.value ? effectiveRightWidth.value : 0
-    chatHoldWidth.value = Math.max(CHAT_PANE_MIN, avail - l - r)
+    // Hold at the narrower of start vs landing width: prevents per-frame rewrap while opening
+    // AND prevents right-edge clipping inside overflow:hidden while closing.
+    chatHoldWidth.value = typeof startWidth === 'number' && startWidth > 0
+      ? Math.min(startWidth, targetWidth)
+      : targetWidth
   }
 
   function clearLeftFlightTimer() {
@@ -383,38 +406,39 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     updateChatHoldWidth()
   }
 
-  function startLeftFlight() {
+  function startLeftFlight(startWidth?: number | null) {
     if (!isWide.value || prefersReducedMotion() || isResizing.value) {
       finishLeftFlight()
       return
     }
     clearLeftFlightTimer()
     isLeftInFlight.value = true
-    updateChatHoldWidth()
+    updateChatHoldWidth(startWidth)
     leftFlightTimer = setTimeout(finishLeftFlight, PANEL_FLIGHT_TIMEOUT_MS)
   }
 
-  function startRightFlight() {
+  function startRightFlight(startWidth?: number | null) {
     if (!isWide.value || prefersReducedMotion() || isResizing.value) {
       finishRightFlight()
       return
     }
     clearRightFlightTimer()
     isRightInFlight.value = true
-    updateChatHoldWidth()
+    updateChatHoldWidth(startWidth)
     rightFlightTimer = setTimeout(finishRightFlight, PANEL_FLIGHT_TIMEOUT_MS)
   }
 
   function openSidebar() {
     leftHasOpened.value = true
     if (isWide.value) {
+      const startW = currentChatWidth()
       if (!canFitBothSidebars.value && rightOpen.value) {
         rightOpen.value = false
-        startRightFlight()
+        startRightFlight(startW)
       }
       if (!leftOpen.value) {
         leftOpen.value = true
-        startLeftFlight()
+        startLeftFlight(startW)
         persistNow()
       }
     } else {
@@ -425,8 +449,9 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
   function closeSidebar() {
     if (isWide.value) {
       if (leftOpen.value) {
+        const startW = currentChatWidth()
         leftOpen.value = false
-        startLeftFlight()
+        startLeftFlight(startW)
         persistNow()
       }
     } else {
@@ -453,13 +478,14 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     rightHasOpened.value = true
 
     if (isWide.value) {
+      const startW = currentChatWidth()
       if (!canFitBothSidebars.value && leftOpen.value) {
         leftOpen.value = false
-        startLeftFlight()
+        startLeftFlight(startW)
       }
       if (!rightOpen.value) {
         rightOpen.value = true
-        startRightFlight()
+        startRightFlight(startW)
         persistNow()
       }
     } else {
@@ -471,8 +497,9 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
   function closePanel() {
     if (isWide.value) {
       if (rightOpen.value) {
+        const startW = currentChatWidth()
         rightOpen.value = false
-        startRightFlight()
+        startRightFlight(startW)
         persistNow()
       }
     } else {
@@ -536,6 +563,9 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     const existing = panelMap.value[id]
     if (!existing) return
     panelMap.value = { ...panelMap.value, [id]: { ...existing, ...patch } }
+    if (patch.visible === false && activePanelId.value === id) {
+      activePanelId.value = visiblePanels.value[0]?.id ?? null
+    }
   }
 
   function unregisterPanel(id: AgentExtensionPanelId) {
@@ -735,6 +765,10 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     viewportWidth.value = window.innerWidth
   }
 
+  function handleCoarseTabletChange() {
+    isCoarseTablet.value = Boolean(coarseTabletQuery?.matches)
+  }
+
   function bindContainer(el: HTMLElement | null) {
     if (observedEl === el) return
     if (resizeObserver && observedEl) {
@@ -772,6 +806,7 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
   if (typeof window !== 'undefined') {
     window.addEventListener('resize', handleWindowResize, { passive: true })
   }
+  coarseTabletQuery?.addEventListener('change', handleCoarseTabletChange)
 
   onBeforeUnmount(() => {
     cleanupDrag(false)
@@ -785,6 +820,7 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     if (typeof window !== 'undefined') {
       window.removeEventListener('resize', handleWindowResize)
     }
+    coarseTabletQuery?.removeEventListener('change', handleCoarseTabletChange)
   })
 
   return {

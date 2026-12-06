@@ -185,9 +185,17 @@ export interface SessionContextUsage {
   stats: SessionUsageStats;
 }
 
+export interface SessionQueuedItem {
+  id: string;
+  kind: "steer" | "followUp";
+  text: string;
+  image_count?: number;
+}
+
 export interface SessionQueuedMessages {
   steering: string[];
   follow_up: string[];
+  items?: SessionQueuedItem[];
 }
 
 export interface SessionSummary extends SessionMeta {
@@ -199,6 +207,9 @@ export interface SerializedImage {
   data: string;
   mime_type: string;
   name?: string;
+  uploaded_filename?: string;
+  size?: number;
+  path?: string;
 }
 
 export interface SerializedToolCall {
@@ -254,6 +265,8 @@ export interface RunInputAttachment {
   width?: number;
   height?: number;
   mime_type?: string;
+  size?: number;
+  path?: string;
 }
 
 export interface RunTurnContext {

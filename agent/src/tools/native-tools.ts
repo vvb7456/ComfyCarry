@@ -755,10 +755,13 @@ export function createNativeTools(
         lower.endsWith(".mp4") ||
         lower.endsWith(".webm") ||
         lower.endsWith(".mov") ||
+        lower.endsWith(".mkv") ||
+        lower.endsWith(".avi") ||
+        lower.endsWith(".m4v") ||
         lower.endsWith(".gif");
 
       let resp: { ok: boolean; status: number; contentType: string; buffer: Buffer; error?: string };
-      if (mediaType === "attachment") {
+      if (mediaType === "attachment" && !useVideoThumb) {
         resp = await flask.requestBinary(
           `/api/agent/attachments/${encodeURIComponent(params.filename.trim())}`,
           { maxBytes: 6 * 1024 * 1024, signal }
@@ -1192,7 +1195,39 @@ export function createNativeTools(
       }
       if (params.action === "tree") {
         const resp = await flask.requestJson("GET", "/api/prompt-library/tree", { signal });
-        return resp.ok ? wrapEmptyWithInitHint(resp.data) : formatFlaskError(resp, maxOutputChars);
+        if (!resp.ok) return formatFlaskError(resp, maxOutputChars);
+        const raw = resp.data;
+        if (raw && typeof raw === "object" && !Array.isArray(raw) && Array.isArray((raw as Record<string, unknown>).data)) {
+          const obj = raw as Record<string, unknown>;
+          const compactGroups = (obj.data as unknown[]).map((group) => {
+            if (!group || typeof group !== "object") return group;
+            const g = { ...(group as Record<string, unknown>) };
+            if (Array.isArray(g.tags)) {
+              g.tag_count = g.tags.length;
+              delete g.tags;
+            }
+            if (Array.isArray(g.subgroups)) {
+              g.subgroups = g.subgroups.map((sub) => {
+                if (!sub || typeof sub !== "object") return sub;
+                const s = { ...(sub as Record<string, unknown>) };
+                if (Array.isArray(s.tags)) {
+                  s.tag_count = s.tags.length;
+                  delete s.tags;
+                }
+                return s;
+              });
+            }
+            return g;
+          });
+          return wrapEmptyWithInitHint({
+            ...obj,
+            data: compactGroups,
+            ...(compactGroups.length > 0
+              ? { hint: "Use prompt_library(action='tags', parent=<subgroup_id>) to load tags for a specific category." }
+              : {}),
+          });
+        }
+        return wrapEmptyWithInitHint(raw);
       }
       if (params.action === "tags") {
         const resp = await flask.requestJson("GET", "/api/prompt-library/tags", {
@@ -1213,7 +1248,7 @@ export function createNativeTools(
     name: "wildcard",
     label: "管理通配符",
     description:
-      "Manage ComfyUI wildcards (list, read, save, rename, create_folder, delete_folder, delete). save overwrites <name>.txt; delete_folder requires an empty folder; use __name__ in prompts.",
+      "Manage ComfyUI wildcards (list, read, save, rename, create_folder, delete_folder, delete). save overwrites <name>.txt; delete_folder requires an empty folder; use __name__ in prompts. Call dependent create/save/read/delete operations sequentially rather than in parallel.",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("list"),
@@ -2184,7 +2219,7 @@ export function createNativeTools(
           );
         }
         if (opsSet.has("tunnel")) {
-          // NEVER call /api/tunnel/config (exposes api_token); always redact URL query tokens.
+          // NEVER call /api/tunnel/config (exposes api_token).
           opsJobs.push(
             Promise.all([
               flask.requestJson("GET", "/api/tunnel/status", { signal }),
@@ -2214,7 +2249,20 @@ export function createNativeTools(
         if (opsSet.has("settings")) {
           opsJobs.push(
             flask.requestJson("GET", "/api/settings", { signal }).then((r) => {
-              opsOut.settings = r.data;
+              if (r.data && typeof r.data === "object" && !Array.isArray(r.data)) {
+                const copy = { ...(r.data as Record<string, unknown>) };
+                if ("api_key" in copy) {
+                  copy.api_key_set = Boolean(copy.api_key);
+                  delete copy.api_key;
+                }
+                if ("civitai_key" in copy) {
+                  copy.civitai_key_set = Boolean(copy.civitai_key_set ?? copy.civitai_key);
+                  delete copy.civitai_key;
+                }
+                opsOut.settings = copy;
+              } else {
+                opsOut.settings = r.data;
+              }
             })
           );
         }
@@ -2741,10 +2789,11 @@ export function createNativeTools(
         const resolvedId = matched?.id || targetId;
         const pack = matched?.pack || {};
         const version = pack.version || "unknown";
+        const requestedVersion = params.selected_version?.trim() || "latest";
         const body: Record<string, unknown> = {
           id: resolvedId,
           version,
-          selected_version: params.selected_version || "latest",
+          selected_version: requestedVersion,
         };
         if (pack.files) body.files = pack.files;
         if (pack.repository || pack.reference) {
@@ -2789,7 +2838,8 @@ export function createNativeTools(
                 ok,
                 action: "install",
                 plugin_id: resolvedId,
-                version,
+                version: params.selected_version?.trim() ? requestedVersion : version,
+                selected_version: requestedVersion,
                 background: tracked.background,
                 ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
                 status: tracked.status,
@@ -2806,7 +2856,8 @@ export function createNativeTools(
             ok: true,
             action: "install",
             plugin_id: resolvedId,
-            version,
+            version: params.selected_version?.trim() ? requestedVersion : version,
+            selected_version: requestedVersion,
             note: "Plugin installation queued; restart ComfyUI after completion to apply changes.",
           },
           maxOutputChars

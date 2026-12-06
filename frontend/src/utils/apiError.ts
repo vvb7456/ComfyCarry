@@ -9,6 +9,7 @@
  * 能看出漏了条目, 比静默显示英文 key 之外的兜底文案更容易发现。
  */
 import i18n from '@/i18n/vue-i18n'
+import { errorMessage } from './errorMessage'
 
 export interface ApiErrorBody {
   error_key?: string
@@ -31,10 +32,29 @@ function translate(key: string, params?: Record<string, unknown>): string {
   return g.te(key) ? g.t(key, params || {}) : key
 }
 
+const NETWORK_ERROR_RE = /^(?:failed to fetch|load failed|networkerror\b|network error|the internet connection appears to be offline)/i
+
+/** 非 JSON 网关/代理状态码的统一兜底文案（避免裸露 HTTP 502/503/504）。 */
+export function httpStatusFallback(status: number): string {
+  if (status === 502 || status === 503) return translate('common.err.service_unavailable')
+  if (status === 504) return translate('common.err.request_timeout')
+  return `HTTP ${status}`
+}
+
+/** fetch 断连/网络层异常的统一文案（避免裸露浏览器英文 Failed to fetch / Load failed）。 */
+export function networkErrorText(err: unknown): string {
+  const raw = errorMessage(err).trim()
+  if (!raw || err instanceof TypeError || NETWORK_ERROR_RE.test(raw)) {
+    return translate('common.err.network_error')
+  }
+  return raw
+}
+
 /** 错误文本。body 为 null (HTTP 层已失败并 toast 过) 时返回 fallback。 */
 export function apiErrorText(body: ApiErrorBody | null | undefined, fallback = ''): string {
   if (!body) return fallback
   if (body.error_key) return translate(body.error_key, body.error_params)
+  if (body.error === 'Invalid base_url') return translate('agent.config.custom.invalid_base_url')
   return body.error || body.message || fallback
 }
 

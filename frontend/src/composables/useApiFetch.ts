@@ -1,7 +1,6 @@
 import { ref } from 'vue'
 import { useToast } from './useToast'
-import { apiErrorText, type ApiErrorBody } from '@/utils/apiError'
-import { errorMessage } from '@/utils/errorMessage'
+import { apiErrorText, httpStatusFallback, networkErrorText, type ApiErrorBody } from '@/utils/apiError'
 
 let _redirecting = false
 export function redirectToLogin() {
@@ -109,7 +108,7 @@ export function useApiFetch() {
             aborted: false,
           }
         }
-        let msg = `HTTP ${res.status}`
+        let msg = httpStatusFallback(res.status)
         let errorData: E | null = null
         try {
           const parsed: unknown = await res.json()
@@ -163,7 +162,7 @@ export function useApiFetch() {
           aborted: true,
         }
       }
-      const msg = errorMessage(e) || 'Network error'
+      const msg = networkErrorText(e)
       error.value = msg
       if (!call.silent) toast(msg, 'error')
       return {
@@ -281,7 +280,7 @@ export function useApiFetch() {
           redirectToLogin()
           return null
         }
-        let msg = `HTTP ${res.status}`
+        let msg = httpStatusFallback(res.status)
         try {
           msg = apiErrorText(await res.json(), msg)
         } catch { /* ignore */ }
@@ -291,7 +290,7 @@ export function useApiFetch() {
       }
       return res
     } catch (e: unknown) {
-      const msg = errorMessage(e) || 'Network error'
+      const msg = networkErrorText(e)
       error.value = msg
       if (!call.silent) toast(msg, 'error')
       return null

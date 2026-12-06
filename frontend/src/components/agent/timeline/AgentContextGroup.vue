@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import AgentToolCard from '@/components/agent/AgentToolCard.vue'
@@ -18,12 +18,16 @@ const props = defineProps<{
   row: ContextGroupRow
   open: boolean
   confirmMap: Map<string, AgentPendingConfirm>
-  thoughtOpenByKey: Record<string, boolean>
+  thoughtOpenByKey: Record<string, boolean | undefined>
+  toolOpenByKey: Record<string, boolean | undefined>
+  readBatchOpenByKey: Record<string, boolean | undefined>
 }>()
 
 const emit = defineEmits<{
   'update:open': [open: boolean]
   'update:thoughtOpen': [key: string, open: boolean]
+  'update:toolOpen': [key: string, open: boolean]
+  'update:readBatchOpen': [key: string, open: boolean]
   previewImage: [images: string[], index: number]
   imageLoad: []
 }>()
@@ -34,7 +38,6 @@ const fileViewerStore = useFileViewerStore()
 
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLElement | null>(null)
-const expandedReadBatches = reactive<Record<string, boolean>>({})
 
 function findScrollParent(el: HTMLElement | null): HTMLElement | null {
   let cur = el?.parentElement ?? null
@@ -89,13 +92,14 @@ interface ActivityHeaderParts {
 const headerParts = computed<ActivityHeaderParts>(() => {
   const s = props.row.summary
   const zh = isZh.value
+  const live = props.row.streaming
 
   let verb = ''
   let subject = ''
   let secondary = ''
 
   if (s.primaryMode === 'edit') {
-    verb = zh ? '已编辑' : 'Edited'
+    verb = live ? (zh ? '正在编辑' : 'Editing') : (zh ? '已编辑' : 'Edited')
     subject = s.editedFiles.length <= 2
       ? s.editedFiles.join(', ')
       : (zh ? `${s.editedFiles.length} 个文件` : `${s.editedFiles.length} files`)
@@ -103,7 +107,7 @@ const headerParts = computed<ActivityHeaderParts>(() => {
       secondary = zh ? `共 ${s.totalSteps} 步` : `${s.totalSteps} steps`
     }
   } else if (s.primaryMode === 'run') {
-    verb = zh ? '已运行' : 'Ran'
+    verb = live ? (zh ? '正在运行' : 'Running') : (zh ? '已运行' : 'Ran')
     subject = zh
       ? `${s.commandCount} 次命令`
       : (s.commandCount === 1 ? '1 command' : `${s.commandCount} commands`)
@@ -112,20 +116,20 @@ const headerParts = computed<ActivityHeaderParts>(() => {
     }
   } else if (s.primaryMode === 'tool') {
     if (s.toolNames.length > 0 && s.toolNames.length <= 2 && s.totalSteps <= 3) {
-      verb = zh ? '已执行' : 'Used'
+      verb = live ? (zh ? '正在执行' : 'Using') : (zh ? '已执行' : 'Used')
       subject = s.toolNames.join(zh ? '、' : ', ')
     } else {
-      verb = zh ? '已执行' : 'Ran'
+      verb = live ? (zh ? '正在执行' : 'Running') : (zh ? '已执行' : 'Ran')
       subject = zh ? `${s.totalSteps} 步操作` : `${s.totalSteps} steps`
     }
   } else if (s.primaryMode === 'explore') {
     const fCount = s.readFiles.length || s.readCount
     const hasOnlyReads = fCount > 0 && s.searchCount === 0 && s.inspectCount === 0
     if (hasOnlyReads) {
-      verb = zh ? '已读取' : 'Read'
+      verb = live ? (zh ? '正在读取' : 'Reading') : (zh ? '已读取' : 'Read')
       subject = zh ? `${fCount} 个文件` : (fCount === 1 ? '1 file' : `${fCount} files`)
     } else {
-      verb = zh ? '已查看' : 'Explored'
+      verb = live ? (zh ? '正在查看' : 'Exploring') : (zh ? '已查看' : 'Explored')
       subject = zh ? `${s.totalSteps} 项信息` : `${s.totalSteps} steps`
     }
   } else {
@@ -149,7 +153,7 @@ function openFile(path: string) {
 }
 
 function toggleReadBatch(key: string) {
-  expandedReadBatches[key] = !expandedReadBatches[key]
+  emit('update:readBatchOpen', key, !props.readBatchOpenByKey[key])
 }
 </script>
 
@@ -167,7 +171,7 @@ function toggleReadBatch(key: string) {
       :title="headerParts.fullText"
       @click="disclosure.toggle()"
     >
-      <span class="context-group-verb">{{ headerParts.verb }}</span>
+      <span class="context-group-verb" :class="{ 'is-shimmer': row.streaming }">{{ headerParts.verb }}</span>
       <span v-if="headerParts.subject" class="context-group-subject">{{ headerParts.subject }}</span>
       <span v-if="headerParts.secondary" class="context-group-secondary">· {{ headerParts.secondary }}</span>
 
@@ -196,7 +200,7 @@ function toggleReadBatch(key: string) {
             v-if="entry.kind === 'thought_run'"
             :text="entry.text"
             :streaming="false"
-            :open="Boolean(thoughtOpenByKey[entry.disclosureKey])"
+            :open="thoughtOpenByKey[entry.disclosureKey]"
             :duration-ms="entry.durationMs"
             @update:open="val => emit('update:thoughtOpen', entry.disclosureKey, val)"
           />
@@ -206,7 +210,7 @@ function toggleReadBatch(key: string) {
               <button
                 type="button"
                 class="read-batch-trigger"
-                :aria-expanded="Boolean(expandedReadBatches[entry.key])"
+                :aria-expanded="Boolean(readBatchOpenByKey[entry.key])"
                 @click="toggleReadBatch(entry.key)"
               >
                 <span class="read-batch-verb">{{ isZh ? '读取' : 'Read' }}</span>
@@ -221,7 +225,7 @@ function toggleReadBatch(key: string) {
                   name="chevron_right"
                   size="xxs"
                   class="read-batch-chevron"
-                  :class="{ 'is-open': expandedReadBatches[entry.key] }"
+                  :class="{ 'is-open': Boolean(readBatchOpenByKey[entry.key]) }"
                 />
               </button>
 
@@ -239,12 +243,14 @@ function toggleReadBatch(key: string) {
               </div>
             </div>
 
-            <div v-if="expandedReadBatches[entry.key]" class="read-batch-details">
+            <div v-if="readBatchOpenByKey[entry.key]" class="read-batch-details">
               <AgentToolCard
                 v-for="item in entry.items"
                 :key="item.refKey"
                 :tool-call="item.toolCall"
                 :pending-confirm="confirmMap.get(item.toolCall.call_id)"
+                :open="toolOpenByKey[item.toolCall.call_id]"
+                @update:open="val => emit('update:toolOpen', item.toolCall.call_id, val)"
                 @preview-image="(imgs, idx) => emit('previewImage', imgs, idx)"
                 @image-load="emit('imageLoad')"
               />
@@ -255,6 +261,8 @@ function toggleReadBatch(key: string) {
             v-else-if="entry.kind === 'tool'"
             :tool-call="entry.item.toolCall"
             :pending-confirm="confirmMap.get(entry.item.toolCall.call_id)"
+            :open="toolOpenByKey[entry.item.toolCall.call_id]"
+            @update:open="val => emit('update:toolOpen', entry.item.toolCall.call_id, val)"
             @preview-image="(imgs, idx) => emit('previewImage', imgs, idx)"
             @image-load="emit('imageLoad')"
           />
@@ -262,6 +270,8 @@ function toggleReadBatch(key: string) {
           <AgentToolCard
             v-else
             :tool-call="entry.item.toolCall"
+            :open="toolOpenByKey[entry.item.toolCall.call_id]"
+            @update:open="val => emit('update:toolOpen', entry.item.toolCall.call_id, val)"
             @preview-image="(imgs, idx) => emit('previewImage', imgs, idx)"
             @image-load="emit('imageLoad')"
           />
@@ -320,6 +330,33 @@ function toggleReadBatch(key: string) {
   font-weight: 450;
   color: var(--msg-muted, var(--t3));
   transition: color 0.14s ease;
+}
+
+.context-group-verb.is-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--msg-muted, var(--t3)) 0%,
+    var(--t1) 50%,
+    var(--msg-muted, var(--t3)) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: context-group-shimmer 1.6s linear infinite;
+}
+
+@keyframes context-group-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-group-verb.is-shimmer {
+    animation: none;
+    background: none;
+    color: var(--t2);
+  }
 }
 
 .context-group-subject {

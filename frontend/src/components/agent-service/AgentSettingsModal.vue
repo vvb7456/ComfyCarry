@@ -242,7 +242,7 @@ async function save() {
       ...nextSnapshot,
       ui: { ...nextSnapshot.ui },
     }
-    toast(t('agent.settings.saved'), 'success')
+    toast(t('common.saved'), 'success')
     emit('update:modelValue', false)
   } finally {
     saving.value = false

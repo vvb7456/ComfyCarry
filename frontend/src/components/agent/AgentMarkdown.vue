@@ -2,8 +2,10 @@
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
+  ImageRenderer,
   LinkRenderer,
   Markdown,
+  useContext,
   type CodeOptions,
   type ControlsConfig,
   type HardenOptions,
@@ -12,8 +14,9 @@ import {
 } from 'vue-stream-markdown'
 import 'vue-stream-markdown/index.css'
 import { useFileViewerStore } from '@/stores/fileViewer'
-import { isAbsoluteFilePath, parseFileLink, resolveRelativePath } from './viewer/artifactUtils'
+import { buildRawFileUrl, isAbsoluteFilePath, parseFileLink, resolveRelativePath } from './viewer/artifactUtils'
 import AgentMarkdownModal from './AgentMarkdownModal.vue'
+import { handleMarkdownCopy } from './markdownClipboard'
 
 defineOptions({ name: 'AgentMarkdown' })
 
@@ -155,8 +158,78 @@ const LocalAwareLink = defineComponent({
   },
 })
 
+function resolveLocalMarkdownImageUrl(rawSrc: string, baseDir?: string): string | null {
+  const src = rawSrc.trim()
+  if (!src || src.startsWith('#') || src.startsWith('//')) return null
+  if (/^(?:https?|data|blob|javascript|vbscript|mailto|tel):/i.test(src)) return null
+  if (src.startsWith('/api/')) return null
+
+  const parsed = parseFileLink(src)
+  if (!parsed.path || parsed.isExternal) return null
+  const resolved = isAbsoluteFilePath(parsed.path)
+    ? parsed.path
+    : baseDir
+      ? resolveRelativePath(baseDir, parsed.path)
+      : parsed.path
+  return buildRawFileUrl(resolved)
+}
+
+function collectMarkdownImageSources(nodes: readonly unknown[], baseDir?: string): string[] {
+  const out: string[] = []
+  const walk = (list: readonly unknown[]) => {
+    for (const item of list) {
+      if (!Array.isArray(item) || item.length < 2) continue
+      const [tag, attrs, ...children] = item
+      if (tag === 'img' && attrs && typeof attrs === 'object' && typeof (attrs as Record<string, unknown>).src === 'string') {
+        const raw = (attrs as Record<string, unknown>).src as string
+        if (raw) {
+          out.push(resolveLocalMarkdownImageUrl(raw, baseDir) ?? raw)
+        }
+      }
+      if (children.length > 0) walk(children)
+    }
+  }
+  walk(nodes)
+  return out
+}
+
+// 接管 Markdown <img> 渲染：在 hardenOptions 用 defaultOrigin 改写相对路径之前，
+// 将工作区本地/相对图片路径映射为后端安全文件预览接口 /api/files/raw，同时保留 ImageRenderer 内置缩放与灯箱。
+const LocalAwareImage = defineComponent({
+  name: 'AgentMarkdownLocalAwareImage',
+  inheritAttrs: false,
+  props: {
+    src: { type: String, default: '' },
+    node: { type: [Object, Array], required: true },
+    nodeKey: { type: String, required: true },
+    loading: { type: Boolean, default: false },
+  },
+  setup(imgProps) {
+    const mdCtx = useContext()
+    return () => {
+      const nodeVal = imgProps.node as unknown
+      const rawSrc = Array.isArray(nodeVal) && nodeVal[1] && typeof nodeVal[1] === 'object'
+        ? String((nodeVal[1] as Record<string, unknown>).src ?? imgProps.src ?? '')
+        : (imgProps.src || '')
+      const rewritten = resolveLocalMarkdownImageUrl(rawSrc, props.baseDir)
+      const nextNode = rewritten && Array.isArray(nodeVal) && nodeVal[1] && typeof nodeVal[1] === 'object'
+        ? [nodeVal[0], { ...(nodeVal[1] as Record<string, unknown>), src: rewritten }, ...nodeVal.slice(2)]
+        : imgProps.node
+      const sources = collectMarkdownImageSources(mdCtx.documentNodes.value ?? [], props.baseDir)
+
+      return h(ImageRenderer as unknown as Component, {
+        node: nextNode,
+        nodeKey: imgProps.nodeKey,
+        loading: imgProps.loading,
+        ...(sources.length > 0 ? { sources } : {}),
+      })
+    }
+  },
+})
+
 const markdownComponents: Record<string, Component> = {
   a: LocalAwareLink,
+  img: LocalAwareImage,
 }
 
 // 对齐 OpenCode markdown-inline-code-kind.ts：常见无后缀文件名白名单
@@ -319,6 +392,16 @@ function decorateBarePathNode(
   textNode.parentNode.replaceChild(frag, textNode)
 }
 
+function toSafeExternalUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
 async function runPathScan(): Promise<void> {
   const root = rootRef.value
   if (!root || props.streaming) return
@@ -328,22 +411,41 @@ async function runPathScan(): Promise<void> {
   const controller = new AbortController()
   scanAbort = controller
 
-  // 1. 扫描反引号行内代码片段（命中缓存则同步标记，避免重复扫描闪烁）
+  // 1. 扫描反引号行内代码片段（识别外部 URL 与本地路径，命中缓存则同步标记避免闪烁）
   const codeTargets: Array<{ el: HTMLElement; raw: string; checkPath: string }> = []
   const uncachedSet = new Set<string>()
   const cachedExisting = new Set<string>()
 
   const codeNodes = root.querySelectorAll<HTMLElement>(':not(pre) > code')
   for (const codeEl of codeNodes) {
-    if (codeEl.closest('a')) {
+    if (codeEl.closest('a, button')) {
       delete codeEl.dataset.localPath
+      delete codeEl.dataset.externalUrl
       codeEl.removeAttribute('role')
       codeEl.removeAttribute('tabindex')
       continue
     }
 
     const raw = (codeEl.textContent ?? '').trim()
-    if (inlineCodeKind(raw) !== 'path') {
+    const kind = inlineCodeKind(raw)
+    if (kind === 'url') {
+      const safeUrl = toSafeExternalUrl(raw)
+      delete codeEl.dataset.localPath
+      if (safeUrl) {
+        codeEl.dataset.externalUrl = safeUrl
+        codeEl.setAttribute('role', 'link')
+        codeEl.setAttribute('tabindex', '0')
+        codeEl.title = safeUrl
+      } else {
+        delete codeEl.dataset.externalUrl
+        codeEl.removeAttribute('role')
+        codeEl.removeAttribute('tabindex')
+      }
+      continue
+    }
+
+    delete codeEl.dataset.externalUrl
+    if (kind !== 'path') {
       delete codeEl.dataset.localPath
       codeEl.removeAttribute('role')
       codeEl.removeAttribute('tabindex')
@@ -449,34 +551,45 @@ function schedulePathScan(): void {
   })
 }
 
+function activateInlineTarget(el: HTMLElement, event: Event): boolean {
+  if (el.closest('a')) return false
+  const externalUrl = el.dataset.externalUrl?.trim()
+  if (externalUrl) {
+    event.preventDefault()
+    event.stopPropagation()
+    window.open(externalUrl, '_blank', 'noopener,noreferrer')
+    return true
+  }
+  const rawPath = el.dataset.localPath?.trim()
+  if (rawPath) {
+    event.preventDefault()
+    event.stopPropagation()
+    void fileViewerStore.openFileLink(rawPath, { baseDir: props.baseDir })
+    return true
+  }
+  return false
+}
+
 function handleRootClick(event: MouseEvent): void {
   if (event.defaultPrevented || event.button !== 0) return
   const target = event.target
   if (!(target instanceof Element)) return
 
-  const pathEl = target.closest<HTMLElement>('[data-local-path]')
-  if (!pathEl || pathEl.closest('a')) return
-
-  const rawPath = pathEl.dataset.localPath?.trim()
-  if (!rawPath) return
-
-  event.preventDefault()
-  event.stopPropagation()
-  void fileViewerStore.openFileLink(rawPath, { baseDir: props.baseDir })
+  const hitEl = target.closest<HTMLElement>('[data-local-path], [data-external-url]')
+  if (!hitEl) return
+  activateInlineTarget(hitEl, event)
 }
 
 function handleRootKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' || event.defaultPrevented) return
   const target = event.target
   if (!(target instanceof HTMLElement)) return
-  if (!target.hasAttribute('data-local-path') || target.closest('a')) return
+  if (!target.hasAttribute('data-local-path') && !target.hasAttribute('data-external-url')) return
+  activateInlineTarget(target, event)
+}
 
-  const rawPath = target.dataset.localPath?.trim()
-  if (!rawPath) return
-
-  event.preventDefault()
-  event.stopPropagation()
-  void fileViewerStore.openFileLink(rawPath, { baseDir: props.baseDir })
+function handleRootCopy(event: ClipboardEvent): void {
+  handleMarkdownCopy(event, rootRef.value)
 }
 
 watch(
@@ -512,6 +625,7 @@ onBeforeUnmount(() => {
     class="agent-markdown"
     @click="handleRootClick"
     @keydown="handleRootKeydown"
+    @copy="handleRootCopy"
   >
     <Markdown
       :content="props.content"
@@ -694,7 +808,8 @@ onBeforeUnmount(() => {
   text-decoration-color: currentColor;
 }
 
-.agent-markdown .stream-markdown :not(pre) > code[data-local-path] {
+.agent-markdown .stream-markdown :not(pre) > code[data-local-path],
+.agent-markdown .stream-markdown :not(pre) > code[data-external-url] {
   color: var(--msg-link, var(--primary));
   background: transparent;
   padding: 0;
@@ -707,7 +822,8 @@ onBeforeUnmount(() => {
   transition: color 0.12s ease, text-decoration-color 0.12s ease;
 }
 
-.agent-markdown .stream-markdown :not(pre) > code[data-local-path]:hover {
+.agent-markdown .stream-markdown :not(pre) > code[data-local-path]:hover,
+.agent-markdown .stream-markdown :not(pre) > code[data-external-url]:hover {
   color: var(--msg-link, var(--primary));
   text-decoration-color: currentColor;
 }

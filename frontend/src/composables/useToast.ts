@@ -1,14 +1,21 @@
 import { getCurrentInstance, hasInjectionContext, inject, provide, reactive } from 'vue'
 
+export interface ToastAction {
+  label: string
+  onClick: () => void
+}
+
 export interface ToastItem {
   id: number
   message: string
   type: 'success' | 'error' | 'info' | 'warning'
   duration: number
+  action?: ToastAction
 }
 
 export interface ToastOptions {
   critical?: boolean
+  action?: ToastAction
 }
 
 export interface UseToastOptions {
@@ -56,15 +63,17 @@ function createToastApi(): ToastAPI {
     if (idx !== -1) items.splice(idx, 1)
   }
 
-  function toast(message: string, type: ToastItem['type'] = 'info', duration = 3000, _opts?: ToastOptions) {
+  function toast(message: string, type: ToastItem['type'] = 'info', duration = 3000, opts?: ToastOptions) {
     const now = Date.now()
     const key = `${type}::${message}`
     for (const [k, ts] of recentKeys) {
       if (now - ts > DEDUP_WINDOW_MS) recentKeys.delete(k)
     }
-    const prev = recentKeys.get(key)
-    if (prev !== undefined && now - prev < DEDUP_WINDOW_MS) return
-    recentKeys.set(key, now)
+    if (!opts?.action) {
+      const prev = recentKeys.get(key)
+      if (prev !== undefined && now - prev < DEDUP_WINDOW_MS) return
+      recentKeys.set(key, now)
+    }
 
     while (items.length >= MAX_TOASTS) {
       const oldest = items[0]
@@ -73,7 +82,7 @@ function createToastApi(): ToastAPI {
     }
 
     const id = ++_nextId
-    items.push({ id, message, type, duration })
+    items.push({ id, message, type, duration, ...(opts?.action ? { action: opts.action } : {}) })
     if (duration > 0) {
       timers.set(id, setTimeout(() => remove(id), duration))
     }

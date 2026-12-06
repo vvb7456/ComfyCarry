@@ -31,11 +31,12 @@ const submitKey = computed<AgentSendKey>(() => agentStore.config.ui?.send_key ??
 const cardRef = ref<HTMLElement | null>(null)
 const optionsRef = ref<HTMLElement | null>(null)
 const customInputRef = ref<HTMLTextAreaElement | null>(null)
-const cancelWrapRef = ref<HTMLElement | null>(null)
+const dismissWrapRef = ref<HTMLElement | null>(null)
 
 const selectedLabels = ref<string[]>([])
 const customText = ref('')
 const customSelected = ref(false)
+const customFocused = ref(false)
 const highlightedIndex = ref(-1)
 const submittingAction = ref<'submit' | 'cancel' | null>(null)
 let hydratingDraft = false
@@ -60,6 +61,29 @@ function persistDraft() {
   })
 }
 
+function focusDock() {
+  const card = cardRef.value
+  if (!card || card.closest('[inert]')) return
+  const optionCount = activeQuestion.value?.options.length ?? 0
+  const active = document.activeElement
+  const shouldFocusDock =
+    !active
+    || active === document.body
+    || active === document.documentElement
+    || Boolean(active.closest('[data-agent-takeover-allow], .agent-shell'))
+  if (shouldFocusDock) {
+    if (optionCount > 0 && !customSelected.value) {
+      optionsRef.value?.focus({ preventScroll: true })
+    } else if (activeQuestion.value?.allow_custom) {
+      customInputRef.value?.focus({ preventScroll: true })
+    } else {
+      card.focus({ preventScroll: true })
+    }
+  }
+}
+
+defineExpose({ focusDock })
+
 watch(
   () => activeQuestion.value?.call_id,
   (callId) => {
@@ -69,6 +93,7 @@ watch(
       selectedLabels.value = []
       customText.value = ''
       customSelected.value = false
+      customFocused.value = false
       highlightedIndex.value = -1
       hydratingDraft = false
       return
@@ -84,21 +109,7 @@ watch(
     void nextTick(() => {
       armArrivalGuard(cardRef.value)
       resizeCustomTextarea()
-      const active = document.activeElement
-      const shouldFocusDock =
-        !active
-        || active === document.body
-        || active === document.documentElement
-        || Boolean(active.closest('[data-agent-takeover-allow], .agent-shell'))
-      if (shouldFocusDock) {
-        if (optionCount > 0) {
-          optionsRef.value?.focus({ preventScroll: true })
-        } else if (activeQuestion.value?.allow_custom) {
-          customInputRef.value?.focus({ preventScroll: true })
-        } else {
-          cardRef.value?.focus({ preventScroll: true })
-        }
-      }
+      focusDock()
     })
   },
   { immediate: true },
@@ -129,6 +140,26 @@ const effectiveCustomText = computed(() =>
 const canSubmit = computed(() =>
   selectedLabels.value.length > 0 || Boolean(effectiveCustomText.value),
 )
+
+const showCustomMark = computed(() =>
+  customFocused.value || customSelected.value || Boolean(customText.value.trim()),
+)
+
+function isOptionSelected(label: string): boolean {
+  return selectedLabels.value.includes(label)
+}
+
+function isPrevOptionSelected(idx: number): boolean {
+  const opts = activeQuestion.value?.options
+  if (!opts || idx <= 0) return false
+  return isOptionSelected(opts[idx - 1]!.label)
+}
+
+function isNextOptionSelected(idx: number): boolean {
+  const opts = activeQuestion.value?.options
+  if (!opts || idx >= opts.length - 1) return false
+  return isOptionSelected(opts[idx + 1]!.label)
+}
 
 function highlightOption(index: number) {
   const count = activeQuestion.value?.options.length ?? 0
@@ -162,6 +193,19 @@ function toggleOption(label: string, index?: number) {
   }
 }
 
+function toggleCustomSelected() {
+  const q = activeQuestion.value
+  if (!q || isSubmitting.value) return
+  if (customSelected.value) {
+    customSelected.value = false
+  } else if (customText.value.trim()) {
+    customSelected.value = true
+    if (!q.multi_select) selectedLabels.value = []
+  } else {
+    customInputRef.value?.focus({ preventScroll: true })
+  }
+}
+
 function onCustomInput(event: Event) {
   const q = activeQuestion.value
   if (!q || isSubmitting.value) return
@@ -175,6 +219,7 @@ function onCustomInput(event: Event) {
 }
 
 function onCustomFocus() {
+  customFocused.value = true
   highlightedIndex.value = -1
   if (customText.value.trim()) {
     customSelected.value = true
@@ -182,6 +227,10 @@ function onCustomFocus() {
       selectedLabels.value = []
     }
   }
+}
+
+function onCustomBlur() {
+  customFocused.value = false
 }
 
 function onCustomKeydown(event: KeyboardEvent) {
@@ -199,8 +248,8 @@ function onCustomKeydown(event: KeyboardEvent) {
         : 0
       highlightOption(restIdx)
     } else {
-      const cancelBtn = cancelWrapRef.value?.querySelector<HTMLElement>('button')
-      ;(cancelBtn ?? cardRef.value)?.focus({ preventScroll: true })
+      const dismissBtn = dismissWrapRef.value?.querySelector<HTMLElement>('button')
+      ;(dismissBtn ?? cardRef.value)?.focus({ preventScroll: true })
     }
     return
   }
@@ -403,15 +452,37 @@ async function onCancel() {
         @keydown="onCardKeydown"
       >
         <div class="question-dock-header">
-          <MsIcon name="help_outline" size="xs" class="question-dock-icon" />
-          <span class="question-dock-title">{{ activeQuestion.question }}</span>
-          <span v-if="totalCount > 1" class="question-dock-count">1 / {{ totalCount }}</span>
+          <div class="question-dock-heading">
+            <span class="question-dock-badge" aria-hidden="true">
+              <MsIcon name="help_outline" size="xs" />
+            </span>
+            <span class="question-dock-title">{{ activeQuestion.question }}</span>
+          </div>
+          <div class="question-dock-meta">
+            <span v-if="totalCount > 1" class="question-dock-count">1 / {{ totalCount }}</span>
+            <span ref="dismissWrapRef">
+              <BaseButton
+                size="xs"
+                variant="ghost"
+                icon-only
+                :loading="submittingAction === 'cancel'"
+                :disabled="isSubmitting && submittingAction !== 'cancel'"
+                :title="t('agent.question.cancel')"
+                :aria-label="t('agent.question.cancel')"
+                @click="onCancel"
+              >
+                <MsIcon name="close" size="xs" />
+              </BaseButton>
+            </span>
+          </div>
         </div>
 
         <div
           v-if="activeQuestion.options.length > 0"
           ref="optionsRef"
           class="question-dock-options"
+          role="listbox"
+          :aria-multiselectable="activeQuestion.multi_select || undefined"
           tabindex="0"
           data-scrollable
         >
@@ -419,63 +490,80 @@ async function onCancel() {
             v-for="(opt, idx) in activeQuestion.options"
             :key="opt.label"
             type="button"
+            role="option"
+            :aria-selected="isOptionSelected(opt.label)"
             class="question-opt"
             :class="{
-              'is-selected': selectedLabels.includes(opt.label),
+              'is-selected': isOptionSelected(opt.label),
               'is-highlighted': idx === highlightedIndex,
+              'merge-top': activeQuestion.multi_select && isOptionSelected(opt.label) && isPrevOptionSelected(idx),
+              'merge-bottom': activeQuestion.multi_select && isOptionSelected(opt.label) && isNextOptionSelected(idx),
             }"
             :disabled="isSubmitting"
             @mouseenter="highlightedIndex = idx"
             @click="toggleOption(opt.label, idx)"
           >
-            <span v-if="idx < 9" class="question-opt__num" aria-hidden="true">{{ idx + 1 }}</span>
             <span class="question-opt__check" aria-hidden="true">
               <MsIcon
                 v-if="activeQuestion.multi_select"
-                :name="selectedLabels.includes(opt.label) ? 'check_box' : 'check_box_outline_blank'"
+                :name="isOptionSelected(opt.label) ? 'check_box' : 'check_box_outline_blank'"
                 size="xs"
               />
               <span
                 v-else
                 class="question-radio"
-                :class="{ 'is-checked': selectedLabels.includes(opt.label) }"
+                :class="{ 'is-checked': isOptionSelected(opt.label) }"
               />
             </span>
             <span class="question-opt__body">
               <span class="question-opt__label">{{ opt.label }}</span>
               <span v-if="opt.description" class="question-opt__desc">{{ opt.description }}</span>
             </span>
+            <kbd v-if="idx < 9" class="question-opt__num" aria-hidden="true">{{ idx + 1 }}</kbd>
           </button>
         </div>
 
-        <textarea
-          v-if="activeQuestion.allow_custom"
-          ref="customInputRef"
-          :value="customText"
-          rows="1"
-          data-owns-escape
-          class="question-dock-input"
-          :class="{ 'is-active': customSelected }"
-          :placeholder="t('agent.question.custom_placeholder')"
-          :disabled="isSubmitting"
-          @focus="onCustomFocus"
-          @input="onCustomInput"
-          @keydown="onCustomKeydown"
-        />
-
-        <div class="question-dock-actions">
-          <span ref="cancelWrapRef" class="question-dock-cancel-wrap">
-            <BaseButton
-              size="sm"
-              variant="default"
-              class="question-dock-secondary"
-              :loading="submittingAction === 'cancel'"
-              :disabled="isSubmitting && submittingAction !== 'cancel'"
-              @click="onCancel"
+        <div class="question-dock-footer">
+          <div
+            v-if="activeQuestion.allow_custom"
+            class="question-custom-box"
+            :class="{ 'is-focused': customFocused, 'is-active': customSelected }"
+          >
+            <button
+              v-if="showCustomMark"
+              type="button"
+              class="question-custom-mark"
+              tabindex="-1"
+              :aria-pressed="customSelected"
+              @mousedown.prevent
+              @click="toggleCustomSelected"
             >
-              {{ t('agent.question.cancel') }}
-            </BaseButton>
-          </span>
+              <MsIcon
+                v-if="activeQuestion.multi_select"
+                :name="customSelected ? 'check_box' : 'check_box_outline_blank'"
+                size="xs"
+              />
+              <span
+                v-else
+                class="question-radio"
+                :class="{ 'is-checked': customSelected }"
+              />
+            </button>
+            <textarea
+              ref="customInputRef"
+              :value="customText"
+              rows="1"
+              data-owns-escape
+              class="question-dock-input"
+              :placeholder="t('agent.question.custom_placeholder')"
+              :disabled="isSubmitting"
+              @focus="onCustomFocus"
+              @blur="onCustomBlur"
+              @input="onCustomInput"
+              @keydown="onCustomKeydown"
+            />
+          </div>
+
           <BaseButton
             size="sm"
             variant="primary"
@@ -496,46 +584,64 @@ async function onCancel() {
 <style scoped>
 .question-dock-wrap {
   flex-shrink: 0;
-  padding: 6px 16px 2px;
+  padding: 8px 16px 12px;
   background: transparent;
 }
 
 .question-dock-wrap.is-mobile {
-  padding: 6px 10px 2px;
+  padding: 6px 10px calc(10px + env(safe-area-inset-bottom, 0px));
 }
 
 .question-dock-card {
   width: 100%;
   max-width: var(--agent-chat-max-w, 100%);
   margin: 0 auto;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: var(--r-lg);
   background: var(--bg3);
-  border: 1px solid color-mix(in srgb, var(--ac) 45%, var(--bd));
-  border-left: 3px solid var(--ac);
-  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.14);
+  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   outline: none;
 }
 
 :global([data-theme="light"]) .question-dock-card {
-  background: var(--bg2);
-  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.06);
+  background: var(--bg3);
+  border-color: var(--bd);
+  box-shadow: var(--sh);
 }
 
 .question-dock-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.question-dock-heading {
   display: flex;
   align-items: flex-start;
   gap: 8px;
   min-width: 0;
 }
 
-.question-dock-icon {
+.question-dock-badge {
   flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--ac) 14%, transparent);
+  color: var(--ac2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+:global([data-theme="light"]) .question-dock-badge {
   color: var(--ac);
-  margin-top: 2px;
 }
 
 .question-dock-title {
@@ -544,78 +650,105 @@ async function onCancel() {
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--t1);
-  line-height: 1.4;
+  line-height: 1.45;
+  padding-top: 1px;
+  word-break: break-word;
+}
+
+.question-dock-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: -2px;
+  margin-right: -4px;
 }
 
 .question-dock-count {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-family: var(--font-tabular);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xxs);
   color: var(--t3);
+  padding: 2px 6px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bd) 45%, transparent);
 }
 
+/* Borderless option rows aligned to card spine (OpenCode QuestionDock style) */
 .question-dock-options {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  max-height: 180px;
+  gap: 2px;
+  max-height: 220px;
+  margin-inline: -6px;
+  padding-inline: 2px;
   overflow-y: auto;
   outline: none;
 }
 
 .question-opt {
   width: 100%;
-  text-align: left;
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: var(--r-sm);
-  border: 1px solid color-mix(in srgb, var(--bd) 80%, transparent);
-  background: var(--bg-in);
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  border: 0;
+  background: transparent;
   color: var(--t1);
+  text-align: left;
   cursor: pointer;
-  transition: border-color .14s ease, background .14s ease;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .question-opt:hover:not(:disabled),
 .question-opt.is-highlighted:not(:disabled) {
-  border-color: color-mix(in srgb, var(--ac) 55%, var(--bd));
-  background: color-mix(in srgb, var(--ac) 6%, var(--bg-in));
+  background: var(--bg4);
+}
+
+:global([data-theme="light"]) .question-opt:hover:not(:disabled),
+:global([data-theme="light"]) .question-opt.is-highlighted:not(:disabled) {
+  background: var(--bg-in);
 }
 
 .question-opt.is-selected {
-  border-color: var(--ac);
-  background: color-mix(in srgb, var(--ac) 12%, var(--bg-in));
+  background: color-mix(in srgb, var(--ac) 13%, transparent);
 }
 
-.question-opt__num {
-  flex-shrink: 0;
-  min-width: 16px;
-  height: 16px;
-  margin-top: 1px;
-  border-radius: var(--r-xs);
-  background: color-mix(in srgb, var(--bd) 55%, transparent);
-  color: var(--t3);
-  font-family: var(--font-mono);
-  font-size: var(--text-xxs);
-  line-height: 16px;
-  text-align: center;
+.question-opt.is-selected:hover:not(:disabled),
+.question-opt.is-selected.is-highlighted:not(:disabled) {
+  background: color-mix(in srgb, var(--ac) 18%, transparent);
 }
 
-.question-opt.is-selected .question-opt__num {
-  background: color-mix(in srgb, var(--ac) 20%, transparent);
-  color: var(--ac);
+.question-opt.merge-top {
+  border-top-left-radius: 2px;
+  border-top-right-radius: 2px;
+}
+
+.question-opt.merge-bottom {
+  border-bottom-left-radius: 2px;
+  border-bottom-right-radius: 2px;
+}
+
+.question-opt:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .question-opt__check {
   flex-shrink: 0;
-  color: var(--t3);
+  width: 16px;
+  height: 18px;
   display: inline-flex;
-  margin-top: 1px;
+  align-items: center;
+  justify-content: center;
+  color: var(--t3);
 }
 
 .question-opt.is-selected .question-opt__check {
+  color: var(--ac2);
+}
+
+:global([data-theme="light"]) .question-opt.is-selected .question-opt__check {
   color: var(--ac);
 }
 
@@ -624,23 +757,28 @@ async function onCancel() {
   height: 14px;
   border-radius: 50%;
   border: 1.5px solid var(--t3);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  margin-top: 1px;
-  transition: border-color .14s ease;
+  display: inline-block;
+  position: relative;
+  transition: border-color 0.12s ease;
 }
 
 .question-radio.is-checked {
+  border-color: var(--ac2);
+}
+
+:global([data-theme="light"]) .question-radio.is-checked {
   border-color: var(--ac);
 }
 
 .question-radio.is-checked::after {
   content: '';
-  width: 7px;
-  height: 7px;
+  position: absolute;
+  inset: 2.5px;
   border-radius: 50%;
+  background: var(--ac2);
+}
+
+:global([data-theme="light"]) .question-radio.is-checked::after {
   background: var(--ac);
 }
 
@@ -653,93 +791,134 @@ async function onCancel() {
 }
 
 .question-opt__label {
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--t1);
-  line-height: 1.35;
+  line-height: 1.38;
+  word-break: break-word;
 }
 
 .question-opt__desc {
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
   color: var(--t2);
-  line-height: 1.35;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.question-opt__num {
+  flex-shrink: 0;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, var(--bd) 45%, transparent);
+  color: var(--t3);
+  font-family: var(--font-tabular);
+  font-size: var(--text-xxs);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.question-opt.is-selected .question-opt__num {
+  background: color-mix(in srgb, var(--ac) 18%, transparent);
+  color: var(--ac2);
+}
+
+:global([data-theme="light"]) .question-opt.is-selected .question-opt__num {
+  color: var(--ac);
+}
+
+.question-dock-footer {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.question-custom-box {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  background: var(--bg-in);
+  border: 1px solid color-mix(in srgb, var(--bd) 75%, transparent);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.question-custom-box.is-focused {
+  border-color: var(--ac);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ac) 15%, transparent);
+}
+
+.question-custom-box.is-active:not(.is-focused) {
+  border-color: color-mix(in srgb, var(--ac) 50%, var(--bd));
+}
+
+.question-custom-mark {
+  flex-shrink: 0;
+  width: 16px;
+  height: 18px;
+  margin-top: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ac2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+:global([data-theme="light"]) .question-custom-mark {
+  color: var(--ac);
 }
 
 .question-dock-input {
-  width: 100%;
-  min-height: 32px;
-  max-height: 120px;
-  resize: none;
-  box-sizing: border-box;
-  padding: 6px 10px;
-  border-radius: var(--r-sm);
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
-  background: var(--bg-in);
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--t1);
-  font: inherit;
-  font-size: var(--text-xs);
+  font-family: inherit;
+  font-size: var(--text-sm);
   line-height: 1.45;
+  resize: none;
   outline: none;
-  transition: border-color .14s ease;
-}
-
-.question-dock-input:focus,
-.question-dock-input.is-active {
-  border-color: var(--ac);
+  max-height: 120px;
+  overflow-y: auto;
 }
 
 .question-dock-input::placeholder {
   color: var(--t3);
 }
 
-.question-dock-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.question-dock-cancel-wrap {
-  display: inline-flex;
-}
-
 .question-dock-submit {
-  background: var(--ac);
-  border-color: var(--ac);
-  color: var(--t-inv);
-}
-
-.question-dock-submit:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ac) 88%, var(--t1));
-  border-color: color-mix(in srgb, var(--ac) 88%, var(--t1));
-}
-
-.question-dock-secondary {
-  background: transparent;
-  border-color: var(--bd);
-  color: var(--t2);
-}
-
-.question-dock-secondary:hover:not(:disabled) {
-  background: var(--bg4);
-  color: var(--t1);
+  flex-shrink: 0;
 }
 
 .question-dock-enter-active,
 .question-dock-leave-active {
-  transition: opacity .16s ease, transform .18s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .question-dock-enter-from,
 .question-dock-leave-to {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(6px);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .question-dock-enter-active,
-  .question-dock-leave-active {
+  .question-dock-leave-active,
+  .question-opt,
+  .question-custom-box {
     transition: none;
   }
 }

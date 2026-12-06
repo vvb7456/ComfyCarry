@@ -11,7 +11,6 @@ import {
 } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { MarkdownProvider } from 'vue-stream-markdown'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import BrandIcon from '@/components/ui/BrandIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -25,45 +24,49 @@ import AgentStatusLane, {
 } from '@/components/agent/timeline/AgentStatusLane.vue'
 import type { TurnDiffFileEntry } from '@/composables/agent/timelineProjection'
 import { useAutoScroll } from '@/composables/agent/useAutoScroll'
-import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
 import { useAgentStore } from '@/stores/agent'
 import { useFileViewerStore } from '@/stores/fileViewer'
 import type { AgentMessage, AgentPendingConfirm } from '@/types/agent'
 import { copyTextToClipboard } from '@/utils/clipboard'
-import { createLeanCodeExtension } from '@/utils/shikiCodeExtension'
 import AgentMessageItem from './AgentMessageItem.vue'
 import AgentToolCard from './AgentToolCard.vue'
 import { formatShortTime } from './agentImageUtils'
 
 defineOptions({ name: 'AgentMessageList' })
 
+const MAX_DISCLOSURE_SESSIONS = 16
+
+interface SessionDisclosureState {
+  groups: Record<string, boolean>
+  thoughts: Record<string, boolean | undefined>
+  tools: Record<string, boolean | undefined>
+  readBatches: Record<string, boolean | undefined>
+}
+
 const props = withDefaults(defineProps<{
   active?: boolean
   mobile?: boolean
   dockEl?: HTMLElement | null
+  revertingId?: string | null
 }>(), {
   active: true,
   mobile: false,
   dockEl: null,
+  revertingId: null,
 })
 
 const emit = defineEmits<{
   quickPrompt: [text: string]
-  restoreInput: [text: string]
+  revert: [msg: AgentMessage]
   navigateSettings: []
 }>()
 
 const { t, locale } = useI18n({ useScope: 'global' })
 const router = useRouter()
-const { isDark } = useTheme()
 const { toast } = useToast()
 const agentStore = useAgentStore()
 const fileViewerStore = useFileViewerStore()
-
-const markdownExtensions = {
-  code: createLeanCodeExtension(),
-}
 
 const stageRef = ref<HTMLElement | null>(null)
 const viewport = ref<HTMLElement | null>(null)
@@ -71,14 +74,39 @@ const listContentRef = ref<HTMLElement | null>(null)
 const dockRef = toRef(props, 'dockEl')
 
 const hasNewReply = ref(false)
-const rollbackBusyId = ref<string | null>(null)
-const rollbackConfirmId = ref<string | null>(null)
 const copiedKey = ref<string | null>(null)
 const nowTick = ref(0)
-const groupOpenByKey = reactive<Record<string, boolean>>({})
-const thoughtOpenByKey = reactive<Record<string, boolean>>({})
 
-let rollbackConfirmTimer: ReturnType<typeof setTimeout> | null = null
+const disclosureCache = new Map<string, SessionDisclosureState>()
+
+function createSessionDisclosure(): SessionDisclosureState {
+  return reactive({
+    groups: {},
+    thoughts: {},
+    tools: {},
+    readBatches: {},
+  })
+}
+
+function getSessionDisclosure(sessionId: string | null): SessionDisclosureState {
+  const key = sessionId || '__new__'
+  const existing = disclosureCache.get(key)
+  if (existing) {
+    disclosureCache.delete(key)
+    disclosureCache.set(key, existing)
+    return existing
+  }
+  const created = createSessionDisclosure()
+  disclosureCache.set(key, created)
+  if (disclosureCache.size > MAX_DISCLOSURE_SESSIONS) {
+    const oldestKey = disclosureCache.keys().next().value
+    if (oldestKey !== undefined) disclosureCache.delete(oldestKey)
+  }
+  return created
+}
+
+const activeDisclosure = computed(() => getSessionDisclosure(agentStore.activeSessionId))
+
 let copiedResetTimer: ReturnType<typeof setTimeout> | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let pendingActiveScroll = false
@@ -143,11 +171,7 @@ function forceScrollToBottom(behavior: ScrollBehavior = 'auto') {
 }
 
 function onImageLoad() {
-  if (following.value) {
-    autoScroll.scrollToBottom({ force: false, behavior: 'auto' })
-  } else {
-    measureScrollState()
-  }
+  measureScrollState()
 }
 
 onMounted(() => {
@@ -161,7 +185,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  if (rollbackConfirmTimer) clearTimeout(rollbackConfirmTimer)
   if (copiedResetTimer) clearTimeout(copiedResetTimer)
   if (clockTimer) clearInterval(clockTimer)
 })
@@ -169,15 +192,15 @@ onBeforeUnmount(() => {
 watch(
   () => agentStore.activeSessionId,
   () => {
-    for (const key of Object.keys(groupOpenByKey)) {
-      delete groupOpenByKey[key]
-    }
-    for (const key of Object.keys(thoughtOpenByKey)) {
-      delete thoughtOpenByKey[key]
-    }
     hasNewReply.value = false
-    autoScroll.resetForSession()
-    void scrollToBottom(true)
+    void nextTick(() => {
+      if (!props.active) {
+        pendingActiveScroll = true
+        return
+      }
+      pendingActiveScroll = false
+      autoScroll.resetForSession()
+    })
   },
 )
 
@@ -258,9 +281,46 @@ function toDiffItems(files: readonly TurnDiffFileEntry[]): DiffItem[] {
   }))
 }
 
-function openTurnReview(files: readonly TurnDiffFileEntry[], focusPath?: string) {
-  fileViewerStore.openReview(toDiffItems(files), focusPath ?? null)
+function openTurnReview(turnId: string, files: readonly TurnDiffFileEntry[], focusPath?: string) {
+  const sessionId = agentStore.activeSessionId
+  fileViewerStore.openReview(toDiffItems(files), focusPath ?? null, {
+    source: sessionId ? { kind: 'turn', sessionId, turnId } : null,
+  })
 }
+
+function sameDiffItems(a: readonly DiffItem[], b: readonly DiffItem[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!
+    const y = b[i]!
+    if (
+      x.path !== y.path
+      || x.status !== y.status
+      || x.additions !== y.additions
+      || x.deletions !== y.deletions
+      || x.patch !== y.patch
+      || x.first_changed_line !== y.first_changed_line
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+watch(
+  () => timeline.value.turns,
+  (turns) => {
+    const src = fileViewerStore.reviewSource
+    if (!src || src.kind !== 'turn') return
+    if (src.sessionId !== agentStore.activeSessionId) return
+    const turn = turns.find((item) => item.turnId === src.turnId)
+    if (!turn) return
+    const nextDiffs = toDiffItems(turn.diffFiles)
+    if (!sameDiffItems(fileViewerStore.reviewDiffs, nextDiffs)) {
+      fileViewerStore.updateReviewDiffs(nextDiffs)
+    }
+  },
+)
 
 function openDiffFile(path: string) {
   void fileViewerStore.openFileLink(path)
@@ -317,38 +377,9 @@ function onCopyUserMessage(msg: AgentMessage) {
   void copyWithFeedback(msg.id, msg.text)
 }
 
-function requestRollbackConfirm(msg: AgentMessage) {
-  if (!msg.entry_id || rollbackBusyId.value) return
-  rollbackConfirmId.value = msg.id
-  if (rollbackConfirmTimer) clearTimeout(rollbackConfirmTimer)
-  rollbackConfirmTimer = setTimeout(() => {
-    if (rollbackConfirmId.value === msg.id) rollbackConfirmId.value = null
-  }, 5000)
-}
-
-function cancelRollbackConfirm() {
-  rollbackConfirmId.value = null
-  if (rollbackConfirmTimer) {
-    clearTimeout(rollbackConfirmTimer)
-    rollbackConfirmTimer = null
-  }
-}
-
-async function confirmRollback(msg: AgentMessage) {
-  if (!msg.entry_id || rollbackBusyId.value) return
-  cancelRollbackConfirm()
-  rollbackBusyId.value = msg.id
-  try {
-    const res = await agentStore.navigateTree(msg.entry_id)
-    if (res.ok) {
-      if (res.editorText !== undefined) {
-        emit('restoreInput', res.editorText)
-      }
-      toast(t('agent.tree.checkout_done'), 'info')
-    }
-  } finally {
-    rollbackBusyId.value = null
-  }
+function onRevertUserMessage(msg: AgentMessage) {
+  if (!msg.entry_id || props.revertingId || agentStore.activeSessionCompacting) return
+  emit('revert', msg)
 }
 
 async function retryHealth() {
@@ -457,87 +488,91 @@ defineExpose({
         </div>
       </div>
 
-      <MarkdownProvider v-else :extensions="markdownExtensions" :is-dark="isDark">
-        <div ref="listContentRef" class="msg-list">
-          <template
-            v-for="row in timeline.rows"
-            :key="`${agentStore.activeSessionId ?? 'none'}:${row.key}`"
-          >
-            <AgentMessageItem
-              v-if="row.kind === 'user'"
-              :msg="row.message"
-              :now-tick="nowTick"
-              :copied="copiedKey === row.message.id"
-              :rollback-confirming="rollbackConfirmId === row.message.id"
-              :rollback-busy="rollbackBusyId === row.message.id"
-              :rollback-disabled="rollbackBusyId !== null"
-              class="timeline-row timeline-row--user"
-              @preview-image="openPreview"
-              @image-load="onImageLoad"
-              @copy="onCopyUserMessage"
-              @request-rollback="requestRollbackConfirm"
-              @confirm-rollback="confirmRollback"
-              @cancel-rollback="cancelRollbackConfirm"
-            />
+      <div v-else ref="listContentRef" class="msg-list">
+        <template
+          v-for="row in timeline.rows"
+          :key="`${agentStore.activeSessionId ?? 'none'}:${row.key}`"
+        >
+          <AgentMessageItem
+            v-if="row.kind === 'user'"
+            :msg="row.message"
+            :now-tick="nowTick"
+            :copied="copiedKey === row.message.id"
+            :revert-busy="revertingId === row.message.id"
+            :revert-disabled="revertingId !== null || agentStore.activeSessionCompacting"
+            class="timeline-row timeline-row--user"
+            @preview-image="openPreview"
+            @image-load="onImageLoad"
+            @copy="onCopyUserMessage"
+            @revert="onRevertUserMessage"
+          />
 
-            <AgentReasoningBlock
-              v-else-if="row.kind === 'reasoning'"
-              :text="row.text"
-              :heading="row.heading"
-              :streaming="row.streaming"
-              :open="Boolean(thoughtOpenByKey[row.disclosureKey])"
-              :default-open="row.defaultOpen"
-              :duration-ms="row.durationMs"
-              class="timeline-row timeline-row--compact"
-              @update:open="val => (thoughtOpenByKey[row.disclosureKey] = val)"
-            />
+          <AgentReasoningBlock
+            v-else-if="row.kind === 'reasoning'"
+            :text="row.text"
+            :heading="row.heading"
+            :streaming="row.streaming"
+            :open="activeDisclosure.thoughts[row.disclosureKey]"
+            :default-open="row.defaultOpen"
+            :duration-ms="row.durationMs"
+            class="timeline-row timeline-row--compact"
+            @update:open="val => (activeDisclosure.thoughts[row.disclosureKey] = val)"
+          />
 
-            <AgentMessageItem
-              v-else-if="row.kind === 'text'"
-              :msg="row.message"
-              :streaming="row.streaming"
-              :images="row.images"
-              class="timeline-row timeline-row--text"
-              @preview-image="openPreview"
-              @image-load="onImageLoad"
-            />
+          <AgentMessageItem
+            v-else-if="row.kind === 'text'"
+            :msg="row.message"
+            :streaming="row.streaming"
+            :images="row.images"
+            class="timeline-row timeline-row--text"
+            @preview-image="openPreview"
+            @image-load="onImageLoad"
+          />
 
-            <AgentToolCard
-              v-else-if="row.kind === 'tool'"
-              :tool-call="row.toolCall"
-              :pending-confirm="confirmMap.get(row.toolCall.call_id)"
-              class="timeline-row timeline-row--compact"
-              @preview-image="openPreview"
-              @image-load="onImageLoad"
-            />
+          <AgentToolCard
+            v-else-if="row.kind === 'tool'"
+            :tool-call="row.toolCall"
+            :pending-confirm="confirmMap.get(row.toolCall.call_id)"
+            :open="activeDisclosure.tools[row.toolCall.call_id]"
+            class="timeline-row timeline-row--compact"
+            @update:open="val => (activeDisclosure.tools[row.toolCall.call_id] = val)"
+            @preview-image="openPreview"
+            @image-load="onImageLoad"
+          />
 
-            <AgentContextGroup
-              v-else-if="row.kind === 'context_group'"
-              :row="row"
-              :open="Boolean(groupOpenByKey[row.key])"
-              :confirm-map="confirmMap"
-              :thought-open-by-key="thoughtOpenByKey"
-              class="timeline-row timeline-row--compact"
-              @update:open="val => (groupOpenByKey[row.key] = val)"
-              @update:thought-open="(key, val) => (thoughtOpenByKey[key] = val)"
-              @preview-image="openPreview"
-              @image-load="onImageLoad"
-            />
+          <AgentContextGroup
+            v-else-if="row.kind === 'context_group'"
+            :row="row"
+            :open="Boolean(activeDisclosure.groups[row.key])"
+            :confirm-map="confirmMap"
+            :thought-open-by-key="activeDisclosure.thoughts"
+            :tool-open-by-key="activeDisclosure.tools"
+            :read-batch-open-by-key="activeDisclosure.readBatches"
+            class="timeline-row timeline-row--compact"
+            @update:open="val => (activeDisclosure.groups[row.key] = val)"
+            @update:thought-open="(key, val) => (activeDisclosure.thoughts[key] = val)"
+            @update:tool-open="(key, val) => (activeDisclosure.tools[key] = val)"
+            @update:read-batch-open="(key, val) => (activeDisclosure.readBatches[key] = val)"
+            @preview-image="openPreview"
+            @image-load="onImageLoad"
+          />
 
-            <AgentToolCard
-              v-else-if="row.kind === 'task_finish' && row.toolCall"
-              :tool-call="row.toolCall"
-              class="timeline-row timeline-row--compact"
-              @preview-image="openPreview"
-              @image-load="onImageLoad"
-            />
+          <AgentToolCard
+            v-else-if="row.kind === 'task_finish' && row.toolCall"
+            :tool-call="row.toolCall"
+            :open="activeDisclosure.tools[row.toolCall.call_id]"
+            class="timeline-row timeline-row--compact"
+            @update:open="val => { if (row.toolCall) activeDisclosure.tools[row.toolCall.call_id] = val }"
+            @preview-image="openPreview"
+            @image-load="onImageLoad"
+          />
 
             <TurnDiffSummaryCard
               v-else-if="row.kind === 'turn_diff_summary'"
               :diffs="toDiffItems(row.files)"
               class="timeline-row timeline-row--diff"
-              @review="openTurnReview(row.files)"
-              @select-file="path => openTurnReview(row.files, path)"
+              @review="openTurnReview(row.turnId, row.files)"
+              @select-file="path => openTurnReview(row.turnId, row.files, path)"
               @open-file="openDiffFile"
             />
 
@@ -603,13 +638,12 @@ defineExpose({
             </div>
           </template>
 
-          <AgentStatusLane
-            :show-working="agentStore.activeTurnPhaseView.showWorking"
-            :collapsed="timeline.hasLiveThinking"
-            :notice="statusLaneNotice"
-          />
-        </div>
-      </MarkdownProvider>
+        <AgentStatusLane
+          :show-working="agentStore.activeTurnPhaseView.showWorking"
+          :collapsed="timeline.hasLiveThinking"
+          :notice="statusLaneNotice"
+        />
+      </div>
     </div>
 
     <Transition name="scroll-btn-fade">

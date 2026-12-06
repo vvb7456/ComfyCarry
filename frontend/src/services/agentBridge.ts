@@ -779,23 +779,16 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
   let stoppedComfyui = false
   let clearedQueue = false
   const deletedPromptIds: string[] = []
+  const runningPromptIds: string[] = []
+  const notFoundPromptIds: string[] = []
   const deleteErrors: Record<string, string> = {}
 
-  if (target !== 'none') {
-    if (target === 'background' || (target === 'auto' && bg.state === 'running')) {
-      stoppedBackground = await bg.stop()
-    }
-
-    if (target === 'comfyui' || (target === 'auto' && !stoppedBackground)) {
-      if (generateExecutor) {
-        stoppedComfyui = await generateExecutor.interrupt()
-      } else {
-        const res = await fetch('/api/comfyui/interrupt', { method: 'POST' })
-        stoppedComfyui = res.ok
-      }
-    }
+  // 1. 若需要停止后台连跑，先置停 worker，避免它在清队列/中断期间继续提交新任务。
+  if (target === 'background' || (target === 'auto' && bg.state === 'running')) {
+    stoppedBackground = await bg.stop()
   }
 
+  // 2. 清队列或删待执行项必须在 interrupt 之前，防止当前任务中断瞬间下一条 pending 抢跑进入运行态。
   if (clearQueue) {
     const res = await fetch('/api/comfyui/queue', { method: 'DELETE' })
     clearedQueue = res.ok
@@ -803,13 +796,61 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
       deleteErrors._clear = `HTTP ${res.status}`
     }
   } else if (deleteIds.length > 0) {
+    // ComfyUI /queue delete 仅对 queue_pending 生效且对运行中/不存在的 ID 仍返回 200，需先核对当前队列。
+    let runningSet: Set<string> | null = null
+    let pendingSet: Set<string> | null = null
+    try {
+      const qRes = await fetch('/api/comfyui/queue')
+      if (qRes.ok) {
+        const qData = await qRes.json() as {
+          queue_running?: unknown[][]
+          queue_pending?: unknown[][]
+          error_key?: string
+        }
+        if (!qData.error_key) {
+          runningSet = new Set(
+            (Array.isArray(qData.queue_running) ? qData.queue_running : [])
+              .map(item => (Array.isArray(item) && item[1] !== undefined ? String(item[1]) : ''))
+              .filter(Boolean),
+          )
+          pendingSet = new Set(
+            (Array.isArray(qData.queue_pending) ? qData.queue_pending : [])
+              .map(item => (Array.isArray(item) && item[1] !== undefined ? String(item[1]) : ''))
+              .filter(Boolean),
+          )
+        }
+      }
+    } catch {
+      // 队列拉取失败时降级直接请求删除
+    }
+
     for (const pid of deleteIds) {
+      if (runningSet?.has(pid)) {
+        runningPromptIds.push(pid)
+        deleteErrors[pid] = 'Prompt is currently running; use target="comfyui" to interrupt it.'
+        continue
+      }
+      if (pendingSet && !pendingSet.has(pid)) {
+        notFoundPromptIds.push(pid)
+        deleteErrors[pid] = 'Prompt not found in queue_pending.'
+        continue
+      }
       const res = await fetch(`/api/comfyui/queue/${encodeURIComponent(pid)}`, { method: 'DELETE' })
       if (res.ok) {
         deletedPromptIds.push(pid)
       } else {
         deleteErrors[pid] = `HTTP ${res.status}`
       }
+    }
+  }
+
+  // 3. 最后中断当前正在运行的 ComfyUI 任务。
+  if (target === 'comfyui' || (target === 'auto' && !stoppedBackground)) {
+    if (generateExecutor) {
+      stoppedComfyui = await generateExecutor.interrupt()
+    } else {
+      const res = await fetch('/api/comfyui/interrupt', { method: 'POST' })
+      stoppedComfyui = res.ok
     }
   }
 
@@ -821,6 +862,10 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
   const anySucceeded = stoppedBackground || stoppedComfyui || clearedQueue || deletedPromptIds.length > 0
   const ok = anyActionRequested ? (anySucceeded && Object.keys(deleteErrors).length === 0) : true
 
+  const errorMessage = runningPromptIds.length > 0
+    ? 'Target prompt is currently running and cannot be removed via delete_prompt_ids; use target="comfyui" to interrupt it.'
+    : 'Failed to interrupt generation or update queue.'
+
   return {
     ok,
     result: {
@@ -828,9 +873,11 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
       stopped_comfyui: stoppedComfyui,
       cleared_queue: clearedQueue,
       ...(deletedPromptIds.length > 0 ? { deleted_prompt_ids: deletedPromptIds } : {}),
+      ...(runningPromptIds.length > 0 ? { running_prompt_ids: runningPromptIds } : {}),
+      ...(notFoundPromptIds.length > 0 ? { not_found_prompt_ids: notFoundPromptIds } : {}),
       ...(Object.keys(deleteErrors).length > 0 ? { errors: deleteErrors } : {}),
     },
-    ...(ok ? {} : { error: 'Failed to interrupt generation or update queue.' }),
+    ...(ok ? {} : { error: errorMessage }),
   }
 }
 
