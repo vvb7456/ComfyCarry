@@ -492,6 +492,7 @@ def submit_generation(data: dict) -> tuple[dict, int]:
 
     # ── ControlNet 参数校验 ─────────────────────────────────────────────────
     controlnets = data.get("controlnets") or []
+    cn_meta_map = opts.get("controlnet_meta") or {}
     validated_cns = []
     for cn in controlnets:
         cn_model = str(cn.get("model", "")).strip()
@@ -503,14 +504,18 @@ def submit_generation(data: dict) -> tuple[dict, int]:
             return {"error_key": "generate.err.unsupported_preprocess_type", "error_params": {"pp_type": cn_type}}, 400
         if err := _validate_input_file(cn_image, "cn_image"):
             return err, 400
-        validated_cns.append({
+        entry = {
             "type": cn_type,
             "model": cn_model,
             "image": cn_image,
             "strength": float(cn.get("strength", 1.0)),
             "start_percent": float(cn.get("start_percent", 0.0)),
             "end_percent": float(cn.get("end_percent", 1.0)),
-        })
+        }
+        meta = cn_meta_map.get(cn_model)
+        if isinstance(meta, dict) and "is_union" in meta:
+            entry["is_union"] = bool(meta["is_union"])
+        validated_cns.append(entry)
     data["controlnets"] = validated_cns
 
     if model_type not in _VIDEO_ARCHS:

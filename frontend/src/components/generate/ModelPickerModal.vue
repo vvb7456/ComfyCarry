@@ -7,7 +7,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import FilterInput from '@/components/ui/FilterInput.vue'
 import ChipSelect, { type ChipOption } from '@/components/ui/ChipSelect.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
-import { ARCH_LABELS, effectiveArch, familyRoot } from '@/config/model-types'
+import { ARCH_LABELS, checkArchCompat, effectiveArch, familyRoot } from '@/config/model-types'
 import { localModelPreviewUrl } from '@/utils/modelPreview'
 import { useConfirm } from '@/composables/useConfirm'
 import type { IconName } from '@/config/icon-codepoints'
@@ -90,7 +90,14 @@ const filtered = computed(() => {
   let list = props.items
 
   if (activeArch.value) {
-    list = list.filter(m => effectiveArch(m) === activeArch.value)
+    const cat = props.multi ? 'loras' : 'diffusion_models'
+    const allowSharedWan = activeArch.value === 'wan22_t2v' || (activeArch.value === 'wan22_i2v' && props.multi)
+    list = list.filter((m) => {
+      const ea = effectiveArch(m)
+      if (ea === activeArch.value) return true
+      if (allowSharedWan && checkArchCompat(ea, activeArch.value, cat) === 'compatible') return true
+      return false
+    })
   }
 
   if (props.showPackagingFilter && activePackaging.value) {
@@ -167,10 +174,10 @@ async function onCardClick(item: PickerModelItem) {
   if (props.currentArch && !isDeselect) {
     const itemEffArch = effectiveArch(item)
     if (itemEffArch !== props.currentArch) {
-      const itemRoot = familyRoot(itemEffArch)
-      const currentRoot = familyRoot(props.currentArch)
+      const cat = props.multi ? 'loras' : 'diffusion_models'
+      const compat = checkArchCompat(itemEffArch, props.currentArch, cat)
 
-      if (itemEffArch === 'unknown') {
+      if (compat === 'unknown') {
         const ok = await confirm({
           title: t('generate.confirm.arch_unknown.title'),
           message: t('generate.confirm.arch_unknown.message', {
@@ -180,7 +187,7 @@ async function onCardClick(item: PickerModelItem) {
           dontAskKey: 'picker_arch_mismatch',
         })
         if (!ok) return
-      } else if (itemRoot !== currentRoot) {
+      } else if (compat === 'incompatible') {
         const ok = await confirm({
           title: t('generate.confirm.arch_mismatch.title'),
           message: t('generate.confirm.arch_mismatch.message', {
@@ -191,7 +198,12 @@ async function onCardClick(item: PickerModelItem) {
           dontAskKey: 'picker_arch_mismatch',
         })
         if (!ok) return
-      } else if (itemEffArch !== 'sdxl' && props.currentArch !== 'sdxl') {
+      } else if (
+        familyRoot(itemEffArch) === 'sdxl'
+        && familyRoot(props.currentArch) === 'sdxl'
+        && itemEffArch !== 'sdxl'
+        && props.currentArch !== 'sdxl'
+      ) {
         const ok = await confirm({
           title: t('generate.confirm.arch_subarch_mismatch.title'),
           message: t('generate.confirm.arch_subarch_mismatch.message', {
@@ -203,7 +215,7 @@ async function onCardClick(item: PickerModelItem) {
         })
         if (!ok) return
       }
-      // (3) 家族根同为 sdxl 但一方为通用 'sdxl': 不拦截, 直接放行
+      // 其余 compatible（如通用 sdxl、wan 14B T2V 主模型/LoRA 用于对应 Wan 2.2）直接放行
     }
   }
   if (props.multi) {

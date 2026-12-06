@@ -3,7 +3,8 @@ import { useI18n } from 'vue-i18n'
 import { useGenerateStore, type ControlNetState } from '@/stores/generate'
 import { useRefImagePicker } from './useRefImagePicker'
 import { useToast } from '@/composables/useToast'
-import { cnBranchForFile, type CnBranch } from '@/composables/generate/modelDepConfigs'
+import { checkArchCompat } from '@/config/model-types'
+import { getCnDepGroup, type CnBranch } from '@/composables/generate/modelDepConfigs'
 import { apiErrorText } from '@/utils/apiError'
 import type { IconName } from '@/config/icon-codepoints'
 
@@ -113,6 +114,8 @@ export interface UseControlNetReturn {
   strengthHelpKey: string
 
   models: ComputedRef<string[]>
+  /** 已确认与当前架构兼容的 CN 模型（允许自动预填；unknown 模型绝不自动预填） */
+  compatibleModels: ComputedRef<string[]>
   hasModels: ComputedRef<boolean>
   /** 选中模型在本机缺失 (保留选择但标记, 提交时拦下) */
   modelMissing: ComputedRef<boolean>
@@ -146,6 +149,7 @@ export interface UseControlNetReturn {
 export function useControlNet(
   type: CnType,
   controlnetModels: Ref<Record<string, string[]>>,
+  controlnetArchs: Ref<Record<string, string>>,
   branchRef: ComputedRef<CnBranch | undefined> | undefined,
   modelType: string,
 ): UseControlNetReturn {
@@ -161,42 +165,55 @@ export function useControlNet(
 
   const config = computed<ControlNetState>(() => state.value.controlNets[type] as ControlNetState)
 
-  // 三规则过滤 (branch = 当前 tab 的 cnBranch):
-  //   1. 已知且属于当前 branch → 列出且排前, 无选中时自动默认第一个;
-  //   2. 已知但属于另一 branch → 隐藏;
-  //   3. 未知文件 (用户手动安装, 不在 CN_FILE_BRANCH) → 列出, 排在已知兼容项之后。
-  // 无 cnBranch (split 系未启用 CN, 或 config.cnBranch 缺省) → 不过滤, 原样返回 (兼容旧行为)。
-
   const rawModels = computed<string[]>(() => controlnetModels.value[type] || [])
 
-  const models = computed<string[]>(() => {
+  // 安全三态过滤（以服务端 controlnet_archs 为唯一真相源）：
+  //   1. compatible：硬架构一致（推荐依赖条同款文件置顶，同硬架构其他模型次之）→ 允许在启用时自动预填；
+  //   2. unknown：未识别文件 → 绝不隐藏，排在兼容项之后供用户手动选用，但严禁自动预填；
+  //   3. incompatible：明确属于其他硬架构（如 SD1.5/SD3.5 之于 SDXL）→ 默认隐藏。
+  const partitionedModels = computed<{ compatible: string[]; unknown: string[] }>(() => {
     const modelConfig = store.configFor(modelType)
     if (!modelConfig.controlNetEnabled || !modelConfig.modules.includes('controlnet')
-      || !(modelConfig.controlTypes ?? CN_TYPES).includes(type)) return []
+      || !(modelConfig.controlTypes ?? CN_TYPES).includes(type)) {
+      return { compatible: [], unknown: [] }
+    }
     const branch = branchRef?.value
-    if (!branch) return rawModels.value
+    const preferredFiles = new Set<string>()
+    if (branch) {
+      const group = getCnDepGroup(type, branch)
+      for (const row of group.rows) {
+        for (const f of row.files) preferredFiles.add(f.filename)
+      }
+    }
+    const preferred: string[] = []
     const compat: string[] = []
     const unknown: string[] = []
     for (const name of rawModels.value) {
-      const fileBranch = cnBranchForFile(name)
-      if (fileBranch === null) {
+      const arch = controlnetArchs.value[name] ?? 'unknown'
+      const state = checkArchCompat(arch, modelType)
+      if (state === 'incompatible') continue
+      if (state === 'unknown') {
         unknown.push(name)
-      } else if (fileBranch === branch) {
-        compat.push(name)
+      } else {
+        const base = name.includes('/') ? name.slice(name.lastIndexOf('/') + 1) : name
+        if (preferredFiles.has(base)) preferred.push(name)
+        else compat.push(name)
       }
     }
-    return [...compat, ...unknown]
+    return { compatible: [...preferred, ...compat], unknown }
   })
+
+  const compatibleModels = computed<string[]>(() => partitionedModels.value.compatible)
+  const models = computed<string[]>(() => [
+    ...partitionedModels.value.compatible,
+    ...partitionedModels.value.unknown,
+  ])
   const hasModels = computed(() => models.value.length > 0)
 
-  // 选中项收敛 (规则 1 的"自动默认第一个"):
-  //   列表非空 且 未选 → 取首项 (首次进入的合理默认)。
-  // 刻意不再对"选中项不在列表里"做替换: 那会静默改变下次生成的结果, 用户无从
-  // 察觉 (原实现的注释里"模型已被删除 → 取首项"正是这个问题)。现在保留选择,
-  // 由 modelMissing 标警示、提交时拦下。
-  // 列表为空时不动: options 尚未加载完时列表也是空的, 清了会误伤持久化的选择。
-  watch(models, (list) => {
-    if (!list.length) return
+  // 安全自动预填：仅当该 ControlNet 槽位已开启且为空时，才允许填入已确认兼容的首项。
+  // 绝对禁止在关闭状态自动写入，也绝对禁止自动预填 unknown 模型（防止误填未安装或跨架构脏值）。
+  watch([() => config.value.enabled, compatibleModels], ([enabled, list]) => {
+    if (!enabled || !list.length) return
     if (!config.value.model) {
       config.value.model = list[0]!
     }
@@ -334,6 +351,7 @@ export function useControlNet(
     refLabelKey,
     strengthHelpKey,
     models,
+    compatibleModels,
     hasModels,
     modelMissing,
     picker,

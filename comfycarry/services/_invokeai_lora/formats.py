@@ -1,0 +1,54 @@
+from typing import Any
+
+from ._compat import BaseModelType, Flux2VariantType, FluxLoRAFormat, ModelFormat, ModelType, WanLoRAVariantType
+from .flux_aitoolkit_lora_conversion_utils import (
+    is_state_dict_likely_in_flux_aitoolkit_format,
+)
+from .flux_bfl_peft_lora_conversion_utils import (
+    is_state_dict_likely_in_flux_bfl_peft_format,
+)
+from .flux_control_lora_utils import is_state_dict_likely_flux_control
+from .flux_diffusers_lora_conversion_utils import (
+    is_state_dict_likely_in_flux_diffusers_format,
+)
+from .flux_kohya_lora_conversion_utils import (
+    is_state_dict_likely_in_flux_kohya_format,
+)
+from .flux_onetrainer_bfl_lora_conversion_utils import (
+    is_state_dict_likely_in_flux_onetrainer_bfl_format,
+)
+from .flux_onetrainer_lora_conversion_utils import (
+    is_state_dict_likely_in_flux_onetrainer_format,
+)
+from .flux_xlabs_lora_conversion_utils import (
+    is_state_dict_likely_in_flux_xlabs_format,
+)
+from .qwen_image_lora_constants import QWEN_IMAGE_ONLY_MODULE_RE
+
+
+def flux_format_from_state_dict(
+    state_dict: dict[str | int, Any],
+    metadata: dict[str, Any] | None = None,
+) -> FluxLoRAFormat | None:
+    # Qwen-Image's OneTrainer LoRAs spell `transformer_blocks_N_<module>` as FLUX's do, and the OneTrainer probe accepts
+    # any module name; FLUX has none of Qwen-Image's per-stream modulation and MLP modules.
+    if any(isinstance(key, str) and QWEN_IMAGE_ONLY_MODULE_RE.search(key) for key in state_dict):
+        return None
+    if is_state_dict_likely_in_flux_kohya_format(state_dict):
+        return FluxLoRAFormat.Kohya
+    elif is_state_dict_likely_in_flux_onetrainer_bfl_format(state_dict, metadata):
+        return FluxLoRAFormat.OneTrainerBfl
+    elif is_state_dict_likely_in_flux_onetrainer_format(state_dict):
+        return FluxLoRAFormat.OneTrainer
+    elif is_state_dict_likely_in_flux_diffusers_format(state_dict):
+        return FluxLoRAFormat.Diffusers
+    elif is_state_dict_likely_flux_control(state_dict):
+        return FluxLoRAFormat.Control
+    elif is_state_dict_likely_in_flux_aitoolkit_format(state_dict, metadata):
+        return FluxLoRAFormat.AIToolkit
+    elif is_state_dict_likely_in_flux_xlabs_format(state_dict):
+        return FluxLoRAFormat.XLabs
+    elif is_state_dict_likely_in_flux_bfl_peft_format(state_dict):
+        return FluxLoRAFormat.BflPeft
+    else:
+        return None

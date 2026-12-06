@@ -1,6 +1,6 @@
 import { ref, computed, type Ref, type ComputedRef } from 'vue'
 import { useApiFetch } from '@/composables/useApiFetch'
-import type { ModelTypeConfig } from '@/config/model-types'
+import { setArchCompatRules, type ArchCompatRules, type ModelTypeConfig } from '@/config/model-types'
 
 export interface CheckpointItem {
   name: string
@@ -27,6 +27,12 @@ export interface ModelFileItem {
   packaging?: 'checkpoint' | 'split'
 }
 
+export interface ControlNetMeta {
+  arch: string
+  loader_type: string
+  is_union: boolean
+}
+
 export interface GenerateOptionsReturn {
   loaded: Ref<boolean>
   loading: Ref<boolean>
@@ -38,6 +44,8 @@ export interface GenerateOptionsReturn {
   clips: ComputedRef<ModelFileItem[]>
   vaes: ComputedRef<ModelFileItem[]>
   controlnetModels: Ref<Record<string, string[]>>
+  controlnetArchs: Ref<Record<string, string>>
+  controlnetMeta: Ref<Record<string, ControlNetMeta>>
   seedvr2Models: Ref<string[]>
   /** AuraSR 权重是否在磁盘 (固定两文件, 后端报布尔) */
   aurasrInstalled: Ref<boolean>
@@ -69,6 +77,9 @@ interface OptionsResponse {
   lora_info: Record<string, Record<string, unknown>>
   unet_info: Record<string, Record<string, unknown>>
   controlnet_models: Record<string, string[]>
+  controlnet_archs?: Record<string, string>
+  controlnet_meta?: Record<string, ControlNetMeta>
+  arch_compat_rules?: ArchCompatRules
   seedvr2_models: string[]
   aurasr_installed?: boolean
   ultralytics_bbox_models: string[]
@@ -85,6 +96,8 @@ export function useGenerateOptions(): GenerateOptionsReturn {
   const schedulers = ref<string[]>([])
   const comfyuiDir = ref('')
   const controlnetModels = ref<Record<string, string[]>>({})
+  const controlnetArchs = ref<Record<string, string>>({})
+  const controlnetMeta = ref<Record<string, ControlNetMeta>>({})
   const seedvr2Models = ref<string[]>([])
   const aurasrInstalled = ref(false)
   const ultralyticsBboxModels = ref<string[]>([])
@@ -191,6 +204,11 @@ export function useGenerateOptions(): GenerateOptionsReturn {
       loraInfo.value = data.lora_info || {}
       unetInfo.value = data.unet_info || {}
       controlnetModels.value = data.controlnet_models || {}
+      controlnetArchs.value = data.controlnet_archs || {}
+      controlnetMeta.value = data.controlnet_meta || {}
+      if (data.arch_compat_rules) {
+        setArchCompatRules(data.arch_compat_rules)
+      }
       seedvr2Models.value = data.seedvr2_models || []
       aurasrInstalled.value = !!data.aurasr_installed
       ultralyticsBboxModels.value = data.ultralytics_bbox_models || []
@@ -228,7 +246,7 @@ export function useGenerateOptions(): GenerateOptionsReturn {
     samplers, schedulers,
     checkpoints, loras,
     unets, clips, vaes,
-    controlnetModels, seedvr2Models, aurasrInstalled, ultralyticsBboxModels, samModels, comfyuiDir,
+    controlnetModels, controlnetArchs, controlnetMeta, seedvr2Models, aurasrInstalled, ultralyticsBboxModels, samModels, comfyuiDir,
     load, refresh,
   }
 }

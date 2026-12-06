@@ -96,18 +96,21 @@ def _generate_info(row: dict | None) -> dict:
     }
 
 
-def _classify_controlnet_models(names: list[str]) -> dict:
+def _classify_controlnet_models(names: list[str], cn_meta: dict[str, dict] | None = None) -> dict:
     import re
     result = {"pose": [], "canny": [], "depth": [], "lineart": [], "tile": [], "other": []}
+    meta_map = cn_meta or {}
     for name in names:
         lower = name.lower()
-        # Union / ProMax 出现在所有类型
-        if "union" in lower or "promax" in lower:
+        meta = meta_map.get(name) or {}
+        # 优先使用文件头探测出的 is_union 标记，未探测时再兼容文件名中的 union/promax
+        is_union = bool(meta.get("is_union")) or ("union" in lower or "promax" in lower)
+        if is_union and not ("tile" in lower and meta.get("loader_type") == "model_patch"):
             result["pose"].append(name)
             result["canny"].append(name)
             result["depth"].append(name)
             result["lineart"].append(name)
-            if "sdxl" in lower or "promax" in lower:
+            if meta.get("arch") == "sdxl" or "sdxl" in lower or "promax" in lower:
                 result["tile"].append(name)
             continue
         matched = False
@@ -187,6 +190,7 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
                "unet_previews": {}, "clip_previews": {}, "vae_previews": {},
                "unet_archs": {}, "unet_info": {},
                "comfyui_dir": COMFYUI_DIR, "controlnet_models": {},
+               "controlnet_archs": {}, "controlnet_meta": {},
                "seedvr2_models": [], "aurasr_installed": False,
                "ultralytics_bbox_models": [], "sam_models": []}
 
@@ -246,6 +250,7 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
     from ..services.model_meta_store import get_generation_metadata
     metadata = get_generation_metadata([
         "checkpoints", "loras", "diffusion_models", "text_encoders", "vae",
+        "controlnet", "model_patches",
     ])
 
     def _rows(names: list[str], category: str) -> dict[str, dict]:
@@ -305,10 +310,40 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
         name: _generate_info(row) for name, row in unet_rows.items()
     }
 
-    cn_list = _get_combo_list("ControlNetLoader", "control_net_name")
-    cn_list = cn_list + [name for name in _get_combo_list("ModelPatchLoader", "name")
-                         if "controlnet" in name.lower() or "lllite" in name.lower()]
-    result["controlnet_models"] = _classify_controlnet_models(cn_list)
+    cn_loader_list = _get_combo_list("ControlNetLoader", "control_net_name")
+    mp_raw_list = _get_combo_list("ModelPatchLoader", "name")
+    mp_loader_list = []
+    for name in mp_raw_list:
+        row = metadata.get(("model_patches", name)) or {}
+        if row.get("cn_loader_type") == "model_patch":
+            mp_loader_list.append(name)
+        elif not row.get("cn_loader_type") and ("controlnet" in name.lower() or "lllite" in name.lower()):
+            mp_loader_list.append(name)
+
+    cn_archs: dict[str, str] = {}
+    cn_meta: dict[str, dict] = {}
+    for name in cn_loader_list:
+        row = metadata.get(("controlnet", name)) or {}
+        arch = row.get("architecture") or "unknown"
+        cn_archs[name] = arch
+        cn_meta[name] = {
+            "arch": arch,
+            "loader_type": row.get("cn_loader_type") or "controlnet",
+            "is_union": bool(row.get("cn_is_union")),
+        }
+    for name in mp_loader_list:
+        row = metadata.get(("model_patches", name)) or {}
+        arch = row.get("architecture") or "unknown"
+        cn_archs[name] = arch
+        cn_meta[name] = {
+            "arch": arch,
+            "loader_type": row.get("cn_loader_type") or "model_patch",
+            "is_union": bool(row.get("cn_is_union")),
+        }
+    cn_list = cn_loader_list + mp_loader_list
+    result["controlnet_models"] = _classify_controlnet_models(cn_list, cn_meta)
+    result["controlnet_archs"] = cn_archs
+    result["controlnet_meta"] = cn_meta
 
     # ComfyUI 的 combo 列表返回节点已知的全部变体（含未下载的 GGUF 等），
     # 此处直接扫描 models/SEEDVR2/ 仅返回磁盘上存在的 .safetensors 文件。
@@ -344,14 +379,72 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
                 sam_models.append(fn)
     result["sam_models"] = sam_models
 
+    from ..services.arch_detect import get_arch_compat_rules
+    result["arch_compat_rules"] = get_arch_compat_rules()
+
     _options_cache = result
     _options_cache_time = time.monotonic()
     return result
 
 
+def _filter_options_by_model_type(options: dict, model_type: str) -> dict:
+    """用后端唯一的 check_arch_compatibility 过滤生图选项，保留 compatible 在前、unknown 在后，排除 incompatible。"""
+    from ..services.arch_detect import check_arch_compatibility
+
+    mt = model_type.strip()
+    if not mt:
+        return options
+
+    def _filter_list(names: list, arch_map: dict, category: str) -> tuple[list[str], list[str]]:
+        compat: list[str] = []
+        unk: list[str] = []
+        for n in names:
+            state = check_arch_compatibility(arch_map.get(n, "unknown"), mt, category=category)
+            if state == "compatible":
+                compat.append(n)
+            elif state == "unknown":
+                unk.append(n)
+        return compat + unk, unk
+
+    filtered = dict(options)
+    ckpts, unk_ckpts = _filter_list(options.get("checkpoints") or [], options.get("checkpoint_archs") or {}, "checkpoints")
+    unets, unk_unets = _filter_list(options.get("unets") or [], options.get("unet_archs") or {}, "diffusion_models")
+    loras, unk_loras = _filter_list(options.get("loras") or [], options.get("lora_archs") or {}, "loras")
+
+    cn_archs = options.get("controlnet_archs") or {}
+    cn_models_raw = options.get("controlnet_models") or {}
+    cn_models_filtered: dict[str, list[str]] = {}
+    unk_cns: set[str] = set()
+    for mode, names in cn_models_raw.items():
+        if not isinstance(names, list):
+            continue
+        kept, unk = _filter_list(names, cn_archs, "controlnet")
+        cn_models_filtered[mode] = kept
+        unk_cns.update(unk)
+
+    filtered["filtered_model_type"] = mt
+    filtered["checkpoints"] = ckpts
+    filtered["unets"] = unets
+    filtered["loras"] = loras
+    filtered["controlnet_models"] = cn_models_filtered
+    if unk_ckpts:
+        filtered["unknown_checkpoints"] = unk_ckpts
+    if unk_unets:
+        filtered["unknown_unets"] = unk_unets
+    if unk_loras:
+        filtered["unknown_loras"] = unk_loras
+    if unk_cns:
+        filtered["unknown_controlnets"] = sorted(unk_cns)
+    return filtered
+
+
 @bp.route("/api/generate/options")
 def api_generate_options():
-    return jsonify(_fetch_generate_options(force_refresh=request.args.get("refresh") == "1"))
+    opts = _fetch_generate_options(force_refresh=request.args.get("refresh") == "1")
+    model_type = (request.args.get("model_type") or "").strip()
+    if model_type:
+        opts = _filter_options_by_model_type(opts, model_type)
+    return jsonify(opts)
 
 
 @bp.route("/api/generate/state")

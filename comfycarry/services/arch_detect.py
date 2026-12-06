@@ -1,107 +1,91 @@
 """
-从 routes/generate.py 抽出的模型架构检测逻辑:
-  - arch_from_base_model: CivitAI baseModel 字符串 → 架构
-  - detect_arch: 多源检测 (header > 路径)
-  - match_arch_from_keys: 从 safetensors/gguf tensor key 集合判定架构
-    (张量结构完全相同, 只能靠文件名区分 — 供下载配对与前端配对复用)
+模型架构检测与统一兼容性判定模块（纯 stdlib，无 PyTorch / Flask / COMFYUI_DIR 依赖）。
 
-模块可独立测试 (无 flask/COMFYUI_DIR 依赖)。
-新增架构: 在 _ARCH_KEY_RULES 按 ComfyUI detect_unet_config 顺序插入规则
-+ _BASE_MODEL_RULES (如有 CivitAI 枚举) + 测试用例。
+核心原则：宁可漏判（返回 "unknown"），绝不靠宽泛兜底误判成其他架构。
 
-架构判别锚点以 ComfyUI comfy/model_detection.py detect_unet_config() 为准,
-覆盖其全部 if 分支 (SD3/Cascade/AuraFlow/HunyuanDiT/HunyuanVideo/Flux系/
-Mochi/MiniMax/LTXV/ACE/PixArt/Cosmos/PiD/PixelDiT/Lumina2族/CogVideoX/
-SeedVR2/Wan/Hunyuan3D/TripoSplat/HiDream/CosmosPredict2/Anima/Boogu/
-OmniGen2/Lens/MageFlow/Qwen/Ideogram4/Krea2/Kandinsky5/ACE1.5/RT-DETR/
-DepthAnything3/Ernie/SAM3/JoyImage + UNet fallback SD1.5/SDXL)。
-LoRA 训练格式判别 (kohya/diffusers/musubi) 为项目自维护, ComfyUI 不管。
-
-视频架构 (Wan 2.2) 取舍说明:
-  t2v/i2v 靠 patch_embedding 输入通道数 (16 vs 36)、14B/5B 靠隐藏维度判别。
-   _detect_arch_safetensors 读 header 后把 key 名集合 + 形状传给
-   match_arch_from_keys; 无形状时 (裸 key 集合) 退化为
-   key 名判别 (img_emb.proj.0.bias 区分 14B i2v vs t2v)。
-   GGUF 路径: 5B/i2v 子变体靠 shape 细分 (与 safetensors 同路径),
-   t2v (in_dim=16) 与 Wan 2.1 无法区分, 保守返回通用 "wan"。
-  设计取舍见 docs/VIDEO_GENERATION_PLAN.md。
+结构分层：
+  1. 文件头解析：统一支持 .safetensors / .sft / .gguf（只读文件头，不加载权重）
+  2. 角色分流检测（match_arch_from_keys）：
+       - ControlNet / ModelPatch：对齐 ComfyUI v0.47.3 controlnet.py & nodes_model_patch.py
+       - LoRA / LyCORIS：借鉴 InvokeAI 家族两阶段机制（先认领 → 再维度/反模式验收 → 验收不过直接拒绝为 unknown）
+       - 主模型 / 放大模型：对齐 ComfyUI v0.47.3 model_detection.py detect_unet_config()
+  3. 安全兜底链（detect_arch）：
+       权重张量几何 > 文件内嵌可信元数据 (__metadata__) > GGUF 粗略大类 > 目录名精确兜底
+  4. 统一兼容三态（check_arch_compatibility）：
+       返回 "compatible" | "unknown" | "incompatible"，供后端选项、Agent 与前端共用。
 """
 
+import io
 import json
 import os
 import re
 import struct
-from typing import Callable
+from typing import Any
 
-# CivitAI baseModel 枚举 -> 架构。子串匹配, 按序求值, 先匹配先赢。
-# 枚举来源: CivitAI /api/v1/enums ActiveBaseModel + BaseModel (2026-08-06 核对, 共 97 项)。
-#
-# 视频架构说明:
-#   - wan22_i2v / wan22_t2v / wan22_5b: 本期生成条目 (familyOf='wan22')。
-#   - wan21 / hunyuan / ltxv: 仅识别与展示, 不进生成。
-#     仍映射为独立 arch, 让模型页能正确归类、选择器能同源过滤。
-# 特异性强的在前: "wan video 2.2 i2v" / "t2v" / "ti2v-5b" 都含 "wan video 2.2",
-# 必须把 5B/I2V/T2V 三条排在通用 "wan video" 之前。
+# 规则版本号：算法升级时递增，model_meta_store 会对版本号落后的已有文件自动重读文件头（不重算哈希）
+ARCH_DETECT_VERSION = 3
+
+# ── 1. CivitAI baseModel / 白名单字符串 → 架构映射 ─────────────────────────────
+# 按特异性降序排列，先匹配先赢。
 _BASE_MODEL_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("wan22_animate", ("wan video 2.2 animate", "wan 2.2 animate", "wan22_animate", "wananimate")),
     ("anima", ("anima",)),
-    ("krea2", ("krea 2",)),               # CivitAI: "Krea 2" (不含 "Flux.1 Krea" -> flux)
-    ("sd15", ("sd 1.4", "sd 1.5")),         # 含 "sd 1.5 lcm" / "sd 1.5 hyper" (子串)
+    ("krea2", ("krea 2", "krea2")),
+    ("sd21", ("sd 2.0", "sd 2.1", "sd2.0", "sd2.1", "sd 2 ", "stable diffusion 2")),
+    ("sd15", ("sd 1.4", "sd 1.5", "sd1.5", "sd15", "stable diffusion 1")),
+    ("sdxl_refiner", ("sdxl refiner", "xl refiner")),
+    ("kolors", ("kolors",)),
     ("sdxl", ("sdxl", "pony", "illustrious", "noobai")),
-    # Chroma baseModel 必须在 ("flux", ("flux",)) 之前 - Chroma 是 flux schnell 衍生
-    # 但独立架构 (单 T5 + 真 CFG), baseModel "Chroma" 不含 "flux" 关键词, 顺序无冲突,
-    # 仍按"特异性强的在前"惯例放置。
+    ("chroma_radiance", ("chroma radiance", "chroma_radiance")),
     ("chroma", ("chroma",)),
-    # Z-Image / Flux2 baseModel 映射必须在 ("flux", ("flux",)) 之前 -
-    # 否则 CivitAI "Flux.2 Klein" 含 "flux" 会被判为 flux1, 污染 Flux 1 tab 下拉
-    # CivitAI: "ZImageTurbo" / "ZImageBase"
-    # 注意: "Lumina" 不再归 zimage - ComfyUI 区分 lumina2 (dim=2304) 与 zimage (dim=3840)
     ("zimage", ("zimage", "z-image", "z image")),
-    ("lumina2", ("lumina",)),               # CivitAI: "Lumina" (原版 Lumina 2, dim=2304)
+    ("lumina2", ("lumina",)),
+    ("flux3", ("flux.3", "flux 3", "flux3")),
+    ("flux2_klein4b", ("flux.2 klein 4b", "flux 2 klein 4b", "flux2 klein 4b", "flux2_klein4b", "klein 4b", "klein-4b")),
+    ("flux2_klein9b", ("flux.2 klein 9b", "flux 2 klein 9b", "flux2 klein 9b", "flux2_klein9b", "klein 9b", "klein-9b")),
+    ("flux2_dev", ("flux.2 dev", "flux 2 dev", "flux2 dev", "flux2_dev", "flux.2 d")),
     ("flux2", ("flux.2", "flux 2", "flux2")),
-    ("flux", ("flux",)),                     # CivitAI: Flux.1 S/D/Krea/Kontext
+    ("flux", ("flux",)),
     ("sd3", ("sd 3", "sd3")),
-    # 顺序: AuraFlow 含 "flux"? 否, "auraflow" 不含 "flux" 子串, 但放 flux 后安全。
     ("auraflow", ("auraflow",)),
     ("stablecascade", ("stable cascade",)),
     ("pixart", ("pixart",)),
     ("mochi", ("mochi",)),
+    ("minimax_music3", ("minimax music",)),
     ("minimax_h3_image", ("minimax h3 image", "minimax-h3-image", "minimax_h3_image")),
-    ("minimax_h3", ("minimax h3",)),
+    ("minimax_h3", ("minimax h3", "minimax_h3")),
     ("boogu", ("boogu",)),
-    ("mage_flow", ("mageflow", "mage flow")),
+    ("mage_flow", ("mageflow", "mage flow", "mage-flow", "mage_flow")),
     ("ideogram4", ("ideogram 4", "ideogram4")),
-    # ── 视频架构 - 顺序敏感: 2.2 具体条目在通用 wan 之前 ──
-    ("wan22_i2v", ("wan video 2.2 i2v-a14b",)),
-    ("wan22_t2v", ("wan video 2.2 t2v-a14b",)),
-    ("wan22_5b", ("wan video 2.2 ti2v-5b",)),
-    # Wan 2.2 通用件 (VAE/TE 等): "Wan Video 2.2" 不含 i2v/t2v/5b 关键词,
-    # 必须在 "wan video 14b"/"wan video" 之前, 否则被 wan21 吃掉。
-    ("wan22", ("wan video 2.2",)),
-    # Wan 2.5/2.7: 闭源 API, 无开源权重, 社区不会有 LoRA, 仅识别标记。
-    # 必须在通用 "wan video" 之前 - 否则 "Wan Video 2.5 I2V" 含 "wan video" 会先命中 wan21。
+    ("moss_image", ("moss-image", "moss image", "moss_image")),
+    ("fibo2", ("fibo 2", "fibo2")),
+    ("pan2", ("pan 2", "pan2")),
+    ("sensenova", ("sensenova",)),
+    ("ming_image", ("ming-image", "ming image", "ming_image")),
+    # ── Wan 视频系（高特异性在前） ──
+    ("wan22_s2v", ("wan video 2.2 s2v", "wan 2.2 s2v", "wan22_s2v")),
+    ("wan22_camera", ("wan video 2.2 camera", "wan 2.2 camera", "wan22_camera")),
+    ("wan22_vace", ("wan video 2.2 vace", "wan 2.2 vace", "wan22_vace")),
+    ("wan22_i2v", ("wan video 2.2 i2v-a14b", "wan video 2.2 i2v", "wan22_i2v")),
+    ("wan22_t2v", ("wan video 2.2 t2v-a14b", "wan video 2.2 t2v", "wan22_t2v")),
+    ("wan22_5b", ("wan video 2.2 ti2v-5b", "wan video 2.2 5b", "wan22_5b")),
+    ("wan22", ("wan video 2.2", "wan 2.2", "wan22")),
     ("wan", ("wan video 2.5", "wan video 2.7", "wan image 2.7")),
-    # Wan 2.1 仅兼容检测。Civitai 枚举: "Wan Video 14B t2v" /
-    # "Wan Video 14B i2v 480p/720p" / "Wan Video 1.3B t2v" / "Wan Video" (clip/VAE 件)。
-    # 不细分 i2v/t2v - 2.1 全系不进生成, 识别到 wan21 一档即可。
-    ("wan21", ("wan video 14b", "wan video 1.3b", "wan video")),
+    ("wan21", ("wan video 2.1", "wan video 14b", "wan video 1.3b", "wan video", "wan 2.1", "wan21")),
+    ("hunyuan3d", ("hunyuan3d", "hunyuan 3d")),
     ("hunyuan", ("hunyuan video",)),
-    # Hunyuan 1 (HunyuanImage, 图像架构; CivitAI 枚举 "Hunyuan 1")
     ("hunyuanimage", ("hunyuan 1", "hunyuanimage", "hunyuan image")),
-    # LTXV: Civitai 枚举 "LTXV 2.3" / "LTXV2" / "LTXV"。
-    # 2.3 与旧 0.9.x 合并识别 - 旧版衰退中, 不值得拆条目。
-    ("ltxv", ("ltxv 2.3", "ltxv2", "ltxv")),
+    ("ltxv", ("ltxv 2.3", "ltxv2", "ltxv", "ltx-2", "ltx 2")),
     ("cogvideox", ("cogvideox",)),
     ("hidream", ("hidream",)),
     ("ernie", ("ernie",)),
-    ("lens", ("lens",)),
-    # Qwen 3.5 必须在通用 qwen 之前 ("Qwen 3.5" 含 "qwen")
-    ("qwen35", ("qwen 3.5", "qwen3.5")),
+    ("qwen35", ("qwen 3.5", "qwen3.5", "qwen35")),
     ("qwen_image21", ("qwen image 2.1", "qwen-image-2.1", "qwen_image_2.1", "qwen_image21")),
     ("qwen", ("qwen",)),
-    ("acestep", ("ace audio", "ace-step", "ace step")),
+    ("firered", ("firered",)),
+    ("ace1.5", ("ace 1.5", "ace-step 1.5", "ace-step-1.5", "ace1.5")),
+    ("acestep", ("ace audio", "ace-step", "ace step", "acestep")),
     ("svd", ("svd", "stable video")),
-    ("hunyuan3d", ("hunyuan3d", "hunyuan 3d")),
-    # ── HF 白名单独有 (CivitAI 枚举无, 自拟 baseModel 名) ──────────────────
     ("stableaudio", ("stable audio",)),
     ("kandinsky5", ("kandinsky",)),
     ("longcat", ("longcat",)),
@@ -110,210 +94,236 @@ _BASE_MODEL_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("ovis", ("ovis",)),
     ("omnigen2", ("omnigen2", "omnigen 2")),
     ("triposplat", ("triposplat",)),
+    ("trellis2", ("trellis 2", "trellis2", "pixal3d")),
+    ("yue2", ("yue 2", "yue2")),
     ("lotus", ("lotus",)),
-    ("rtdetr", ("rt-detr", "rt detr")),
+    ("rtdetr", ("rt-detr", "rt detr", "rtdetr")),
     ("realesrgan", ("realesrgan", "real-esrgan", "real esrgan")),
     ("esrgan", ("esrgan",)),
-    ("t5", ("t5",)),
     ("sam3", ("sam 3", "sam3")),
     ("sdpose", ("sdpose",)),
+    ("lens", ("lens",)),
+    ("t5", ("t5",)),
 ]
 
+# 目录名兜底时对过短的词要求完整词匹配，防止普通文件夹如 "lenses/" 或 "t500/" 误命中
+_STRICT_PATH_KEYWORDS = frozenset({"t5", "lens", "svd", "ovis", "pan2", "yue2", "sd 2 ", "anima"})
+_WORD_BOUNDARY_KEYWORDS = frozenset({"anima"})
 
-def arch_from_base_model(base_model: str) -> str:
-    """
-    baseModel 是 CivitAI 的固定枚举 (如 "SD 1.5" / "SDXL 1.0" / "Pony" / "Anima"
-    / "Z-Image Turbo" / "Flux.2 Klein" / "Wan Video 2.2 I2V-A14B" / "Hunyuan Video"
-    / "LTXV 2.3")，下载子文件夹名沿用该字符串。
-    返回: "sd15" | "sdxl" | "flux" | "flux2" | "sd3" | "anima" | "krea2" | "zimage"
-          | "chroma" | "chroma_radiance" | "lumina2" | "wan22_i2v" | "wan22_t2v"
-          | "wan22_5b" | "wan22" | "wan21" | "wan" | "hunyuan" | "hunyuanimage"
-          | "ltxv" | "cogvideox" | "hidream" | "ernie" | "lens" | "qwen"
-          | "acestep" | "ace1.5" | "svd" | "hunyuan3d" | "stableaudio"
-          | "kandinsky5" | "longcat" | "pixeldit" | "newbie" | "esrgan"
-          | "realesrgan" | "t5" | "qwen35" | "sam3" | "sdpose"
-          | "stablecascade" | "auraflow" | "hydit" | "mochi" | "minimax_h3"
-          | "pixart" | "cosmos" | "pid" | "seedvr2" | "boogu" | "mage_flow"
-          | "ideogram4" | "depthanything3" | "sam3" | "joyimage"
-          | "cosmos_predict2" | "ovis" | "unknown"
-    """
-    bm = base_model.strip().lower()
+
+def arch_from_base_model(base_model: str, *, strict_short: bool = False) -> str:
+    """将 CivitAI baseModel 或目录名映射为标准架构标识，无法匹配返回 'unknown'。"""
+    bm = (base_model or "").strip().lower()
     if not bm:
         return "unknown"
     for arch, keywords in _BASE_MODEL_RULES:
-        if any(k in bm for k in keywords):
-            return arch
+        for k in keywords:
+            if k in _WORD_BOUNDARY_KEYWORDS or (strict_short and k in _STRICT_PATH_KEYWORDS):
+                if bm == k.strip() or re.search(rf"(?:^|[\s_\-/]){re.escape(k.strip())}(?:$|[\s_\-/])", bm):
+                    return arch
+            elif k in bm:
+                return arch
     return "unknown"
 
 
 def _detect_arch_from_path(name: str) -> str:
-    """
-    CivitAI 下载时会按 baseModel 创建子文件夹 (如 "SDXL 1.0/model.safetensors")。
-    """
-    parts = name.replace("\\", "/").split("/")
+    """从相对路径的各级目录名由内向外匹配架构（兼容多级整理目录，如 '社区/SDXL 1.0/a.safetensors'）。"""
+    parts = [p for p in name.replace("\\", "/").split("/") if p]
     if len(parts) < 2:
         return "unknown"
-    return arch_from_base_model(parts[0])
+    for folder in reversed(parts[:-1]):
+        arch = arch_from_base_model(folder, strict_short=True)
+        if arch != "unknown":
+            return arch
+    return "unknown"
 
 
-def _detect_arch_safetensors(filepath: str) -> str:
-    """从 safetensors 文件 header 的 tensor key 名称 + 形状检测架构。
-
-    形状用于 Wan 2.2 三条目细分 (patch_embedding 输入通道 16/36/48 区分
-    t2v/i2v/5B, head.modulation 隐藏维度 5120/3072 区分 14B/5B); 旧架构规则
-    只看 key 名, 形状对它们是 no-op。
-    """
-    try:
-        with open(filepath, "rb") as f:
-            header_len = struct.unpack("<Q", f.read(8))[0]
-            if header_len <= 0 or header_len > 10_000_000:
-                return "unknown"
-            raw = f.read(header_len)
-        header = json.loads(raw)
-        keys = set(k for k in header if k != "__metadata__")
-        # safetensors header 每个张量: {"shape": [...], "dtype": "...", ...}
-        # 仅提取形状 (规则只用到 patch_embedding / head.modulation 这两个锚点)。
-        shapes = {}
-        for k in keys:
-            info = header.get(k)
-            if isinstance(info, dict) and "shape" in info:
-                shapes[k] = tuple(info["shape"])
-        return match_arch_from_keys(keys, shapes)
-    except Exception:
-        return "unknown"
-
+# ── 2. 文件头解析（safetensors / sft / gguf） ─────────────────────────────────
 
 _GGUF_MAGIC = 0x46554747  # "GGUF" little-endian
-# GGUF general.architecture 元数据值 -> 架构。
-# 来源: ComfyUI-GGUF (city96) loader.py IMG_ARCH_LIST。
-# GGUF 元数据只标大类 (如 "wan"), 子变体 (i2v/t2v/5B) 靠 tensor shape 细分,
-# 与 safetensors 完全同路径 (ComfyUI loader 也是解量化后走 detect_unet_config)。
+
+# GGUF general.architecture 元数据值 → 大类架构（与 city96 ComfyUI-GGUF IMG_ARCH_LIST 同源，
+# 供本地文件头识别降级兜底与 header_probe 下载前探针共用）
 _GGUF_ARCH_MAP = {
     "flux": "flux", "sd1": "sd15", "sdxl": "sdxl", "sd3": "sd3",
     "aura": "auraflow", "hidream": "hidream", "cosmos": "cosmos",
     "ltxv": "ltxv", "hyvid": "hunyuan", "wan": "wan",
     "lumina2": "lumina2", "qwen_image": "qwen",
 }
+GGUF_DIFFUSION_ARCHS = frozenset(_GGUF_ARCH_MAP.keys())
+
+# 1MB 下载前探针在张量列表被截断时仍可作为扩散主干正向判据的 DiT 特异前缀
+_GGUF_DIFFUSION_TENSOR_MARKERS = (
+    "double_blocks",
+    "single_blocks",
+    "img_in",
+    "joint_blocks",
+)
 
 
-def _detect_arch_gguf(filepath: str) -> str:
-    """从 GGUF 文件检测架构。
-
-    与 ComfyUI-GGUF loader 一致: 读 tensor info 区拿 key 名 + shape,
-    传给 match_arch_from_keys, 与 safetensors 走同一条判别路径。
-    shape 来源: tensor info 区的 n_dims + dims (反转得 torch shape)。
-    被 reshape 的 tensor 另有 comfy.gguf.orig_shape.{key} 元数据 (ARRAY of INT32)。
-    """
+def _read_safetensors_header(filepath: str) -> tuple[set[str], dict[str, tuple[int, ...]], dict[str, Any]] | None:
     try:
+        file_size = os.path.getsize(filepath)
         with open(filepath, "rb") as f:
-            magic = struct.unpack("<I", f.read(4))[0]
-            if magic != _GGUF_MAGIC:
-                return "unknown"
-            _version = struct.unpack("<I", f.read(4))[0]
-            tensor_count = struct.unpack("<Q", f.read(8))[0]
-            kv_count = struct.unpack("<Q", f.read(8))[0]
-
-            arch_meta, orig_shapes = _gguf_scan_metadata(f, kv_count)
-
-            keys: set[str] = set()
-            shapes: dict[str, tuple] = {}
-            for _ in range(min(tensor_count, 2000)):
-                name = _gguf_read_string(f)
-                n_dims = struct.unpack("<I", f.read(4))[0]
-                if n_dims > 8:
-                    raise ValueError(f"GGUF tensor n_dims too large: {n_dims}")
-                dims = [struct.unpack("<Q", f.read(8))[0] for _ in range(n_dims)]
-                _type = struct.unpack("<I", f.read(4))[0]
-                _offset = struct.unpack("<Q", f.read(8))[0]
-                # 去除 model.diffusion_model. 前缀 (与 ComfyUI-GGUF loader 一致)
-                short = name
-                if short.startswith("model.diffusion_model."):
-                    short = short[len("model.diffusion_model."):]
-                keys.add(short)
-                # torch shape = reversed(dims); 0 维 (标量) 为空 tuple
-                shape = tuple(reversed(dims))
-                # orig_shape 优先 (被 reshape 的 tensor 的原始形状)
-                orig = orig_shapes.get(name) or orig_shapes.get(short)
-                if orig is not None:
-                    shape = orig
-                if shape:
-                    shapes[short] = shape
-
-            if arch_meta and arch_meta in _GGUF_ARCH_MAP:
-                base = _GGUF_ARCH_MAP[arch_meta]
-                if base == "wan":
-                    # Wan GGUF: 元数据只有 "wan" 大类, 2.1/2.2 t2v 的 in_dim 均为 16
-                    # 无法区分。但 5B (in_dim>=40) 与 i2v (in_dim=36) shape 可明确区分,
-                    # 优先用 shape 细分; t2v 或无 shape 时保守返回通用 wan。
-                    sub = match_arch_from_keys(keys, shapes)
-                    if sub in ("wan22_5b", "wan22_i2v"):
-                        return sub
-                    return "wan"
-                return base
-            return match_arch_from_keys(keys, shapes)
+            raw_len = f.read(8)
+            if len(raw_len) < 8:
+                return None
+            header_len = struct.unpack("<Q", raw_len)[0]
+            if header_len <= 0 or header_len > 10_000_000 or header_len > file_size - 8:
+                return None
+            raw = f.read(header_len)
+        header = json.loads(raw)
+        if not isinstance(header, dict):
+            return None
+        meta_raw = header.get("__metadata__")
+        metadata = meta_raw if isinstance(meta_raw, dict) else {}
+        keys: set[str] = set()
+        shapes: dict[str, tuple[int, ...]] = {}
+        for k, info in header.items():
+            if k == "__metadata__":
+                continue
+            keys.add(k)
+            if isinstance(info, dict) and isinstance(info.get("shape"), list):
+                shapes[k] = tuple(info["shape"])
+        return keys, shapes, metadata
     except Exception:
-        return "unknown"
+        return None
+
+
+def _gguf_read_exact(f, n: int) -> bytes:
+    raw = f.read(n)
+    if len(raw) < n:
+        raise ValueError("GGUF stream truncated")
+    return raw
 
 
 def _gguf_read_string(f) -> str:
-    length = struct.unpack("<Q", f.read(8))[0]
+    length = struct.unpack("<Q", _gguf_read_exact(f, 8))[0]
     if length > 1_000_000:
         raise ValueError("GGUF string too long")
-    return f.read(length).decode("utf-8", errors="replace")
+    return _gguf_read_exact(f, length).decode("utf-8", errors="replace")
 
 
 def _gguf_skip_value(f, vtype: int):
-    _FIXED_SIZES = {
-        0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1,
-        10: 8, 11: 8, 12: 8,
-    }
-    if vtype in _FIXED_SIZES:
-        f.read(_FIXED_SIZES[vtype])
-    elif vtype == 8:  # STRING
+    fixed = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    if vtype in fixed:
+        _gguf_read_exact(f, fixed[vtype])
+    elif vtype == 8:
         _gguf_read_string(f)
-    elif vtype == 9:  # ARRAY
-        arr_type = struct.unpack("<I", f.read(4))[0]
-        arr_len = struct.unpack("<Q", f.read(8))[0]
+    elif vtype == 9:
+        arr_type = struct.unpack("<I", _gguf_read_exact(f, 4))[0]
+        arr_len = struct.unpack("<Q", _gguf_read_exact(f, 8))[0]
         for _ in range(arr_len):
             _gguf_skip_value(f, arr_type)
     else:
         raise ValueError(f"Unknown GGUF value type: {vtype}")
 
 
-def _gguf_scan_metadata(f, kv_count: int) -> tuple[str | None, dict[str, tuple]]:
-    """扫描 GGUF metadata, 返回 (general.architecture, {tensor_name: orig_shape})。
-
-    orig_shape 来源 comfy.gguf.orig_shape.{tensor_name} 元数据 (ARRAY of INT32),
-    city96 转换器在 reshape tensor 时写入, loader 据此恢复原始 torch shape。
-    形状已反转回 torch 顺序 (loader 同样做法)。
-    """
+def _gguf_scan_metadata(f, kv_count: int) -> tuple[str | None, dict[str, tuple[int, ...]]]:
     arch = None
-    orig_shapes: dict[str, tuple] = {}
-    PREFIX = "comfy.gguf.orig_shape."
+    orig_shapes: dict[str, tuple[int, ...]] = {}
+    prefix = "comfy.gguf.orig_shape."
     for _ in range(kv_count):
         key = _gguf_read_string(f)
-        vtype = struct.unpack("<I", f.read(4))[0]
+        vtype = struct.unpack("<I", _gguf_read_exact(f, 4))[0]
         if key == "general.architecture" and vtype == 8:
             arch = _gguf_read_string(f)
             continue
-        if key.startswith(PREFIX) and vtype == 9:
-            arr_type = struct.unpack("<I", f.read(4))[0]
-            arr_len = struct.unpack("<Q", f.read(8))[0]
+        if key.startswith(prefix) and vtype == 9:
+            arr_type = struct.unpack("<I", _gguf_read_exact(f, 4))[0]
+            arr_len = struct.unpack("<Q", _gguf_read_exact(f, 8))[0]
             if arr_type == 5:  # INT32
-                dims = []
-                for _ in range(arr_len):
-                    dims.append(struct.unpack("<I", f.read(4))[0])
-                tname = key[len(PREFIX):]
-                orig_shapes[tname] = tuple(reversed(dims))
+                dims = [struct.unpack("<I", _gguf_read_exact(f, 4))[0] for _ in range(arr_len)]
+                orig_shapes[key[len(prefix):]] = tuple(reversed(dims))
             else:
-                # 数组头 (arr_type+arr_len) 已消费, 直接按元素类型跳过,
-                # 不能调 _gguf_skip_value(f, 9) — 那会再读一次数组头导致 KV 流错位
                 for _ in range(arr_len):
                     _gguf_skip_value(f, arr_type)
             continue
         _gguf_skip_value(f, vtype)
     return arch, orig_shapes
 
+
+def parse_gguf_header_stream(
+    f,
+    *,
+    max_tensors: int = 5000,
+    allow_truncated_tensors: bool = False,
+) -> tuple[set[str], dict[str, tuple[int, ...]], str | None] | None:
+    """统一 GGUF 二进制头解析（本地文件与下载前 1MB 内存探针共用）。"""
+    try:
+        magic = struct.unpack("<I", _gguf_read_exact(f, 4))[0]
+        if magic != _GGUF_MAGIC:
+            return None
+        _version = struct.unpack("<I", _gguf_read_exact(f, 4))[0]
+        tensor_count = struct.unpack("<Q", _gguf_read_exact(f, 8))[0]
+        kv_count = struct.unpack("<Q", _gguf_read_exact(f, 8))[0]
+        arch_meta, orig_shapes = _gguf_scan_metadata(f, kv_count)
+        keys: set[str] = set()
+        shapes: dict[str, tuple[int, ...]] = {}
+        for _ in range(min(tensor_count, max_tensors)):
+            try:
+                name = _gguf_read_string(f)
+                n_dims = struct.unpack("<I", _gguf_read_exact(f, 4))[0]
+                if n_dims > 8:
+                    raise ValueError(f"GGUF tensor n_dims too large: {n_dims}")
+                dims = [struct.unpack("<Q", _gguf_read_exact(f, 8))[0] for _ in range(n_dims)]
+                _type = struct.unpack("<I", _gguf_read_exact(f, 4))[0]
+                _offset = struct.unpack("<Q", _gguf_read_exact(f, 8))[0]
+            except (ValueError, struct.error):
+                if allow_truncated_tensors:
+                    break
+                raise
+            short = name[len("model.diffusion_model."):] if name.startswith("model.diffusion_model.") else name
+            keys.add(short)
+            shape = orig_shapes.get(name) or orig_shapes.get(short) or tuple(reversed(dims))
+            if shape:
+                shapes[short] = shape
+        return keys, shapes, arch_meta
+    except Exception:
+        return None
+
+
+def parse_gguf_header_bytes(
+    data: bytes,
+    *,
+    max_tensors: int = 500,
+) -> tuple[set[str], dict[str, tuple[int, ...]], str | None] | None:
+    """从字节流解析 GGUF 头部，允许在张量列表阶段因 1MB 探针上限截断。"""
+    if len(data) < 4:
+        return None
+    return parse_gguf_header_stream(
+        io.BytesIO(data),
+        max_tensors=max_tensors,
+        allow_truncated_tensors=True,
+    )
+
+
+def _read_gguf_header(filepath: str) -> tuple[set[str], dict[str, tuple[int, ...]], str | None] | None:
+    try:
+        with open(filepath, "rb") as f:
+            return parse_gguf_header_stream(f, max_tensors=5000, allow_truncated_tensors=False)
+    except Exception:
+        return None
+
+
+def is_diffusion_gguf(
+    keys: set[str],
+    shapes: dict[str, tuple[int, ...]] | None,
+    arch_meta: str | None,
+) -> bool:
+    """判断 GGUF 文件是否属于扩散生图/视频主模型（用于区分 unet_gguf vs clip_gguf）。"""
+    if arch_meta and arch_meta in GGUF_DIFFUSION_ARCHS:
+        return True
+    if keys:
+        detected = match_arch_from_keys(keys, shapes)
+        if detected != "unknown":
+            return True
+        if any(m in t for m in _GGUF_DIFFUSION_TENSOR_MARKERS for t in keys):
+            return True
+    return False
+
+
+# ── 3. 通用键名与张量形状工具 ──────────────────────────────────────────────────
 
 def _has_prefix(keys: set[str], prefix: str) -> bool:
     return any(k.startswith(prefix) for k in keys)
@@ -323,364 +333,763 @@ def _has_sub(keys: set[str], sub: str) -> bool:
     return any(sub in k for k in keys)
 
 
-def _shape_of(shapes: dict | None, key: str) -> tuple | None:
-    """安全取一个 tensor 的形状; shapes 为 None 或缺 key 时返回 None。
+def _has_key_or_dotted(keys: set[str], target: str) -> bool:
+    """精确匹配裸键或任意前缀下的 '.<target>'（如 model.diffusion_model.<target>）。"""
+    if target in keys:
+        return True
+    suffix = "." + target
+    return any(k.endswith(suffix) for k in keys)
 
-    先精确查, 再回退到"以 key 结尾"的查找 — Wan 14B 全量打包件 key 前缀为
-    model.diffusion_model., 但规则里用裸 patch_embedding.weight 等锚点名匹配,
-    形状表里存的是带前缀的全名, 故需后缀回退。
-    """
+
+def _has_suffix(keys: set[str], key: str, suffixes: tuple[str, ...] = ("weight", "scale")) -> bool:
+    return any(_has_key_or_dotted(keys, f"{key}{s}") for s in suffixes)
+
+
+def _shape_of(shapes: dict[str, tuple[int, ...]] | None, key: str) -> tuple[int, ...] | None:
     if not shapes:
         return None
     if key in shapes:
         return shapes[key]
+    suffix = "." + key
     for k, v in shapes.items():
-        if k == key or k.endswith("." + key):
+        if k.endswith(suffix):
             return v
     return None
 
 
 def _is_wan_model(keys: set[str]) -> bool:
-    """Wan 2.1/2.2 全系共有的锚点: head.modulation (comfy model_detection.py:670)。
-    该 key 在本项目已支持的图像架构中独有 (zimage 用 cap_embedder/noise_refiner,
-    flux 用 double_blocks, anima 用 net.blocks.), 是 Wan 嗅探的可靠入口。
-    兼容 checkpoint 全量打包的 model.diffusion_model.head.modulation 前缀。"""
-    return _has_sub(keys, "head.modulation")
+    return _has_key_or_dotted(keys, "head.modulation")
 
 
-def _has_suffix(keys: set[str], key: str, suffixes: tuple[str, ...] = ("weight", "scale")) -> bool:
-    """对齐 ComfyUI any_suffix_in。
-
-    ComfyUI 部分架构 (chroma/flux) 的 norm 层参数可能是 .weight 或 .scale,
-    用此函数兼容两种后缀。精确匹配 key+suffix (非子串), 兼容 model.diffusion_model. 前缀。
-    """
-    for suf in suffixes:
-        full = f"{key}{suf}"
-        if full in keys:
-            return True
-        for k in keys:
-            if k == full or k.endswith("." + full):
-                return True
-    return False
-
-
-def _is_lora(keys: set[str]) -> bool:
-    return (_has_sub(keys, "lora_down") or _has_sub(keys, "lora_A")
-            or _has_sub(keys, "lora_B") or _has_sub(keys, ".alpha"))
+def _extract_sd_context_dim(keys: set[str], shapes: dict[str, tuple[int, ...]] | None, strip_prefix: str = "") -> int | None:
+    """从 SD 1.5 / 2.1 / XL / Refiner 的 UNet 或 ControlNet 权重中提取交叉注意力输入维度。"""
+    if not shapes:
+        return None
+    for k, sh in shapes.items():
+        if len(sh) < 2:
+            continue
+        kk = k[len(strip_prefix):] if strip_prefix and k.startswith(strip_prefix) else k
+        if (kk.endswith(".attn2.to_k.weight") or kk.endswith(".attn2.to_v.weight")) and (
+            "input_blocks." in kk or "down_blocks." in kk or "middle_block." in kk or "mid_block." in kk or "output_blocks." in kk or "up_blocks." in kk
+        ):
+            return int(sh[1])
+    return None
 
 
-# ── 架构判别规则表 (以 ComfyUI comfy/model_detection.py detect_unet_config 为准) ──
-# 顺序严格对齐 ComfyUI detect_unet_config() 的 if 分支顺序, 确保特异性与上游一致。
-#
-# LoRA 训练格式 (ComfyUI 不管 LoRA, 以下为项目自维护):
-#   1. kohya/sd-scripts:     lora_unet_<模块路径下划线>_.lora_down/up
-#   2. diffusers/PEFT:       transformer.<模块路径>.lora_A/lora_B
-#   3. musubi/ai-toolkit:    diffusion_model.<模块路径>.lora_A/lora_B
-
-_ARCH_KEY_RULES: list[tuple[str, "Callable[[set[str], dict | None], bool]"]] = [
-    # ── Wan 2.2 视频系 (ComfyUI detect_unet_config: head.modulation, ~L699)
-    #    必须前置: 14B 打包件附带 cond_stage_model 会被 sd15 兜底误吞。
-    #    t2v/i2v/5B 靠 patch_embedding 输入通道形状区分。
-    #    5B VAE (Wan2.2_VAE, 16×16×4) 与 14B VAE (Wan2.1_VAE, 4×8×8) 不兼容, 必须区分。
-    ("wan22_5b", lambda ks, sh: _is_wan_model(ks)
-        and _shape_of(sh, "patch_embedding.weight") is not None
-        and _shape_of(sh, "patch_embedding.weight")[1] >= 40),
-    ("wan22_i2v", lambda ks, sh: _is_wan_model(ks)
-        and _shape_of(sh, "patch_embedding.weight") is not None
-        and _shape_of(sh, "patch_embedding.weight")[1] == 36),
-    ("wan22_t2v", lambda ks, sh: _is_wan_model(ks)
-        and _shape_of(sh, "patch_embedding.weight") is not None
-        and _shape_of(sh, "patch_embedding.weight")[1] == 16),
-    ("wan22_i2v", lambda ks, sh: _is_wan_model(ks)
-        and _has_sub(ks, "img_emb.proj.0")),
-    ("wan", lambda ks, sh: _is_wan_model(ks)),
-    # 部分社区 kohya LoRA 只训练 self_attn+ffn 不含 cross_attn, 不能要求 cross_attn,
-    # 否则会漏到 anima LoRA 规则被误判 (anima 用 mlp_layer 而非 ffn)。
-    ("wan", lambda ks, sh: _has_prefix(ks, "lora_unet_blocks_")
-        and _has_sub(ks, "_self_attn_") and _has_sub(ks, "_ffn_")),
-    ("wan", lambda ks, sh: _has_prefix(ks, "diffusion_model.blocks.")
-        and _has_sub(ks, ".self_attn.") and _has_sub(ks, ".cross_attn.")),
-
-    # ── SD3 / MMDIT (ComfyUI L47: joint_blocks.0.context_block.attn.qkv.weight) ──
-    ("sd3", lambda ks, sh: _has_sub(ks, "joint_blocks.0.context_block.attn.qkv.weight")),
-
-    # ── Stable Cascade (ComfyUI L88: clf.1.weight) ──
-    ("stablecascade", lambda ks, sh: _has_sub(ks, "clf.1.weight")),
-
-    # ── Stable Audio (ComfyUI L116: transformer.rotary_pos_emb.inv_freq) ──
-    ("stableaudio", lambda ks, sh: _has_sub(ks, "transformer.rotary_pos_emb.inv_freq")),
-
-    # ── AuraFlow (ComfyUI L160: double_layers.0.attn.w1q.weight) ──
-    ("auraflow", lambda ks, sh: _has_sub(ks, "double_layers.0.attn.w1q.weight")),
-
-    # ── Hunyuan DiT 图像 (ComfyUI L170: mlp_t5.0.weight; 非 HunyuanVideo) ──
-    ("hydit", lambda ks, sh: _has_sub(ks, "mlp_t5.0.weight")),
-
-    # ── HunyuanVideo (ComfyUI L183: txt_in.individual_token_refiner.blocks.0.norm1.weight) ──
-    ("hunyuan", lambda ks, sh: _has_sub(ks, "txt_in.individual_token_refiner.blocks.0.norm1.weight")),
-
-    # ── Flux 系 (ComfyUI L235 入口: double_blocks.0.img_attn.norm.key_norm. [weight|scale]
-    #    AND (img_in.weight OR distilled_guidance_layer.norms.0. [weight|scale]))
-    #    入口条件统一判 Flux/Chroma/ChromaRadiance, 内部再分叉 ──
-    # Flux2 (ComfyUI L237: double_stream_modulation_img.lin.weight)
-    ("flux2", lambda ks, sh: _has_suffix(ks, "double_blocks.0.img_attn.norm.key_norm.")
-        and (_has_sub(ks, "img_in.weight") or _has_suffix(ks, "distilled_guidance_layer.norms.0."))
-        and _has_sub(ks, "double_stream_modulation_img.lin.weight")),
-    # Chroma Radiance (ComfyUI L300: chroma + nerf_blocks.0.norm. [weight|scale])
-    ("chroma_radiance", lambda ks, sh: _has_suffix(ks, "double_blocks.0.img_attn.norm.key_norm.")
-        and _has_suffix(ks, "distilled_guidance_layer.norms.0.")
-        and _has_suffix(ks, "nerf_blocks.0.norm.")),
-    # Chroma (ComfyUI L291: distilled_guidance_layer.{0.}norms.0. [weight|scale])
-    ("chroma", lambda ks, sh: _has_suffix(ks, "double_blocks.0.img_attn.norm.key_norm.")
-        and (_has_suffix(ks, "distilled_guidance_layer.0.norms.0.")
-             or _has_suffix(ks, "distilled_guidance_layer.norms.0."))),
-    # Ovis (ComfyUI L322: yak_mlp = double_blocks + img_mlp.gate_proj)
-    ("ovis", lambda ks, sh: _has_sub(ks, "double_blocks.")
-        and _has_sub(ks, "img_mlp.gate_proj")),
-    # LongCat (ComfyUI L326: context_in_dim==3584 via txt_in.weight shape, vec_in None)
-    ("longcat", lambda ks, sh: _has_sub(ks, "double_blocks.")
-        and _shape_of(sh, "txt_in.weight") is not None
-        and _shape_of(sh, "txt_in.weight")[1] == 3584),
-    # Flux1 主模型 (ComfyUI L235 入口: double_blocks.0.img_attn.norm.key_norm. [weight|scale]
-    #    AND img_in.weight)
-    ("flux", lambda ks, sh: _has_suffix(ks, "double_blocks.0.img_attn.norm.key_norm.")
-        and _has_sub(ks, "img_in.weight")),
-    # Flux1 LoRA (项目自维护, ComfyUI 不管 LoRA)
-    ("flux2", lambda ks, sh: _has_sub(ks, "double_stream_modulation")
-        or _has_prefix(ks, "lora_unet_double_stream_")),
-    ("flux", lambda ks, sh: _has_prefix(ks, "lora_unet_double_blocks_")
-        or _has_prefix(ks, "lora_unet_single_blocks_")),
-    ("flux", lambda ks, sh: (_has_prefix(ks, "transformer.transformer_blocks.")
-        or _has_prefix(ks, "transformer.single_transformer_blocks."))
-        and not _has_sub(ks, "add_k_proj")),  # 排除 Qwen Image diffusers LoRA
-
-    # ── Mochi (ComfyUI L331: t5_yproj.weight) ──
-    ("mochi", lambda ks, sh: _has_sub(ks, "t5_yproj.weight")),
-
-    # ── MiniMax H3 (ComfyUI: video_patch_proj + condition_proj; 图像版无 audio_patch_proj) ──
-    ("minimax_h3", lambda ks, sh: _has_sub(ks, "video_patch_proj.weight")
-        and _has_sub(ks, "audio_patch_proj.weight")),
-    ("minimax_h3_image", lambda ks, sh: _has_sub(ks, "video_patch_proj.weight")
-        and _has_sub(ks, "condition_proj.weight")
-        and not _has_sub(ks, "audio_patch_proj.weight")),
-
-    # ── LTXV (ComfyUI L391: adaln_single.emb.timestep_embedder.linear_1.bias)
-    #    排除 PixArt diffusers (同时含 pos_embed.proj.bias -> ComfyUI return None) ──
-    ("ltxv", lambda ks, sh: _has_sub(ks, "adaln_single.emb.timestep_embedder.linear_1.bias")
-        and not _has_sub(ks, "pos_embed.proj.bias")),
-
-    # ── ACE-Step 音频 (ComfyUI L402: genre_embedder.weight) ──
-    ("acestep", lambda ks, sh: _has_sub(ks, "genre_embedder.weight")
-        or (_has_prefix(ks, "decoder.layers.") and _has_sub(ks, "scale_shift_table"))),
-
-    # ── PixArt (ComfyUI L427: t_block.1.weight) ──
-    ("pixart", lambda ks, sh: _has_sub(ks, "t_block.1.weight")),
-
-    # ── Cosmos (ComfyUI L454: blocks.block0.blocks.0.block.attn.to_q.0.weight) ──
-    ("cosmos", lambda ks, sh: _has_sub(ks, "blocks.block0.blocks.0.block.attn.to_q.0.weight")),
-
-    # ── PiD (ComfyUI L500: lq_proj.latent_proj.0.weight) ──
-    ("pid", lambda ks, sh: _has_sub(ks, "lq_proj.latent_proj.0.weight")),
-
-    # ── PixelDiT (ComfyUI L544: core.pixel_embedder.proj.weight) ──
-    ("pixeldit", lambda ks, sh: _has_sub(ks, "core.pixel_embedder.proj.weight")),
-
-    # ── Lumina2 族 (ComfyUI L547 入口: cap_embedder.1.weight + noise_refiner.0.attention.k_norm.weight)
-    #    靠 dim (cap_embedder.1.weight shape[0]) 与额外 key 分叉 ──
-    # NewBie (ComfyUI L566: + clip_text_pooled_proj.0.weight)
-    ("newbie", lambda ks, sh: _has_sub(ks, "cap_embedder.1.weight")
-        and _has_sub(ks, "noise_refiner.0.attention.k_norm.weight")
-        and _has_sub(ks, "clip_text_pooled_proj")),
-    # Lumina2 (ComfyUI L558: dim==2304, 无 clip_text_pooled_proj)
-    ("lumina2", lambda ks, sh: _has_sub(ks, "cap_embedder.1.weight")
-        and _has_sub(ks, "noise_refiner.0.attention.k_norm.weight")
-        and _shape_of(sh, "cap_embedder.1.weight") is not None
-        and _shape_of(sh, "cap_embedder.1.weight")[0] == 2304),
-    # Z-Image pixel 变体 (ComfyUI L589: + dec_net.cond_embed.weight)
-    ("zimage", lambda ks, sh: _has_sub(ks, "cap_embedder.1.weight")
-        and _has_sub(ks, "noise_refiner.0.attention.k_norm.weight")
-        and _has_sub(ks, "dec_net.cond_embed.weight")),
-    # Z-Image (ComfyUI L569: dim==3840 或无 shape)
-    ("zimage", lambda ks, sh: _has_sub(ks, "cap_embedder.1.weight")
-        and _has_sub(ks, "noise_refiner.0.attention.k_norm.weight")),
-    # Z-Image LoRA (ComfyUI 不管, 项目自维护)
-    ("zimage", lambda ks, sh: _has_prefix(ks, "lora_unet_layers_") and _has_sub(ks, "_attention_")),
-    ("zimage", lambda ks, sh: _has_prefix(ks, "diffusion_model.layers.")),
-    ("zimage", lambda ks, sh: _has_prefix(ks, "transformer.layers.")),
-
-    # ── CogVideoX (ComfyUI L613: blocks.0.norm1.linear.weight) ──
-    ("cogvideox", lambda ks, sh: "blocks.0.norm1.linear.weight" in ks),
-
-    # ── SeedVR2 (ComfyUI L661/675/688: 三种变体) ──
-    ("seedvr2", lambda ks, sh: _has_sub(ks, "blocks.35.mlp.vid.proj_out.weight")
-        or _has_sub(ks, "blocks.35.mlp.all.proj_in_gate.weight")
-        or _has_sub(ks, "blocks.31.mlp.all.proj_in_gate.weight")),
-
-    # ── Hunyuan3D (ComfyUI L755: latent_in.weight; L770: t_embedder.mlp.2 + attn1.k_norm) ──
-    ("hunyuan3d", lambda ks, sh: _has_sub(ks, "latent_in.weight")
-        or (_has_sub(ks, "t_embedder.mlp.2.weight")
-            and _has_sub(ks, "blocks.0.attn1.k_norm.weight"))),
-
-    # ── TripoSplat (ComfyUI L783: cam_out_layer + repo_layers.0.final_map) ──
-    ("triposplat", lambda ks, sh: _has_sub(ks, "cam_out_layer.weight")
-        and _has_sub(ks, "repo_layers.0.final_map.weight")),
-
-    # ── HiDream-O1 (ComfyUI L786: t_embedder1.mlp.0 + x_embedder.proj1) ──
-    ("hidream", lambda ks, sh: _has_sub(ks, "t_embedder1.mlp.0.weight")
-        and _has_sub(ks, "x_embedder.proj1.weight")),
-    # ── HiDream (ComfyUI L789: caption_projection.0.linear.weight) ──
-    ("hidream", lambda ks, sh: _has_sub(ks, "caption_projection.0.linear.weight")
-        or _has_sub(ks, "t_embedder1.mlp.")
-        or _has_prefix(ks, "model.final_layer2.")
-        or _has_prefix(ks, "model.t_embedder1.")),
-
-    # ── Cosmos Predict2 / Anima (ComfyUI L808: 共用入口 blocks.0.mlp.layer1.weight)
-    #    Anima 多 llm_adapter.blocks.0.cross_attn.q_proj.weight ──
-    ("anima", lambda ks, sh: _has_sub(ks, "blocks.0.mlp.layer1.weight")
-        and _has_sub(ks, "llm_adapter.blocks.0.cross_attn.q_proj.weight")),
-    ("cosmos_predict2", lambda ks, sh: _has_sub(ks, "blocks.0.mlp.layer1.weight")),
-    # Anima 旧版兼容 (net.blocks. 前缀)
-    ("anima", lambda ks, sh: _has_prefix(ks, "net.blocks.")),
-    # Anima LoRA
-    ("anima", lambda ks, sh: _has_prefix(ks, "lora_unet_blocks_")
-        and (_has_sub(ks, "cross_attn") or _has_sub(ks, "self_attn") or _has_sub(ks, "mlp_layer"))),
-
-    # ── Boogu (ComfyUI L862: double_stream_layers.0.img_instruct_attn.processor.img_to_q) ──
-    ("boogu", lambda ks, sh: _has_sub(ks, "double_stream_layers.0.img_instruct_attn.processor.img_to_q.weight")),
-
-    # ── OmniGen2 (ComfyUI L872: time_caption_embed.timestep_embedder.linear_1.bias) ──
-    ("omnigen2", lambda ks, sh: _has_sub(ks, "time_caption_embed.timestep_embedder.linear_1.bias")
-        or _has_prefix(ks, "ref_image_refiner.")
-        or _has_sub(ks, "image_index_embedding")),
-
-    # ── Lens (ComfyUI L892: transformer_blocks.0.attn.norm_added_q + img_mlp.w1) ──
-    ("lens", lambda ks, sh: _has_sub(ks, "transformer_blocks.0.attn.norm_added_q.weight")
-        and _has_sub(ks, "transformer_blocks.0.img_mlp.w1.weight")),
-
-    # ── Mage-Flow (ComfyUI L916: txt_norm + proj_out + shape 2560/128) ──
-    ("mage_flow", lambda ks, sh: _has_sub(ks, "txt_norm.weight")
-        and _has_sub(ks, "proj_out.weight")
-        and _shape_of(sh, "txt_norm.weight") is not None
-        and _shape_of(sh, "txt_norm.weight")[0] == 2560
-        and _shape_of(sh, "proj_out.weight") is not None
-        and _shape_of(sh, "proj_out.weight")[0] == 128),
-
-    # 2.1 单流 DiT 与旧 Qwen Image 的双流结构不兼容。
-    ("qwen_image21", lambda ks, sh: _has_sub(ks, "txt_in.text_norm.weight")
-        and _has_sub(ks, "modulation.1.weight")
-        and _has_sub(ks, "transformer_blocks.0.attn.norm_q.weight")
-        and (_has_sub(ks, "transformer_blocks.0.img_mlp.gate_up.weight")
-             or _has_sub(ks, "transformer_blocks.0.img_mlp.proj.weight"))),
-    ("qwen_image21", lambda ks, sh: _is_lora(ks)
-        and (_has_sub(ks, "transformer_blocks.0.img_mlp.gate_up.")
-             or _has_sub(ks, "transformer_blocks.0.img_mlp.proj.")
-             or _has_sub(ks, "transformer_blocks_0_img_mlp_gate_up")
-             or _has_sub(ks, "transformer_blocks_0_img_mlp_proj"))),
-
-    # ── Qwen Image (ComfyUI L923: txt_norm.weight) ──
-    #    必须在 Mage-Flow 之后 (Mage-Flow 也有 txt_norm 但靠 shape 区分)
-    ("qwen", lambda ks, sh: _has_sub(ks, ".img_mod.") and _has_sub(ks, ".txt_mod.")
-        and _has_sub(ks, "txt_norm") and not _is_lora(ks)),
-
-    # ── Ideogram 4 (ComfyUI L935: embed_image_indicator.weight) ──
-    ("ideogram4", lambda ks, sh: _has_sub(ks, "embed_image_indicator.weight")),
-
-    # ── Krea 2 (ComfyUI L942: txtfusion.projector.weight) ──
-    ("krea2", lambda ks, sh: _has_sub(ks, "txtfusion.")),
-    ("krea2", lambda ks, sh: _has_prefix(ks, "lora_unet_txtfusion_")
-        or (_has_prefix(ks, "lora_unet_blocks_")
-            and (_has_sub(ks, "_attn_wq") or _has_sub(ks, "_attn_wk")))),
-    ("krea2", lambda ks, sh: _has_prefix(ks, "transformer.blocks.")
-        and (_has_sub(ks, ".attn.wq") or _has_sub(ks, "txtfusion"))),
-
-    # ── Kandinsky 5 (ComfyUI L957: visual_transformer_blocks.0.cross_attention.key_norm) ──
-    ("kandinsky5", lambda ks, sh: _has_sub(ks, "visual_transformer_blocks.0.cross_attention.key_norm.weight")
-        or (_has_prefix(ks, "visual_transformer_blocks.")
-            and _has_prefix(ks, "pooled_text_embeddings."))),
-
-    # ── ACE 1.5 (ComfyUI L975: encoder.lyric_encoder; 与 ACE-Step 不同) ──
-    ("ace1.5", lambda ks, sh: _has_sub(ks, "encoder.lyric_encoder.layers.0.input_layernorm.weight")),
-
-    # ── RT-DETR v4 (ComfyUI L989: encoder.pan_blocks.1.cv4.conv.weight) ──
-    ("rtdetr", lambda ks, sh: _has_sub(ks, "encoder.pan_blocks.1.cv4.conv.weight")
-        or _has_sub(ks, "sampling_offsets")
-        or _has_prefix(ks, "decoder.dec_bbox_head")),
-
-    # ── DepthAnything3 (ComfyUI L996: backbone.embeddings.patch_embeddings.projection) ──
-    ("depthanything3", lambda ks, sh: _has_sub(ks, "backbone.embeddings.patch_embeddings.projection.weight")),
-
-    # ── Ernie Image (ComfyUI L1084: layers.0.mlp.linear_fc2.weight) ──
-    ("ernie", lambda ks, sh: "layers.0.mlp.linear_fc2.weight" in ks
-        or _has_sub(ks, "adaLN_mlp_ln") or _has_sub(ks, "adaLN_sa_ln")),
-
-    # ── SAM3 / SAM3.1 (ComfyUI L1089: detector.backbone.vision_backbone.trunk) ──
-    ("sam3", lambda ks, sh: _has_sub(ks, "detector.backbone.vision_backbone.trunk.blocks.0.attn.qkv.weight")),
-
-    # ── JoyImage (ComfyUI L1097: double_blocks.0.attn.img_attn_qkv + img_attn_q_norm
-    #    + condition_embedder.time_embedder + img_in 5D) ──
-    ("joyimage", lambda ks, sh: _has_sub(ks, "double_blocks.0.attn.img_attn_qkv.weight")
-        and _has_sub(ks, "double_blocks.0.attn.img_attn_q_norm.weight")
-        and _has_sub(ks, "condition_embedder.time_embedder.linear_1.weight")),
-
-    # ── SDXL (ComfyUI UNet fallback: label_emb / add_embedding / conditioner.embedders) ──
-    ("sdxl", lambda ks, sh: _has_prefix(ks, "conditioner.embedders.1.")
-        or "model.diffusion_model.label_emb.0.0.weight" in ks
-        or "label_emb.0.0.weight" in ks),
-    ("sdxl", lambda ks, sh: _has_prefix(ks, "add_embedding.")),
-
-    # ── Lotus (diffusers UNet + class_embedding) ──
-    ("lotus", lambda ks, sh: _has_prefix(ks, "class_embedding.")
-        and _has_prefix(ks, "down_blocks.")),
-
-    # ── SD1.5 (ComfyUI UNet fallback: input_blocks) ──
-    ("sd15", lambda ks, sh: _has_prefix(ks, "cond_stage_model.")
-        or _has_prefix(ks, "model.diffusion_model.")
-        or _has_prefix(ks, "input_blocks.") or _has_prefix(ks, "down_blocks.")),
-
-    # ── 放大模型 (非扩散) ──
-    ("realesrgan", lambda ks, sh: _has_sub(ks, "rdb") and _has_prefix(ks, "body.")),
-    ("esrgan", lambda ks, sh: _has_sub(ks, "RDB") or _has_prefix(ks, "model.1.sub.")),
-
-    # ── LoRA (ComfyUI 不管 LoRA, 以下为项目自维护) ──
-    ("qwen", lambda ks, sh: _has_prefix(ks, "lora_unet_transformer_blocks_")
-        and _has_sub(ks, "add_k_proj")),
-    ("qwen", lambda ks, sh: _has_prefix(ks, "diffusion_model.transformer_blocks.")
-        and _has_sub(ks, "add_k_proj")),
-    ("qwen", lambda ks, sh: _has_prefix(ks, "transformer.transformer_blocks.")
-        and _has_sub(ks, "add_k_proj")),
-    ("qwen", lambda ks, sh: any(k.startswith("transformer_blocks.") for k in ks)
-        and _has_sub(ks, "add_k_proj")),
-    ("sdxl", lambda ks, sh: _has_prefix(ks, "lora_te2_")),
-    ("sdxl", lambda ks, sh: _has_prefix(ks, "lora_unet_")
-        and any(re.search(r"transformer_blocks_[1-9]", k) for k in ks)),
-    ("sd15", lambda ks, sh: _has_prefix(ks, "lora_te1_")
-        or _has_prefix(ks, "lora_unet_")),
-]
+def _sd_arch_from_dims(label_emb_in: int | None, context_dim: int | None) -> str | None:
+    """按 ComfyUI 几何维精确判定 SD 系架构，无法确认返回 None。"""
+    if label_emb_in == 2816:
+        return "sdxl"
+    if label_emb_in == 2560:
+        return "sdxl_refiner"
+    if label_emb_in == 5632:
+        return "kolors"
+    if context_dim == 2048:
+        return "sdxl"
+    if context_dim == 1280:
+        return "sdxl_refiner"
+    if context_dim == 1024:
+        return "sd21"
+    if context_dim == 768:
+        return "sd15"
+    return None
 
 
-def match_arch_from_keys(keys: set[str], shapes: dict | None = None) -> str:
-    """规则见 _ARCH_KEY_RULES。
+# ── 4. 分支一：ControlNet / ModelPatch 精确识别（对齐 ComfyUI v0.47.3） ────────
 
-    shapes 传 None / 空 dict 时 Wan 规则退化为 key 名判别 (5B 无法与 14B-t2v 区分)。
-    """
-    for arch, rule in _ARCH_KEY_RULES:
-        if rule(keys, shapes):
-            return arch
+def _detect_controlnet_from_keys(
+    keys: set[str],
+    shapes: dict[str, tuple[int, ...]] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """若文件属于 ControlNet 或 ModelPatch，返回 {'arch', 'loader_type', 'is_union'}；否则返回 None。"""
+    # ── A. ModelPatchLoader 入口（comfy_extras/nodes_model_patch.py） ──
+    if "lllite_conditioning1.conv1.weight" in keys or _has_prefix(keys, "lllite_dit_blocks_0_"):
+        return {"arch": "anima", "loader_type": "model_patch", "is_union": False}
+    if "control_all_x_embedder.2-1.weight" in keys or (
+        _has_prefix(keys, "control_layers.0.") and _has_prefix(keys, "control_noise_refiner.0.")
+    ):
+        return {"arch": "zimage", "loader_type": "model_patch", "is_union": True}
+    if "control_img_in.weight" in keys and "control_blocks.0.img_mlp.out.weight" in keys:
+        return {"arch": "qwen_image21", "loader_type": "model_patch", "is_union": True}
+    if (
+        "control_proj_in.weight" in keys
+        and "control_blocks.0.attn.qkv_proj.weight" in keys
+        and "control_blocks.0.after_proj.weight" in keys
+    ):
+        return {"arch": "minimax_h3", "loader_type": "model_patch", "is_union": True}
+    if "controlnet_blocks.0.y_rms.weight" in keys:
+        return {"arch": "qwen", "loader_type": "model_patch", "is_union": True}
+    if "controlnet_patch_embedding.weight" in keys and _has_prefix(keys, "controlnet_blocks.0."):
+        return {"arch": "wan", "loader_type": "model_patch", "is_union": False}
+
+    # ── B. ControlNetLoader 入口（comfy/controlnet.py） ──
+    if "after_proj_list.18.bias" in keys:
+        return {"arch": "hydit", "loader_type": "controlnet", "is_union": False}
+    if "controlnet_blocks.0.linear.weight" in keys:
+        return {"arch": "flux", "loader_type": "controlnet", "is_union": False}
+    if "controlnet_blocks.0.weight" in keys:
+        if "double_blocks.0.img_attn.norm.key_norm.scale" in keys:
+            return {"arch": "flux", "loader_type": "controlnet", "is_union": False}
+        if "pos_embed_input.proj.weight" in keys:
+            return {"arch": "sd3", "loader_type": "controlnet", "is_union": False}
+        if "transformer_blocks.0.img_mlp.net.0.proj.weight" in keys:
+            return {"arch": "qwen", "loader_type": "controlnet", "is_union": "control_type" in keys or "controlnet_mode_embedder.weight" in keys}
+        if "controlnet_x_embedder.weight" in keys:
+            is_union = "controlnet_mode_embedder.weight" in keys or "union_controlnet_num_control_type" in keys
+            return {"arch": "flux", "loader_type": "controlnet", "is_union": is_union}
+        # 未知 DiT ControlNet，绝不盲猜
+        return {"arch": "unknown", "loader_type": "controlnet", "is_union": False}
+    if (
+        "control_blocks.0.after_proj.weight" in keys
+        and "control_blocks.0.img_mod.1.weight" in keys
+        and "control_img_in.weight" in keys
+    ):
+        return {"arch": "qwen", "loader_type": "controlnet", "is_union": True}
+
+    # ── C. 经典 LDM / Diffusers / Control-LoRA（SD 1.5 / SD 2.1 / SDXL） ──
+    is_ldm_cn = (
+        "control_model.zero_convs.0.0.weight" in keys
+        or "zero_convs.0.0.weight" in keys
+        or "controlnet_cond_embedding.conv_in.weight" in keys
+        or "controlnet_down_blocks.0.weight" in keys
+        or "lora_controlnet" in keys
+    )
+    if is_ldm_cn:
+        is_union = (
+            "control_add_embedding.linear_1.bias" in keys
+            or "task_embedding" in keys
+            or "control_add_embedding.linear_1.weight" in keys
+        )
+        prefix = "control_model." if "control_model.zero_convs.0.0.weight" in keys else ""
+        label_sh = (
+            _shape_of(shapes, f"{prefix}label_emb.0.0.weight")
+            or _shape_of(shapes, "add_embedding.linear_1.weight")
+        )
+        label_in = int(label_sh[1]) if label_sh and len(label_sh) >= 2 else None
+        ctx_dim = _extract_sd_context_dim(keys, shapes, strip_prefix=prefix)
+        arch = _sd_arch_from_dims(label_in, ctx_dim)
+        if arch is None and metadata:
+            arch = _detect_arch_from_metadata(metadata)
+            if arch == "unknown":
+                arch = None
+        return {"arch": arch or "unknown", "loader_type": "controlnet", "is_union": is_union}
+
+    return None
+
+
+# ── 5. 分支二：LoRA / LyCORIS 两阶段家族验收（借鉴 InvokeAI lora_families.py） ──
+
+_LORA_KEY_SUFFIXES = (
+    ".lora_down.weight",
+    ".lora_up.weight",
+    ".lora_A.weight",
+    ".lora_B.weight",
+    ".lora_A.default.weight",
+    ".lora_B.default.weight",
+    ".lora.up.weight",
+    ".lora.down.weight",
+    "_lora.up.weight",
+    "_lora.down.weight",
+    ".hada_w1_a",
+    ".hada_w1_b",
+    ".hada_w2_a",
+    ".hada_w2_b",
+    ".lokr_w1",
+    ".lokr_w2",
+    ".lokr_w1_a",
+    ".lokr_w1_b",
+    ".lokr_w2_a",
+    ".lokr_w2_b",
+    ".oft_blocks",
+    ".oft_diag",
+    ".boft_blocks",
+    ".dora_scale",
+)
+
+_LORA_KEY_PREFIXES = (
+    "lora_unet_",
+    "lora_te_",
+    "lora_te1_",
+    "lora_te2_",
+    "lora_transformer_",
+    "lycoris_",
+)
+
+# 主模型骨干标志：防止合并过 LoRA 残余键的全量 checkpoint 被误判成 LoRA
+_MAIN_BACKBONE_MARKERS = (
+    "input_blocks.0.0.weight",
+    "down_blocks.0.resnets.0.conv1.weight",
+    "double_blocks.0.img_attn.qkv.weight",
+    "joint_blocks.0.context_block.attn.qkv.weight",
+    "patch_embedding.weight",
+    "cap_embedder.1.weight",
+    "blocks.0.mlp.layer1.weight",
+    "txtfusion.projector.weight",
+    "video_patch_proj.weight",
+    "content_mode_blocks.image.0.attn_out.weight",
+)
+
+
+def _is_lora_state_dict(keys: set[str]) -> bool:
+    if not keys:
+        return False
+    # 若存在主模型骨干权重，则不是纯 LoRA 文件
+    if any(_has_key_or_dotted(keys, m) for m in _MAIN_BACKBONE_MARKERS):
+        return False
+    return any(k.endswith(_LORA_KEY_SUFFIXES) or k.startswith(_LORA_KEY_PREFIXES) for k in keys)
+
+
+def _detect_lora_from_keys(
+    keys: set[str],
+    shapes: dict[str, tuple[int, ...]] | None,
+    metadata: dict[str, Any] | None = None,
+) -> str:
+    """委托给完整忠实移植自 InvokeAI 的 LoRA 家族识别引擎（_invokeai_lora）。"""
+    from ._invokeai_lora import detect_lora_arch
+
+    return detect_lora_arch(keys, shapes, metadata)
+
+
+# ── 6. 分支三：主模型 / 放大模型检测（对齐 ComfyUI v0.47.3 detect_unet_config） ──
+
+def _detect_wan_main_model(keys: set[str], shapes: dict[str, tuple[int, ...]] | None) -> str:
+    """对齐 ComfyUI v0.47.3 Wan 家族分支，先排除衍生架构再按维度细分。"""
+    if _has_key_or_dotted(keys, "vace_patch_embedding.weight"):
+        return "wan22_vace"
+    if _has_key_or_dotted(keys, "control_adapter.conv.weight"):
+        return "wan21" if _has_sub(keys, "img_emb.proj.0") else "wan22_camera"
+    if _has_key_or_dotted(keys, "casual_audio_encoder.encoder.final_linear.weight"):
+        return "wan22_s2v"
+    if _has_key_or_dotted(keys, "audio_proj.audio_proj_glob_1.layer.bias"):
+        return "wan21"
+    if _has_key_or_dotted(keys, "face_adapter.fuser_blocks.0.k_norm.weight"):
+        return "wan22_animate"
+    if (
+        _has_key_or_dotted(keys, "patch_embedding_mask.weight")
+        or _has_key_or_dotted(keys, "patch_embedding_pose.weight")
+        or _has_key_or_dotted(keys, "patch_embedding_global.weight")
+        or _has_key_or_dotted(keys, "lq_proj_in.conv1.weight")
+    ):
+        return "wan"
+
+    pe_sh = _shape_of(shapes, "patch_embedding.weight")
+    mod_sh = _shape_of(shapes, "head.modulation")
+    has_img_emb = _has_sub(keys, "img_emb.proj.0")
+    dim = int(pe_sh[0]) if pe_sh and len(pe_sh) >= 2 else (int(mod_sh[-1]) if mod_sh else None)
+    in_dim = int(pe_sh[1]) if pe_sh and len(pe_sh) >= 2 else None
+
+    if in_dim is not None and in_dim >= 40:
+        if dim == 3072:
+            return "wan22_5b"
+        # 14B Fun Control (dim=5120, in_dim=52) 属于 14B 控制变体，绝不能误判成 5B
+        if dim == 5120:
+            return "wan21" if has_img_emb else "wan22_i2v"
+        return "wan"
+    if dim == 1536:
+        return "wan21"
+    if in_dim == 36:
+        # 关键事实：Wan 2.1 I2V 带 CLIP Vision (img_emb.proj.0)；Wan 2.2 I2V 去掉了 img_emb
+        return "wan21" if has_img_emb else "wan22_i2v"
+    if in_dim == 16:
+        # Wan 2.1 14B T2V 与 Wan 2.2 14B T2V 权重几何完全相同，保守归共享大类 wan，
+        # 由白名单 / CivitAI / 目录名细分为 wan22_t2v 或 wan21
+        return "wan"
+    if has_img_emb:
+        return "wan21"
+    return "wan"
+
+
+def _detect_flux_main_model(keys: set[str], shapes: dict[str, tuple[int, ...]] | None) -> str:
+    """对齐 ComfyUI v0.47.3 Flux / Flux.2 / Chroma / Ovis / LongCat 家族分支。"""
+    if _has_sub(keys, "double_stream_modulation_img.lin.weight"):
+        txt_sh = _shape_of(shapes, "txt_in.weight")
+        img_sh = _shape_of(shapes, "img_in.weight")
+        ctx_in = int(txt_sh[1]) if txt_sh and len(txt_sh) >= 2 else None
+        hidden = int(img_sh[0]) if img_sh and len(img_sh) >= 2 else (int(txt_sh[0]) if txt_sh and len(txt_sh) >= 2 else None)
+        if ctx_in == 7680 or hidden == 3072:
+            return "flux2_klein4b"
+        if ctx_in == 12288 or hidden == 4096:
+            return "flux2_klein9b"
+        if ctx_in == 15360 or hidden == 6144:
+            return "flux2_dev"
+        return "flux2"
+
+    if _has_suffix(keys, "distilled_guidance_layer.0.norms.0.") or _has_suffix(keys, "distilled_guidance_layer.norms.0."):
+        if _has_suffix(keys, "nerf_blocks.0.norm."):
+            return "chroma_radiance"
+        return "chroma"
+
+    if _has_sub(keys, "img_mlp.gate_proj"):
+        return "ovis"
+
+    txt_sh = _shape_of(shapes, "txt_in.weight")
+    if txt_sh and len(txt_sh) >= 2 and int(txt_sh[1]) == 3584:
+        return "longcat"
+
+    if _has_key_or_dotted(keys, "img_in.weight"):
+        return "flux"
     return "unknown"
 
 
-# 打包形态是文件属性而非架构属性。含 TE 且含 VAE key → 整合包; 否则 → split。
-# 本地扫描侧 (options API) 不调用此判据 — 形态改由文件所在目录/列表归属推导。
-# 调用方: services/header_probe.py (下载前探针)。
+def _detect_main_model_from_keys(keys: set[str], shapes: dict[str, tuple[int, ...]] | None) -> str:
+    """严格对齐 ComfyUI v0.47.3 detect_unet_config() 顺序，无宽泛前缀兜底。"""
+    # Wan 视频系前置（防止打包件附带 cond_stage_model 被误干扰）
+    if _is_wan_model(keys):
+        return _detect_wan_main_model(keys, shapes)
 
-# TE (text encoder) key 特征。覆盖各架构实际命名:
-#   - sdxl/sd15:    cond_stage_model.*
-#   - flux1/sd3:    text_encoders.* (DualCLIP 单文件打包用此键)
-#   - DiT 系 (comfy): conditioner.embedders.*
-#   - SD1.5 CLIP:   text_model.*
-#   - Z-Image/Flux2: t5xxl* / qwen* / mistral* (loader 内部分离式 TE, 整合包里这些前缀也存在)
-# 注: 不含 "txt_in." — 它是 Flux transformer 的文本条件输入投影 (非 text encoder),
-#     UNet-only flux 文件也有此键, 会误判 has_te。
+    # MiniMax Music 3 (v0.47.3 L47)
+    if _has_key_or_dotted(keys, "cond_layer_logits") and _has_key_or_dotted(keys, "latent_conditioners.0.weight"):
+        return "minimax_music3"
+
+    # SD3 / MMDiT (L54)
+    if _has_key_or_dotted(keys, "joint_blocks.0.context_block.attn.qkv.weight"):
+        return "sd3"
+
+    # Stable Cascade (L95)
+    if _has_key_or_dotted(keys, "clf.1.weight"):
+        return "stablecascade"
+
+    # Pixal3D / TRELLIS 2 (v0.47.3 L125)
+    if _has_key_or_dotted(keys, "shape_slat_flow_model.input_layer.weight") or _has_key_or_dotted(keys, "tex_slat_flow_model.input_layer.weight"):
+        return "trellis2"
+
+    # Stable Audio (L144)
+    if _has_key_or_dotted(keys, "transformer.rotary_pos_emb.inv_freq"):
+        return "stableaudio"
+
+    # AuraFlow (L188)
+    if _has_key_or_dotted(keys, "double_layers.0.attn.w1q.weight"):
+        return "auraflow"
+
+    # Hunyuan DiT 图像 (L198)
+    if _has_key_or_dotted(keys, "mlp_t5.0.weight"):
+        return "hydit"
+
+    # HunyuanVideo (L211)
+    if _has_key_or_dotted(keys, "txt_in.individual_token_refiner.blocks.0.norm1.weight"):
+        return "hunyuan"
+
+    # FLUX.3 (v0.47.3 L263)
+    if _has_key_or_dotted(keys, "content_mode_blocks.image.0.attn_out.weight") and _has_key_or_dotted(keys, "single_stream_modulations.txt.lin.weight"):
+        return "flux3"
+
+    # FLUX / FLUX.2 / Chroma / Ovis / LongCat (L274)
+    if _has_suffix(keys, "double_blocks.0.img_attn.norm.key_norm.") and (
+        _has_key_or_dotted(keys, "img_in.weight") or _has_suffix(keys, "distilled_guidance_layer.norms.0.") or _has_suffix(keys, "distilled_guidance_layer.0.norms.0.")
+    ):
+        return _detect_flux_main_model(keys, shapes)
+    if _has_sub(keys, "double_blocks.") and _has_sub(keys, "img_mlp.gate_proj"):
+        return "ovis"
+
+    # Mochi (L370)
+    if _has_key_or_dotted(keys, "t5_yproj.weight"):
+        return "mochi"
+
+    # MiniMax H3 Video / Image (v0.47.3 L401)
+    if _has_key_or_dotted(keys, "video_patch_proj.weight") and _has_key_or_dotted(keys, "condition_proj.weight"):
+        return "minimax_h3" if _has_key_or_dotted(keys, "audio_patch_proj.weight") else "minimax_h3_image"
+
+    # LTXV (L397/437，排除同时含 pos_embed.proj.bias 的 PixArt diffusers)
+    if _has_key_or_dotted(keys, "adaln_single.emb.timestep_embedder.linear_1.bias") and not _has_key_or_dotted(keys, "pos_embed.proj.bias"):
+        return "ltxv"
+
+    # ACE 1.5 (v0.47.3 L1110，必须在旧版 ACE-Step 之前，避免被 decoder.layers + scale_shift_table 截胡)
+    if _has_key_or_dotted(keys, "encoder.lyric_encoder.layers.0.input_layernorm.weight"):
+        return "ace1.5"
+
+    # ACE-Step (L449)
+    if _has_key_or_dotted(keys, "genre_embedder.weight") or (_has_prefix(keys, "decoder.layers.") and _has_sub(keys, "scale_shift_table")):
+        return "acestep"
+
+    # PixArt (L474)
+    if _has_key_or_dotted(keys, "t_block.1.weight"):
+        return "pixart"
+
+    # Cosmos (L501)
+    if _has_key_or_dotted(keys, "blocks.block0.blocks.0.block.attn.to_q.0.weight"):
+        return "cosmos"
+
+    # PiD (L548)
+    if _has_key_or_dotted(keys, "lq_proj.latent_proj.0.weight"):
+        return "pid"
+
+    # PixelDiT (L591)
+    if _has_key_or_dotted(keys, "core.pixel_embedder.proj.weight"):
+        return "pixeldit"
+
+    # Lumina2 / Z-Image / NewBie / Ming-Image (v0.47.3 L594)
+    if _has_key_or_dotted(keys, "cap_embedder.1.weight") and _has_key_or_dotted(keys, "noise_refiner.0.attention.k_norm.weight"):
+        if _has_sub(keys, "clip_text_pooled_proj"):
+            return "newbie"
+        if _has_key_or_dotted(keys, "dec_net.cond_embed.weight"):
+            return "zimage"
+        cap_sh = _shape_of(shapes, "cap_embedder.1.weight")
+        if cap_sh and len(cap_sh) >= 1:
+            if int(cap_sh[0]) == 2304:
+                return "lumina2"
+            if int(cap_sh[0]) == 3840:
+                return "zimage"
+            if int(cap_sh[0]) == 2048 and _has_sub(keys, "siglip"):
+                return "ming_image"
+        return "unknown"
+
+    # CogVideoX (L666)
+    if _has_key_or_dotted(keys, "blocks.0.norm1.linear.weight"):
+        return "cogvideox"
+
+    # SeedVR2 (L715-741)
+    if (
+        _has_key_or_dotted(keys, "blocks.35.mlp.vid.proj_out.weight")
+        or _has_key_or_dotted(keys, "blocks.35.mlp.all.proj_in_gate.weight")
+        or _has_key_or_dotted(keys, "blocks.31.mlp.all.proj_in_gate.weight")
+    ):
+        return "seedvr2"
+
+    # Hunyuan3D (L814/829)
+    if _has_key_or_dotted(keys, "latent_in.weight") or (
+        _has_key_or_dotted(keys, "t_embedder.mlp.2.weight") and _has_key_or_dotted(keys, "blocks.0.attn1.k_norm.weight")
+    ):
+        return "hunyuan3d"
+
+    # TripoSplat (L842)
+    if _has_key_or_dotted(keys, "cam_out_layer.weight") and _has_key_or_dotted(keys, "repo_layers.0.final_map.weight"):
+        return "triposplat"
+
+    # HiDream-O1 / HiDream (L845/860)
+    if _has_key_or_dotted(keys, "t_embedder1.mlp.0.weight") and _has_key_or_dotted(keys, "x_embedder.proj1.weight"):
+        return "hidream"
+    if (
+        _has_key_or_dotted(keys, "caption_projection.0.linear.weight")
+        or _has_sub(keys, "t_embedder1.mlp.")
+        or _has_prefix(keys, "model.final_layer2.")
+        or _has_prefix(keys, "model.t_embedder1.")
+    ):
+        return "hidream"
+
+    # SenseNova U1.5 (v0.47.3 L851)
+    if (
+        _has_key_or_dotted(keys, "patch_embed.patch_embedding.weight")
+        and _has_key_or_dotted(keys, "layers.0.self_attn.q_proj.weight")
+        and _has_key_or_dotted(keys, "head.conv1.weight")
+    ):
+        return "sensenova"
+
+    # Anima / Cosmos Predict2 (L879)
+    if _has_key_or_dotted(keys, "blocks.0.mlp.layer1.weight"):
+        if _has_key_or_dotted(keys, "llm_adapter.blocks.0.cross_attn.q_proj.weight"):
+            return "anima"
+        return "cosmos_predict2"
+    if _has_prefix(keys, "net.blocks.") and (
+        _has_sub(keys, "adaln_modulation_") or _has_sub(keys, "cross_attn.q_linear") or _has_sub(keys, "cross_attn.q_proj")
+    ):
+        return "anima"
+
+    # Boogu (L932)
+    if _has_key_or_dotted(keys, "double_stream_layers.0.img_instruct_attn.processor.img_to_q.weight"):
+        return "boogu"
+
+    # OmniGen2 (L942)
+    if _has_key_or_dotted(keys, "time_caption_embed.timestep_embedder.linear_1.bias") or _has_prefix(keys, "ref_image_refiner."):
+        return "omnigen2"
+
+    # Lens (L962)
+    if _has_key_or_dotted(keys, "transformer_blocks.0.attn.norm_added_q.weight") and _has_key_or_dotted(keys, "transformer_blocks.0.img_mlp.w1.weight"):
+        return "lens"
+
+    # Mage-Flow (L986，必须在 Qwen 之前)
+    if _has_key_or_dotted(keys, "txt_norm.weight") and _has_key_or_dotted(keys, "proj_out.weight"):
+        tn = _shape_of(shapes, "txt_norm.weight")
+        po = _shape_of(shapes, "proj_out.weight")
+        if tn and po and int(tn[0]) == 2560 and int(po[0]) == 128:
+            return "mage_flow"
+
+    # Qwen Image 2.1 (L994，必须在旧版 Qwen 之前)
+    if (
+        _has_key_or_dotted(keys, "txt_in.text_norm.weight")
+        and _has_key_or_dotted(keys, "modulation.1.weight")
+        and _has_key_or_dotted(keys, "transformer_blocks.0.attn.norm_q.weight")
+        and (_has_key_or_dotted(keys, "transformer_blocks.0.img_mlp.gate_up.weight") or _has_key_or_dotted(keys, "transformer_blocks.0.img_mlp.proj.weight"))
+    ):
+        return "qwen_image21"
+
+    # Qwen Image 旧版 (L1014)
+    if _has_sub(keys, ".img_mod.") and _has_sub(keys, ".txt_mod.") and _has_key_or_dotted(keys, "txt_norm.weight"):
+        return "qwen"
+
+    # Ideogram 4 (L1026)
+    if _has_key_or_dotted(keys, "embed_image_indicator.weight"):
+        return "ideogram4"
+
+    # Fibo 2.0 (v0.47.3 L1033)
+    if _has_key_or_dotted(keys, "perceiver.latent_queries") and _has_key_or_dotted(keys, "layers.0.attention.qkv.weight"):
+        return "fibo2"
+
+    # MOSS-Image (v0.47.3 L1052)
+    if _has_key_or_dotted(keys, "shared_block_modulation.weight") and _has_key_or_dotted(keys, "layers.0.proj.ffn_up_gate.weight"):
+        return "moss_image"
+
+    # PAN 2 (v0.47.3 L1062)
+    if (
+        _has_key_or_dotted(keys, "transformer_blocks.0.scale_shift_table_context")
+        and _has_key_or_dotted(keys, "transformer_blocks.0.ff.net.0.proj.weight")
+        and _has_key_or_dotted(keys, "transformer_blocks.0.ff_context.net.0.proj.weight")
+        and _has_key_or_dotted(keys, "x_embedder.weight")
+    ):
+        return "pan2"
+
+    # Krea 2 (L1077)
+    if _has_key_or_dotted(keys, "txtfusion.projector.weight") or _has_sub(keys, "txtfusion."):
+        return "krea2"
+
+    # Kandinsky 5 (L1092)
+    if _has_key_or_dotted(keys, "visual_transformer_blocks.0.cross_attention.key_norm.weight") or (
+        _has_prefix(keys, "visual_transformer_blocks.") and _has_prefix(keys, "pooled_text_embeddings.")
+    ):
+        return "kandinsky5"
+
+    # RT-DETR v4 (L1124)
+    if _has_key_or_dotted(keys, "encoder.pan_blocks.1.cv4.conv.weight") or _has_prefix(keys, "decoder.dec_bbox_head"):
+        return "rtdetr"
+
+    # DepthAnything3 (L1131)
+    if _has_key_or_dotted(keys, "backbone.embeddings.patch_embeddings.projection.weight"):
+        return "depthanything3"
+
+    # ERNIE-Image (L1219)
+    if _has_key_or_dotted(keys, "layers.0.mlp.linear_fc2.weight") or _has_sub(keys, "adaLN_mlp_ln") or _has_sub(keys, "adaLN_sa_ln"):
+        return "ernie"
+
+    # SAM 3 (L1224)
+    if _has_key_or_dotted(keys, "detector.backbone.vision_backbone.trunk.blocks.0.attn.qkv.weight"):
+        return "sam3"
+
+    # JoyImage (L1232)
+    if (
+        _has_key_or_dotted(keys, "double_blocks.0.attn.img_attn_qkv.weight")
+        and _has_key_or_dotted(keys, "double_blocks.0.attn.img_attn_q_norm.weight")
+        and _has_key_or_dotted(keys, "condition_embedder.time_embedder.linear_1.weight")
+    ):
+        return "joyimage"
+
+    # YuE 2 (v0.47.3 L1251)
+    if (
+        _has_key_or_dotted(keys, "vae2llm.weight")
+        and _has_key_or_dotted(keys, "llm2vae.weight")
+        and _has_key_or_dotted(keys, "latent_pos_embed.pe")
+    ):
+        return "yue2"
+
+    # ── 经典 UNet 家族：SVD / SDPose / Lotus / SDXL / Refiner / Kolors / SD 2.1 / SD 1.5 ──
+    # 严禁宽泛前缀兜底！必须靠结构或维度硬锚点确认。
+    if _has_sub(keys, "input_blocks.1.0.time_stack."):
+        return "svd"
+    if _has_key_or_dotted(keys, "heatmap_head.conv_layers.0.weight"):
+        return "sdpose"
+    if _has_prefix(keys, "class_embedding.") and _has_prefix(keys, "down_blocks."):
+        return "lotus"
+
+    # 维度锚点（SDXL=2816/2048, Refiner=2560/1280, Kolors=5632, SD2.1=1024, SD1.5=768）
+    label_sh = _shape_of(shapes, "label_emb.0.0.weight") or _shape_of(shapes, "add_embedding.linear_1.weight")
+    label_in = int(label_sh[1]) if label_sh and len(label_sh) >= 2 else None
+    ctx_dim = _extract_sd_context_dim(keys, shapes)
+    sd_by_dim = _sd_arch_from_dims(label_in, ctx_dim)
+    if sd_by_dim is not None:
+        return sd_by_dim
+
+    # 无 shapes 时的严格文本编码器结构锚点（仅识别完整 checkpoint，排除裸 UNet 误判）
+    if _has_prefix(keys, "conditioner.embedders.1."):
+        return "sdxl"
+    if _has_key_or_dotted(keys, "conditioner.embedders.0.model.ln_final.bias"):
+        return "sdxl_refiner"
+    if _has_key_or_dotted(keys, "cond_stage_model.model.ln_final.bias"):
+        return "sd21"
+    if (
+        _has_key_or_dotted(keys, "cond_stage_model.transformer.text_model.embeddings.position_ids")
+        or _has_key_or_dotted(keys, "cond_stage_model.transformer.text_model.embeddings.token_embedding.weight")
+        or _has_key_or_dotted(keys, "cond_stage_model.transformer.embeddings.position_ids")
+    ) and not _has_key_or_dotted(keys, "cond_stage_model.roberta.embeddings.word_embeddings.weight"):
+        return "sd15"
+
+    # ── 放大模型（精确锚点，去掉过宽的 RDB 子串匹配） ──
+    if _has_key_or_dotted(keys, "body.0.rdb1.conv1.weight") or (
+        _has_key_or_dotted(keys, "conv_first.weight") and _has_key_or_dotted(keys, "conv_last.weight") and _has_sub(keys, "rdb")
+    ):
+        return "realesrgan"
+    if _has_key_or_dotted(keys, "model.0.weight") and _has_prefix(keys, "model.1.sub."):
+        return "esrgan"
+
+    return "unknown"
+
+
+# ── 7. 内嵌元数据精确补充（仅认标准架构字段，不做模糊关键字猜测） ─────────────
+
+_MODELSPEC_EXACT_PREFIXES: list[tuple[str, str]] = [
+    ("stable-diffusion-xl-v1-refiner", "sdxl_refiner"),
+    ("stable-diffusion-xl", "sdxl"),
+    ("stable-diffusion-v3", "sd3"),
+    ("stable-diffusion-3", "sd3"),
+    ("stable-diffusion-v2", "sd21"),
+    ("stable-diffusion-2", "sd21"),
+    ("stable-diffusion-v1", "sd15"),
+    ("stable-diffusion-1", "sd15"),
+    ("flux-3", "flux3"),
+    ("flux3", "flux3"),
+    ("flux-2-klein-4b", "flux2_klein4b"),
+    ("flux-2-klein-9b", "flux2_klein9b"),
+    ("flux-2-dev", "flux2_dev"),
+    ("flux-2", "flux2"),
+    ("flux2", "flux2"),
+    ("flux-1", "flux"),
+    ("flux1", "flux"),
+    ("flux/", "flux"),
+    ("anima", "anima"),
+    ("z-image", "zimage"),
+    ("zimage", "zimage"),
+    ("lumina-2", "lumina2"),
+    ("lumina2", "lumina2"),
+    ("qwen-image-2.1", "qwen_image21"),
+    ("qwen_image_2.1", "qwen_image21"),
+    ("qwen-image", "qwen"),
+    ("krea-2", "krea2"),
+    ("krea2", "krea2"),
+    ("minimax-h3-image", "minimax_h3_image"),
+    ("minimax-h3", "minimax_h3"),
+    ("chroma", "chroma"),
+    ("kolors", "kolors"),
+]
+
+_SS_BASE_VERSION_MAP: list[tuple[str, str]] = [
+    ("sdxl", "sdxl"),
+    ("sd_v2", "sd21"),
+    ("sd2", "sd21"),
+    ("sd_v1", "sd15"),
+    ("sd1", "sd15"),
+    ("sd3", "sd3"),
+    ("flux2_klein_4b", "flux2_klein4b"),
+    ("flux2_klein_9b", "flux2_klein9b"),
+    ("flux2_dev", "flux2_dev"),
+    ("flux1", "flux"),
+    ("flux", "flux"),
+    ("anima", "anima"),
+    ("zimage", "zimage"),
+    ("z_image", "zimage"),
+    ("lumina2", "lumina2"),
+    ("qwen_image_2.1", "qwen_image21"),
+    ("qwen_image", "qwen"),
+    ("wan2.2", "wan22"),
+    ("wan2.1", "wan21"),
+    ("wan", "wan"),
+    ("chroma", "chroma"),
+    ("kolors", "kolors"),
+]
+
+
+def _detect_arch_from_metadata(metadata: dict[str, Any] | None) -> str:
+    if not metadata or not isinstance(metadata, dict):
+        return "unknown"
+
+    spec_arch = str(metadata.get("modelspec.architecture") or "").strip().lower()
+    if spec_arch:
+        for prefix, arch in _MODELSPEC_EXACT_PREFIXES:
+            if spec_arch == prefix or spec_arch.startswith(prefix):
+                return arch
+
+    ss_ver = str(metadata.get("ss_base_model_version") or "").strip().lower()
+    if ss_ver:
+        for token, arch in _SS_BASE_VERSION_MAP:
+            if ss_ver == token or ss_ver.startswith(token):
+                return arch
+
+    return "unknown"
+
+
+# ── 8. 对外主入口 ─────────────────────────────────────────────────────────────
+
+def match_arch_from_keys(
+    keys: set[str],
+    shapes: dict[str, tuple[int, ...]] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> str:
+    """从 tensor 键名、形状及可选内嵌元数据判定硬架构，无法确定返回 'unknown'。"""
+    if not keys:
+        return _detect_arch_from_metadata(metadata) if metadata else "unknown"
+
+    # 1. ControlNet / ModelPatch 优先分流
+    cn_info = _detect_controlnet_from_keys(keys, shapes, metadata)
+    if cn_info is not None:
+        return cn_info["arch"]
+
+    # 2. LoRA / LyCORIS 严格家族验收（InvokeAI 原版移植）
+    if _is_lora_state_dict(keys):
+        arch = _detect_lora_from_keys(keys, shapes, metadata)
+        if arch != "unknown":
+            return arch
+        return _detect_arch_from_metadata(metadata)
+
+    # 3. 主模型 / 放大模型
+    arch = _detect_main_model_from_keys(keys, shapes)
+    if arch != "unknown":
+        return arch
+
+    # 4. 内嵌标准元数据补充
+    return _detect_arch_from_metadata(metadata)
+
+
+def detect_controlnet_info(filepath: str, name: str = "") -> dict[str, Any]:
+    """检测 ControlNet / ModelPatch 文件的架构、加载器类型与是否为 Union 多模式。"""
+    low = filepath.lower()
+    info: dict[str, Any] | None = None
+    if low.endswith((".safetensors", ".sft")):
+        parsed = _read_safetensors_header(filepath)
+        if parsed is not None:
+            keys, shapes, metadata = parsed
+            info = _detect_controlnet_from_keys(keys, shapes, metadata)
+            if info is None:
+                arch = match_arch_from_keys(keys, shapes, metadata)
+                info = {"arch": arch, "loader_type": None, "is_union": False}
+    elif low.endswith(".gguf"):
+        parsed = _read_gguf_header(filepath)
+        if parsed is not None:
+            keys, shapes, arch_meta = parsed
+            info = _detect_controlnet_from_keys(keys, shapes, None)
+            if info is None:
+                arch = match_arch_from_keys(keys, shapes)
+                if arch == "unknown" and arch_meta and arch_meta in _GGUF_ARCH_MAP:
+                    arch = _GGUF_ARCH_MAP[arch_meta]
+                info = {"arch": arch, "loader_type": None, "is_union": False}
+
+    if info is None:
+        info = {"arch": "unknown", "loader_type": None, "is_union": False}
+    if info["arch"] == "unknown" and name:
+        info["arch"] = _detect_arch_from_path(name)
+    return info
+
+
+def detect_arch(filepath: str, name: str = "") -> str:
+    """多源检测硬架构：文件头张量几何 > 内嵌标准元数据 > GGUF 大类 > 目录名兜底。"""
+    result = "unknown"
+    low = filepath.lower()
+    if low.endswith((".safetensors", ".sft")):
+        parsed = _read_safetensors_header(filepath)
+        if parsed is not None:
+            keys, shapes, metadata = parsed
+            result = match_arch_from_keys(keys, shapes, metadata)
+    elif low.endswith(".gguf"):
+        parsed = _read_gguf_header(filepath)
+        if parsed is not None:
+            keys, shapes, arch_meta = parsed
+            # 先跑张量几何规则（避免 Z-Image / Flux.2 / Chroma / Qwen 2.1 GGUF 被粗略大类掩盖）
+            result = match_arch_from_keys(keys, shapes)
+            if result == "unknown" and arch_meta and arch_meta in _GGUF_ARCH_MAP:
+                result = _GGUF_ARCH_MAP[arch_meta]
+    if result == "unknown" and name:
+        result = _detect_arch_from_path(name)
+    return result
+
+
+# ── 9. 打包形态检测（供 header_probe.py 下载前探针复用） ──────────────────────
+
 _TE_MARKERS = (
     "cond_stage_model.",
     "text_encoders.",
@@ -691,10 +1100,6 @@ _TE_MARKERS = (
     "mistral",
 )
 
-# VAE key 特征:
-#   - SD1.5/SDXL: first_stage_model.* (整合包内 VAE 烘焙于此)
-#   - Flux1/Chroma/Z-Image (vae.* 显式, 或 ae 文件烘焙为 vae.*)
-#   - 显式 VAE 节点 key: decoder.conv_in / encoder.down (VAE encoder/decoder 子模块)
 _VAE_MARKERS = (
     "first_stage_model.",
     "vae.",
@@ -704,14 +1109,7 @@ _VAE_MARKERS = (
 
 
 def detect_packaging(keys: set[str], shapes: dict | None = None) -> str:
-    """含 TE 且含 VAE key → 'checkpoint' (整合包); 否则 → 'split' (拆分/UNet-only)。
-
-    视频主权重短路: 视频权重永远是 UNet-only, 恒 split。
-    Wan 2.2 的 head.modulation 锚点命中即短路, 避免 14B 打包件 (附带 cond_stage_model
-    + first_stage_model) 被误判为整合包 — 它们实际仍是分发的 UNet 主权重, TE/VAE
-    是同仓附带的运行件而非烘焙进同一权重。LTX-2.3 整合包 (CheckpointLoaderSimple
-    加载) 不在此短路范围 — 它是真整合包 (TE+VAE+UNet 同 ckpt), 走正常 has_te/has_vae。
-    """
+    """含 TE 且含 VAE key → 'checkpoint' (整合包); 否则 → 'split' (拆分/UNet-only)。"""
     if _is_wan_model(keys):
         return "split"
     has_te = any(any(m in k for m in _TE_MARKERS) for k in keys)
@@ -719,16 +1117,146 @@ def detect_packaging(keys: set[str], shapes: dict | None = None) -> str:
     return "checkpoint" if (has_te and has_vae) else "split"
 
 
-def detect_arch(filepath: str, name: str = "") -> str:
-    """
-    header 嗅探覆盖 ComfyUI detect_unet_config 全部架构分支, 覆盖基础索引记录
-    (safetensors + GGUF); 路径兜底覆盖 header 读不了的格式 (.ckpt 等)。
-    """
-    result = "unknown"
-    if filepath.endswith(".safetensors"):
-        result = _detect_arch_safetensors(filepath)
-    elif filepath.endswith(".gguf"):
-        result = _detect_arch_gguf(filepath)
-    if result == "unknown" and name:
-        result = _detect_arch_from_path(name)
-    return result
+# ── 10. 后端唯一架构兼容性判定与粗粒度细化（单一真相源，前后端及 Agent 共用） ──
+
+_SDXL_FAMILY = frozenset({"sdxl", "pony", "illustrious", "noobai"})
+FLUX2_SUBS = frozenset({"flux2_klein4b", "flux2_klein9b", "flux2_dev"})
+_FLUX2_SUBS = FLUX2_SUBS
+WAN22_REFINABLE_SUBS = frozenset({
+    "wan22_5b", "wan22_i2v", "wan22_t2v",
+    "wan22_s2v", "wan22_animate", "wan22_camera", "wan22_vace",
+})
+
+
+def refine_coarse_arch(coarse: str, fine: str, category: str = "") -> str:
+    """若粗粒度外部来源与更精确的子架构同属一族，优先采用子架构（共享 VAE 除外）。"""
+    if not fine or fine == "unknown" or category == "vae":
+        return coarse
+    if coarse == "flux2" and fine in FLUX2_SUBS:
+        return fine
+    if coarse in ("wan", "wan22") and fine in WAN22_REFINABLE_SUBS:
+        return fine
+    return coarse
+
+
+_TARGET_NORMALIZE: dict[str, str] = {
+    "sdxl": "sdxl",
+    "pony": "sdxl",
+    "illustrious": "sdxl",
+    "noobai": "sdxl",
+    "noobai_vpred": "sdxl",
+    "sd15": "sd15",
+    "flux1": "flux",
+    "flux1_schnell": "flux",
+    "flux1_kontext": "flux",
+    "flux": "flux",
+    "chroma": "chroma",
+    "flux2klein4b": "flux2_klein4b",
+    "flux2klein4b_distilled": "flux2_klein4b",
+    "flux2_klein4b": "flux2_klein4b",
+    "flux2klein9b": "flux2_klein9b",
+    "flux2klein9b_distilled": "flux2_klein9b",
+    "flux2_klein9b": "flux2_klein9b",
+    "flux2dev": "flux2_dev",
+    "flux2_dev": "flux2_dev",
+    "flux2": "flux2",
+    "zimage": "zimage",
+    "zimage_turbo": "zimage",
+    "anima": "anima",
+    "krea2": "krea2",
+    "krea2_turbo": "krea2",
+    "qwen_image21": "qwen_image21",
+    "qwen_image21_turbo": "qwen_image21",
+    "minimax_h3": "minimax_h3",
+    "minimax_h3_ref": "minimax_h3",
+    "minimax_h3_image": "minimax_h3_image",
+    "wan22_i2v": "wan22_i2v",
+    "wan22_t2v": "wan22_t2v",
+    "wan22_5b": "wan22_5b",
+}
+
+# 声明式兼容矩阵（后端 check_arch_compatibility 与前端选项下发共用同一份配置）
+_ARCH_COMPAT_MATRIX: dict[str, dict[str, Any]] = {
+    "sdxl": {
+        "compatible": sorted(_SDXL_FAMILY),
+    },
+    "flux2": {
+        "compatible": ["flux2", *sorted(FLUX2_SUBS)],
+    },
+    "flux2_klein4b": {
+        "compatible": ["flux2_klein4b"],
+        "unknown": ["flux2"],
+    },
+    "flux2_klein9b": {
+        "compatible": ["flux2_klein9b"],
+        "unknown": ["flux2"],
+    },
+    "flux2_dev": {
+        "compatible": ["flux2_dev"],
+        "unknown": ["flux2"],
+    },
+    "wan22_5b": {
+        "compatible": ["wan22_5b"],
+    },
+    "wan22_i2v": {
+        "compatible": ["wan22_i2v"],
+        "unknown": ["wan", "wan22"],
+        "category_compatible": {
+            "loras": ["wan", "wan22"],
+        },
+    },
+    "wan22_t2v": {
+        "compatible": ["wan22_t2v", "wan", "wan22"],
+    },
+}
+
+
+def get_arch_compat_rules() -> dict[str, Any]:
+    """返回可 JSON 序列化的架构兼容规则表，下发给前端确保三端 100% 同源。"""
+    return {
+        "target_normalize": dict(_TARGET_NORMALIZE),
+        "compat_matrix": {
+            k: {
+                mk: (
+                    {ck: list(cv) for ck, cv in mv.items()}
+                    if isinstance(mv, dict)
+                    else list(mv)
+                )
+                for mk, mv in v.items()
+            }
+            for k, v in _ARCH_COMPAT_MATRIX.items()
+        },
+    }
+
+
+def normalize_target_arch(target_model_type: str) -> str:
+    """将生成页 model_type（含变体名）映射为目标硬架构标识。"""
+    key = (target_model_type or "").strip().lower()
+    return _TARGET_NORMALIZE.get(key, key)
+
+
+def check_arch_compatibility(
+    item_arch: str,
+    target_model_type: str,
+    *,
+    category: str = "",
+) -> str:
+    """统一安全三态兼容判定，返回 'compatible' | 'unknown' | 'incompatible'。"""
+    ia = (item_arch or "").strip().lower()
+    target = normalize_target_arch(target_model_type)
+    if not target or not ia or ia == "unknown":
+        return "unknown"
+
+    rule = _ARCH_COMPAT_MATRIX.get(target)
+    if rule is None:
+        return "compatible" if ia == target else "incompatible"
+
+    cat = (category or "").strip().lower()
+    cat_compat = (rule.get("category_compatible") or {}).get(cat)
+    if cat_compat and ia in cat_compat:
+        return "compatible"
+    if ia in (rule.get("compatible") or ()):
+        return "compatible"
+    if ia in (rule.get("unknown") or ()):
+        return "unknown"
+    return "incompatible"

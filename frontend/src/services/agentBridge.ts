@@ -174,7 +174,7 @@ function buildGenerateStateSummary() {
   }
   const activeCns: Record<string, unknown> = {}
   for (const [k, cn] of Object.entries(state.controlNets || {})) {
-    if (cn.enabled || cn.image || cn.model) {
+    if (cn.enabled || cn.image) {
       activeCns[k] = {
         enabled: cn.enabled,
         model: cn.model,

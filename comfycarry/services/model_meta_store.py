@@ -25,7 +25,51 @@ from ..config import (
     get_extra_model_paths,
 )
 from ..db import db
+from . import arch_detect as _arch_detect
 from .arch_detect import arch_from_base_model, detect_arch
+
+_CN_CATEGORIES = frozenset({"controlnet", "model_patches"})
+
+
+def _arch_detect_version() -> int:
+    return int(getattr(_arch_detect, "ARCH_DETECT_VERSION", 1))
+
+
+def _probe_file_arch(filepath: str, relative_path: str, category: str) -> tuple[str, dict[str, Any]]:
+    """探测本地文件架构；ControlNet / ModelPatch 同步提取加载器类型与是否 Union。"""
+    if category == "auxiliary":
+        return "unknown", {}
+    if category in _CN_CATEGORIES:
+        fn = getattr(_arch_detect, "detect_controlnet_info", None)
+        if callable(fn):
+            info = fn(filepath, relative_path) or {}
+            extra: dict[str, Any] = {}
+            if info.get("loader_type"):
+                extra["cn_loader_type"] = info["loader_type"]
+            if info.get("is_union"):
+                extra["cn_is_union"] = True
+            return _text(info.get("arch")) or "unknown", extra
+    return (detect_arch(filepath, relative_path) or "unknown"), {}
+
+
+def _refine_coarse_arch(coarse: str, fine: str, category: str = "") -> str:
+    """委托给 arch_detect.refine_coarse_arch（单一真相源，包含 wan22_t2v 与全部可细化子架构）。"""
+    fn = getattr(_arch_detect, "refine_coarse_arch", None)
+    if callable(fn):
+        return fn(coarse, fine, category)
+    return coarse
+
+
+def _merge_arch(source_arch: str, old_arch: str, detected_arch: str, *, category: str = "") -> str:
+    """统一优先级：白名单/CivitAI 明确来源 > 已有有效值 > 文件头/目录检测 > unknown；
+    同家族内允许精确文件头子架构细化粗粒度外部标签（flux2 / wan / wan22）。"""
+    if source_arch and source_arch != "unknown":
+        return _refine_coarse_arch(source_arch, detected_arch, category)
+    if old_arch and old_arch != "unknown":
+        return _refine_coarse_arch(old_arch, detected_arch, category)
+    if detected_arch and detected_arch != "unknown":
+        return detected_arch
+    return "unknown"
 
 log = logging.getLogger(__name__)
 
@@ -467,8 +511,7 @@ def register_downloaded_model(
     source = _normalize_source(source_data)
     relative_path, storage_type = _path_fields(path, _text(category))
     size_bytes, file_mtime = _file_stat(path)
-    detected_arch = (detect_arch(str(path), relative_path) or "unknown") if category != "auxiliary" else "unknown"
-    architecture = source["architecture"] if source["architecture"] != "unknown" else detected_arch
+    detected_arch, cn_extra = _probe_file_arch(str(path), relative_path, _text(category))
     now = time.time()
     with db.transaction() as conn:
         existing = conn.execute("SELECT * FROM models WHERE real_path = ?", (str(path),)).fetchone()
@@ -479,12 +522,15 @@ def register_downloaded_model(
         )
         details = _details_from_values(source["links"], source["images"])
         details.update(source.get("details_extra") or {})
+        details.update(cn_extra)
+        details["arch_detect_version"] = _arch_detect_version()
         if existing:
             old_details = json.loads(old["details_json"])
             if not source["has_links"]:
                 details["links"] = old_details.get("links", [])
             if not source["has_images"]:
                 details["images"] = old_details.get("images", [])
+        architecture = _merge_arch(source["architecture"], _text(old.get("architecture")), detected_arch, category=_text(category))
         values = {
             "real_path": str(path),
             "filename": path.name,
@@ -496,7 +542,7 @@ def register_downloaded_model(
             "sha256": _text(sha256).upper() or _text(old.get("sha256")),
             "display_name": source["display_name"] or _text(old.get("display_name")) or path.name,
             "model_type": source["model_type"] or _text(old.get("model_type")) or _text(category),
-            "architecture": architecture if architecture != "unknown" else _text(old.get("architecture")) or "unknown",
+            "architecture": architecture,
             "base_model": source["base_model"] or _text(old.get("base_model")),
             "trigger_words_json": _json_dump(words),
             "trigger_sources_json": _json_dump(sources),
@@ -536,8 +582,8 @@ def enrich_model(
         old = dict(existing)
         path = _resolve(old.get("real_path", ""))
         size_bytes, file_mtime = _file_stat(path)
-        detected_arch = detect_arch(str(path), old.get("relative_path", "")) or "unknown"
-        architecture = source["architecture"] if source["architecture"] != "unknown" else _text(old.get("architecture")) or detected_arch
+        detected_arch, cn_extra = _probe_file_arch(str(path), old.get("relative_path", ""), _text(old.get("category")))
+        architecture = _merge_arch(source["architecture"], _text(old.get("architecture")), detected_arch, category=_text(old.get("category")))
         words, sources = _merge_words(
             source["civitai_words"],
             file_trigger_words or source["file_words"],
@@ -548,6 +594,8 @@ def enrich_model(
         if source["has_images"]:
             details["images"] = source["images"]
         details.update(source.get("details_extra") or {})
+        details.update(cn_extra)
+        details["arch_detect_version"] = _arch_detect_version()
         details["civitai_checked"] = True
         values = {
             "size_bytes": size_bytes,
@@ -657,6 +705,8 @@ def get_generation_metadata(categories: list[str]) -> dict[tuple[str, str], dict
             "preview_url": f"/api/local-models/{row['id']}/preview" if has_preview else None,
             "has_preview": has_preview,
             "images": images,
+            "cn_loader_type": details.get("cn_loader_type") or "",
+            "cn_is_union": bool(details.get("cn_is_union")),
         }
     return result
 
@@ -801,24 +851,44 @@ def _reconcile_model_index() -> dict:
             if old and old["category"] == "auxiliary":
                 continue
             old_dict = dict(old) if old else {}
-            # Architecture detection is relatively expensive. Existing
-            # unchanged rows retain their value, including ``unknown``.
+            old_details = json.loads(old_dict.get("details_json") or "{}")
+            cur_ver = _arch_detect_version()
+            old_ver = int(old_details.get("arch_detect_version") or 0)
             file_changed = (
                 not old
                 or int(old_dict.get("size_bytes") or 0) != int(candidate["size_bytes"])
                 or abs(float(old_dict.get("file_mtime") or 0.0) - float(candidate["file_mtime"])) >= 1e-6
             )
+            rule_upgraded = bool(old) and not file_changed and old_ver < cur_ver
             old_arch = _text(old_dict.get("architecture"))
-            if file_changed:
-                architecture = detect_arch(real_path, candidate["relative_path"]) or old_arch or "unknown"
+            new_details = dict(old_details)
+            if file_changed or rule_upgraded:
+                if file_changed:
+                    new_details.pop("civitai_checked", None)
+                detected_arch, cn_extra = _probe_file_arch(real_path, candidate["relative_path"], candidate["category"])
+                new_details.pop("cn_loader_type", None)
+                new_details.pop("cn_is_union", None)
+                new_details.update(cn_extra)
+                new_details["arch_detect_version"] = cur_ver
+                has_external = bool(_text(old_dict.get("source_type"))) and bool(_text(old_dict.get("base_model")))
+                if has_external and not file_changed:
+                    bm_arch = arch_from_base_model(_text(old_dict.get("base_model")))
+                    # 明确外部来源存在时，保持已有非粗粒度标签，并对粗粒度/unknown 做统一合并细化
+                    base_arch = _refine_coarse_arch(old_arch, bm_arch, candidate["category"]) if old_arch not in ("", "unknown") else bm_arch
+                    architecture = _merge_arch(base_arch, "", detected_arch, category=candidate["category"])
+                elif file_changed:
+                    # 文件内容已替换：文件头为主，仅在文件头判不出时回退旧值
+                    architecture = _merge_arch("", "", detected_arch, category=candidate["category"])
+                    if architecture == "unknown" and old_arch:
+                        architecture = old_arch
+                else:
+                    # 纯本地离线文件规则升级：用新版文件头识别直接替换历史误判/unknown
+                    architecture = detected_arch or "unknown"
             else:
                 architecture = old_arch or "unknown"
+            new_details_json = _json_dump(new_details)
             values = {
                 **candidate,
-                # A changed file invalidates the indexed hash: it no longer
-                # describes the bytes on disk.  Clearing it forces the next
-                # enrich to recompute instead of trusting a stale hash that
-                # may have been computed while the file was still being written.
                 "sha256": "" if file_changed else _text(old_dict.get("sha256")).upper(),
                 "display_name": _text(old_dict.get("display_name")) or candidate["filename"],
                 "model_type": _text(old_dict.get("model_type")) or candidate["category"],
@@ -830,19 +900,13 @@ def _reconcile_model_index() -> dict:
                 "source_model_id": _text(old_dict.get("source_model_id")),
                 "source_version_id": _text(old_dict.get("source_version_id")),
                 "source_version_name": _text(old_dict.get("source_version_name")),
-                "details_json": (
-                    _json_dump({k: v for k, v in json.loads(old_dict.get("details_json") or "{}").items() if k != "civitai_checked"})
-                    if file_changed
-                    else (_text(old_dict.get("details_json")) or "{}")
-                ),
+                "details_json": new_details_json if (file_changed or rule_upgraded) else (_text(old_dict.get("details_json")) or "{}"),
                 "has_info": int(old_dict.get("has_info") or 0),
                 "created_at": float(old_dict.get("created_at") or now),
                 "updated_at": now,
             }
             if old:
-                # Do not touch updated_at (or issue an upsert) when the
-                # filesystem facts and indexed fields are unchanged.
-                changed = any(
+                changed = rule_upgraded or any(
                     values[key] != old_dict.get(key)
                     for key in ("filename", "category", "relative_path", "storage_type",
                                 "size_bytes", "file_mtime", "architecture")

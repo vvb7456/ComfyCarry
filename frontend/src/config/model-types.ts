@@ -1,3 +1,4 @@
+import { shallowRef } from 'vue'
 // Stability AI mark (official icon, no wordmark): https://stability.ai/
 import sdxlLogo from '@/assets/model-logos/sdxl.png'
 import krea2Logo from '@/assets/model-logos/krea2.png'
@@ -120,13 +121,15 @@ export interface ModelTypeConfig {
 
 /** 架构 key → 展示标签。新增架构在此加一行 (检测输出的 arch 值为 key)。 */
 export const ARCH_LABELS: Record<string, string> = {
-  sdxl: 'SDXL', sd15: 'SD 1.5', sd3: 'SD 3',
+  sdxl: 'SDXL', sd15: 'SD 1.5', sd21: 'SD 2.1', sdxl_refiner: 'SDXL Refiner', kolors: 'Kolors', sd3: 'SD 3',
   anima: 'Anima', krea2: 'Krea 2', zimage: 'Z-Image',
-  flux: 'Flux 1', flux2: 'Flux 2', chroma: 'Chroma',
+  flux: 'Flux 1', flux2: 'Flux 2', flux2_klein4b: 'Flux 2 Klein 4B', flux2_klein9b: 'Flux 2 Klein 9B', flux2_dev: 'Flux 2 Dev', flux3: 'Flux 3',
+  chroma: 'Chroma',
   pony: 'Pony', illustrious: 'Illustrious', noobai: 'NoobAI',
   // 视频架构 — 与后端 arch_detect 输出值同名 (细粒度: i2v/t2v 权重不可互换)
   wan22: 'Wan 2.2', wan: 'Wan', wan21: 'Wan 2.1',
   wan22_i2v: 'Wan 2.2 图生视频', wan22_t2v: 'Wan 2.2 文生视频', wan22_5b: 'Wan 2.2 5B',
+  wan22_s2v: 'Wan 2.2 S2V', wan22_animate: 'Wan 2.2 Animate', wan22_camera: 'Wan 2.2 Camera', wan22_vace: 'Wan 2.2 VACE',
   hunyuan: 'HunyuanVideo', ltxv: 'LTX-V',
   // ComfyUI detect_unet_config 全架构覆盖 (arch_detect.py 合入)
   // CivitAI baseModel 枚举有的严格用原文; CivitAI 无的用 ComfyUI image_model 官方名
@@ -135,6 +138,7 @@ export const ARCH_LABELS: Record<string, string> = {
   mochi: 'Mochi',                   // CivitAI
   minimax_h3: 'MiniMax H3',         // CivitAI
   minimax_h3_image: 'MiniMax H3 Image',
+  minimax_music3: 'MiniMax Music 3',
   pixart: 'PixArt',                 // CivitAI (PixArt a / PixArt E 合并)
   hunyuan3d: 'Hunyuan3D',           // CivitAI
   boogu: 'Boogu',                   // CivitAI
@@ -148,6 +152,9 @@ export const ARCH_LABELS: Record<string, string> = {
   depthanything3: 'Depth Anything 3', sam3: 'SAM 3', joyimage: 'JoyImage',
   chroma_radiance: 'Chroma Radiance', ovis: 'Ovis',
   longcat: 'LongCat',
+  moss_image: 'MOSS-Image', fibo2: 'Fibo 2.0', pan2: 'PAN 2',
+  sensenova: 'SenseNova U1.5', ming_image: 'Ming-Image',
+  yue2: 'YuE 2', trellis2: 'TRELLIS 2', firered: 'FireRed',
   'ace1.5': 'ACE 1.5',
   // 补全 arch_detect 全架构 (审计 Q6)
   hidream: 'HiDream', cogvideox: 'CogVideoX', ernie: 'Ernie Image',
@@ -463,12 +470,12 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
     fastModel: 'flux2klein4b_distilled',
     modes: ['t2i', 'ref'],
     referenceLimit: 4,
-    archFilter: ['flux2'],
+    archFilter: ['flux2_klein4b'],
     supportedPackaging: ['checkpoint', 'split'],
     controlNetEnabled: false,
     // Flux 2 is also published by Black Forest Labs; reuse its official symbol.
     logo: flux1Logo,
-    pickerArch: 'flux2',
+    pickerArch: 'flux2_klein4b',
     releasedAt: '2026-01',
     familyOf: 'flux2',
     mediaType: 'image',
@@ -500,12 +507,12 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
     fastModel: 'flux2klein9b_distilled',
     modes: ['t2i', 'ref'],
     referenceLimit: 4,
-    archFilter: ['flux2'],
+    archFilter: ['flux2_klein9b'],
     supportedPackaging: ['checkpoint', 'split'],
     controlNetEnabled: false,
     // Flux 2 is also published by Black Forest Labs; reuse its official symbol.
     logo: flux1Logo,
-    pickerArch: 'flux2',
+    pickerArch: 'flux2_klein9b',
     releasedAt: '2026-01',
     familyOf: 'flux2',
     mediaType: 'image',
@@ -537,12 +544,12 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
     modes: ['t2i', 'ref'],
     referenceLimit: 4,
     guidance: 'guidance',
-    archFilter: ['flux2'],
+    archFilter: ['flux2_dev'],
     supportedPackaging: ['checkpoint', 'split'],
     controlNetEnabled: false,
     // Flux 2 is also published by Black Forest Labs; reuse its official symbol.
     logo: flux1Logo,
-    pickerArch: 'flux2',
+    pickerArch: 'flux2_dev',
     releasedAt: '2026-01',
     familyOf: 'flux2',
     mediaType: 'image',
@@ -918,4 +925,59 @@ export function effectiveArch(item: ArchAwareItem): string {
 export function familyRoot(arch: string): string {
   if (arch === 'pony' || arch === 'illustrious' || arch === 'noobai' || arch === 'sdxl') return 'sdxl'
   return arch
+}
+
+export type ArchCompatState = 'compatible' | 'unknown' | 'incompatible'
+
+export interface ArchCompatRuleEntry {
+  compatible?: string[]
+  unknown?: string[]
+  category_compatible?: Record<string, string[]>
+}
+
+export interface ArchCompatRules {
+  target_normalize: Record<string, string>
+  compat_matrix: Record<string, ArchCompatRuleEntry>
+}
+
+// 后端 /api/generate/options 下发的唯一兼容规则表（单一真相源，前端不再手写架构分支）
+const archCompatRules = shallowRef<ArchCompatRules | null>(null)
+
+export function setArchCompatRules(rules: ArchCompatRules | null | undefined): void {
+  if (rules && typeof rules === 'object' && rules.target_normalize && rules.compat_matrix) {
+    archCompatRules.value = rules
+  }
+}
+
+/** 统一安全三态判断：直接查后端下发的 arch_compat_rules（供选卡弹窗与 ControlNet 过滤共用）。 */
+export function checkArchCompat(
+  itemArch: string | undefined,
+  targetModelType: string,
+  category = '',
+): ArchCompatState {
+  const ia = (itemArch ?? '').trim().toLowerCase()
+  const key = (targetModelType ?? '').trim().toLowerCase()
+  if (!ia || ia === 'unknown' || !key) return 'unknown'
+
+  const rules = archCompatRules.value
+  const cfg = MODEL_TYPES[targetModelType]
+  if (!rules) {
+    // options 尚未加载完成的极短过渡态：仅精确一致判 compatible，其余保守 unknown，
+    // 待 options 返回注入规则表后 Vue computed 自动重算为精确结论。
+    const fallbackTarget = (cfg?.pickerArch ?? key).trim().toLowerCase()
+    return ia === fallbackTarget ? 'compatible' : 'unknown'
+  }
+
+  const target = (rules.target_normalize[key] ?? cfg?.pickerArch ?? key).trim().toLowerCase()
+  if (!target) return 'unknown'
+
+  const rule = rules.compat_matrix[target]
+  if (!rule) return ia === target ? 'compatible' : 'incompatible'
+
+  const cat = (category ?? '').trim().toLowerCase()
+  const catCompat = rule.category_compatible?.[cat]
+  if (catCompat?.includes(ia)) return 'compatible'
+  if (rule.compatible?.includes(ia)) return 'compatible'
+  if (rule.unknown?.includes(ia)) return 'unknown'
+  return 'incompatible'
 }

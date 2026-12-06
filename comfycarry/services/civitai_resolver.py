@@ -62,32 +62,27 @@ _TYPE_TO_DIR_KEY = {
 
 _MODEL_EXTENSIONS = {".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf"}
 
-# 分离架构关键词。**不再参与目录判定** —— 目录判定已整体迁到
-# services/download_classify.py (依据 docs/DOWNLOAD_CLASSIFICATION_SPEC.md,
-# 判据为 file.type / model.type / 扩展名, 且下载前定目录、不再归位)。
-# 此表仅剩「是否视频架构」等辅助判断在用。
-_SPLIT_FILE_BASE_KEYWORDS = ("anima", "flux", "sd 3", "sd3", "hidream", "wan", "hunyuan", "lumina", "pixart", "krea", "z-image", "z image", "zimage", "chroma")
-
-
-def _is_split_file_base_model(base_model: str) -> bool:
-    if not base_model:
-        return False
-    bm = base_model.lower()
-    return any(k in bm for k in _SPLIT_FILE_BASE_KEYWORDS)
-
-
-# ── 视频架构判定 ───────────────────────────────────────────────────────────
-# Civitai baseModel 含 "wan video" 即视为视频架构。当前覆盖 Wan 2.1/2.2 全系
-# (T2V-A14B / I2V-A14B / TI2V-5B)。Hunyuan/LTX 视频架构是二期, 届时在此扩展。
-# 非视频架构 (图像侧 SDXL/Flux/Anima 等) 走原有单文件路径, 行为不变。
-_VIDEO_BASE_MODEL_KEYWORDS = ("wan video",)
+# ── 视频多文件（高低噪双权重）特性名单 ─────────────────────────────────────
+# 第一层走 arch_detect.arch_from_base_model 统一识别标准架构代号；
+# 第二层查此特性集合决定是否启用成对多文件下载。后续扩其他双文件视频架构只需加标准代号。
+_DUAL_FILE_VIDEO_ARCHS = frozenset({
+    "wan", "wan21", "wan22",
+    "wan22_i2v", "wan22_t2v", "wan22_5b",
+    "wan22_s2v", "wan22_animate", "wan22_camera", "wan22_vace",
+})
 
 
 def is_video_base_model(base_model: str) -> bool:
     if not base_model:
         return False
-    bm = base_model.lower()
-    return any(k in bm for k in _VIDEO_BASE_MODEL_KEYWORDS)
+    from . import arch_detect as _arch_detect
+    bm_low = str(base_model).strip().lower()
+    if "image" in bm_low:
+        return False
+    arch_fn = getattr(_arch_detect, "arch_from_base_model", None)
+    if callable(arch_fn):
+        return arch_fn(base_model) in _DUAL_FILE_VIDEO_ARCHS
+    return "wan video" in bm_low
 
 
 # ── URL/ID 解析 ──────────────────────────────────────────────────────────────

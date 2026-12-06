@@ -1638,7 +1638,13 @@ def _add_controlnet_chain(b, model_ref, pos_ref, neg_ref, vae_ref, params, arch)
             model_ref = (b.add_model_patch(model_ref, vae_ref, image, cn, arch), 0)
         else:
             control = b.add_controlnet_loader(cn["model"])
-            if arch == "sdxl" and any(word in cn["model"].lower() for word in ("union", "promax")):
+            # 优先使用文件头探测出的 is_union 标记，仅在调用方未透传元数据时降级按文件名判断
+            is_union = (
+                bool(cn["is_union"])
+                if "is_union" in cn
+                else any(word in cn["model"].lower() for word in ("union", "promax"))
+            )
+            if arch == "sdxl" and is_union:
                 control = b.add_union_control_type(control, cn["type"])
             applied = b.add_controlnet_apply_advanced(
                 pos_ref, neg_ref, control, image,

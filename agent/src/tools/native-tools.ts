@@ -369,46 +369,15 @@ function normalizeWildcardName(raw: string): string {
     .replace(/\.txt$/i, "");
 }
 
-function matchesArchFilter(arch: string | undefined, modelType: string): boolean {
-  const mt = modelType.trim().toLowerCase();
-  if (!mt) return true;
-  const a = (arch || "").trim().toLowerCase();
-  if (!a || a === "unknown") return true;
-  if (a === mt) return true;
-
-  // Match shared architecture families so soft architectures (pony/illustrious/noobai -> sdxl,
-  // flux1_schnell -> flux1, wan22_i2v -> wan, zimage_turbo -> zimage, etc.) filter accurately.
-  if (mt === "sdxl" || mt === "pony" || mt === "illustrious" || mt === "noobai" || mt === "noobai_vpred") {
-    return a.includes("sdxl") || a.includes("pony") || a.includes("illustrious") || a.includes("noob");
-  }
-  if (mt.startsWith("flux2")) return a.includes("flux2") || a.includes("flux.2");
-  if (mt.startsWith("flux")) return (a.includes("flux") && !a.includes("flux2")) || a.includes("kontext");
-  if (mt.startsWith("wan")) return a.includes("wan");
-  if (mt.startsWith("zimage")) return a.includes("zimage") || a.includes("z-image");
-  if (mt.startsWith("qwen")) return a.includes("qwen");
-  if (mt.startsWith("krea")) return a.includes("krea");
-  if (mt.startsWith("minimax")) return a.includes("minimax") || a.includes("hailuo");
-  return a.includes(mt) || mt.includes(a);
-}
-
-function filterModelListByArch(
+function capStringList(
   names: unknown,
-  archMap: unknown,
-  modelType?: string
+  maxItems = 150
 ): { list: string[]; total: number; truncated: boolean } {
   const arr = Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : [];
-  const map =
-    archMap && typeof archMap === "object" && !Array.isArray(archMap)
-      ? (archMap as Record<string, string>)
-      : {};
-  const filtered = modelType
-    ? arr.filter((n) => matchesArchFilter(map[n], modelType))
-    : arr;
-  const maxItems = 150;
   return {
-    list: filtered.slice(0, maxItems),
-    total: filtered.length,
-    truncated: filtered.length > maxItems,
+    list: arr.slice(0, maxItems),
+    total: arr.length,
+    truncated: arr.length > maxItems,
   };
 }
 
@@ -450,9 +419,10 @@ function filterGenerateOptions(
   modelType?: string,
   detailed = false
 ): Record<string, unknown> {
-  const ckpts = filterModelListByArch(raw.checkpoints, raw.checkpoint_archs, modelType);
-  const loras = filterModelListByArch(raw.loras, raw.lora_archs, modelType);
-  const unets = filterModelListByArch(raw.unets, raw.unet_archs, modelType);
+  // 架构兼容性过滤已统一由后端 /api/generate/options?model_type=... 完成，此处仅做数量截断与字段精简。
+  const ckpts = capStringList(raw.checkpoints);
+  const loras = capStringList(raw.loras);
+  const unets = capStringList(raw.unets);
   const clips = Array.isArray(raw.clips) ? raw.clips.slice(0, 150) : [];
   const vaes = Array.isArray(raw.vaes) ? raw.vaes.slice(0, 150) : [];
 
@@ -478,6 +448,12 @@ function filterGenerateOptions(
     ultralytics_bbox_models: raw.ultralytics_bbox_models,
     sam_models: raw.sam_models,
   };
+
+  for (const key of ["unknown_checkpoints", "unknown_unets", "unknown_loras", "unknown_controlnets"] as const) {
+    if (Array.isArray(raw[key]) && (raw[key] as unknown[]).length > 0) {
+      out[key] = (raw[key] as unknown[]).slice(0, 150);
+    }
+  }
 
   const triggers = compactLoraTriggers(raw.lora_triggers, loraSet, detailed);
   if (triggers) out.lora_triggers = triggers;
@@ -578,9 +554,12 @@ export function createNativeTools(
       refresh: Type.Optional(Type.Boolean({ description: "Force refresh cache (default: false)" })),
     }),
     async execute(_id, params, signal) {
+      const optQuery: Record<string, string> = {};
+      if (params.refresh) optQuery.refresh = "1";
+      if (params.model_type?.trim()) optQuery.model_type = params.model_type.trim();
       const [optResp, embResp] = await Promise.all([
         flask.requestJson<Record<string, unknown>>("GET", "/api/generate/options", {
-          query: params.refresh ? { refresh: "1" } : undefined,
+          query: Object.keys(optQuery).length > 0 ? optQuery : undefined,
           signal,
         }),
         params.include_embeddings

@@ -40,7 +40,7 @@ export function useControlNetOrchestration({
   )
 
   const cnMap = Object.fromEntries(CN_TYPES.map(type => [
-    type, useControlNet(type, options.controlnetModels, cnBranch, modelType),
+    type, useControlNet(type, options.controlnetModels, options.controlnetArchs, cnBranch, modelType),
   ])) as Record<CnType, ReturnType<typeof useControlNet>>
 
   // 依赖清单按 branch 取 (sdxl → union; ilnoob → 专用), 与面板下拉过滤同源。
@@ -50,7 +50,12 @@ export function useControlNetOrchestration({
 
   function cnDep(type: ControlNetType): UseDependencyStatusReturn {
     return useDependencyStatus(
-      () => store.configFor(modelType).controlNetEnabled ? getCnDepGroup(type, cnBranch.value, cnMap[type].config.value.model).rows : [],
+      () => {
+        if (!store.configFor(modelType).controlNetEnabled) return []
+        // 关闭态不写入 config.model；若本地已有兼容 CN 模型，用其首项参与依赖条就绪判定，避免误弹缺模型
+        const effectiveModel = cnMap[type].config.value.model || cnMap[type].compatibleModels.value[0] || ''
+        return getCnDepGroup(type, cnBranch.value, effectiveModel).rows
+      },
       {
         minOptional: () => getCnDepGroup(type, cnBranch.value).minOptional ?? 0,
         enabled: tabActive,
@@ -227,12 +232,36 @@ export function useControlNetOrchestration({
         }
         const cnKey = key as ControlNetType
         const cn = cnMap[cnKey]
-        if (enabled && !cnModelsReady(cnKey)) {
-          toast(t(`generate.controlnet.need_download_${cnKey}`), 'warning')
-          currentState.activeModule = cnKey
-          return
+        if (enabled) {
+          // 本地确实没有任何候选模型时，才提示下载；仅有 unknown 模型未选时交给 validateEnable 提示选择
+          if (!cn.config.value.model && cn.models.value.length === 0) {
+            toast(t(`generate.controlnet.need_download_${cnKey}`), 'warning')
+            currentState.activeModule = cnKey
+            return
+          }
+          // 若已有选中模型但缺失，拦下提示下载
+          if (cn.config.value.model && cn.modelMissing.value) {
+            toast(t(`generate.controlnet.need_download_${cnKey}`), 'warning')
+            currentState.activeModule = cnKey
+            return
+          }
+          // 先校验参考图等前置条件，再执行兼容首项预填（避免校验失败把模型名写进关闭态槽位）
+          if (!cn.config.value.image) {
+            cn.validateEnable(cn.models.value)
+            return
+          }
+          if (!cn.config.value.model) {
+            if (cn.compatibleModels.value.length > 0) {
+              cn.config.value.model = cn.compatibleModels.value[0]!
+            } else {
+              // 仅有 unknown 模型且用户尚未手动选择：绝不自动预填，提示用户手动选择
+              cn.validateEnable(cn.models.value)
+              currentState.activeModule = cnKey
+              return
+            }
+          }
+          if (!cn.validateEnable(cn.models.value)) return
         }
-        if (enabled && !cn.validateEnable(cn.models.value)) return
         if (currentState.controlNets[key]) currentState.controlNets[key].enabled = enabled
         break
       }

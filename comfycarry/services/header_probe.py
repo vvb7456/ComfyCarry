@@ -20,15 +20,18 @@ HTTP 实现要点 (全部为实测踩坑结果, 缺一即失败, 见 docs/DOWNLO
     其它任何失败 (超时/解析失败/非预期格式/网络错) → ProbeError (调用方落回 MANUAL)
 """
 
-import io
 import logging
-import struct
 
 import requests
 import requests as http_requests  # http_requests 供测试 stub 替换调用对象
 
 from ..utils import parse_safetensors_header
-from .arch_detect import detect_packaging
+from .arch_detect import (
+    GGUF_DIFFUSION_ARCHS,
+    detect_packaging,
+    is_diffusion_gguf,
+    parse_gguf_header_bytes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,31 +108,8 @@ def probe_download_url(url: str, timeout: int = _PROBE_TIMEOUT) -> bytes:
         resp.close()
 
 
-# 复用 arch_detect._detect_arch_gguf 的解析逻辑思路, 但改为接受字节流而非文件路径,
-# 并提取 general.architecture + tensor 名集合供探针判定。
-
-_GGUF_MAGIC = 0x46554747  # "GGUF" little-endian
-
-# ComfyUI-GGUF (city96) loader.py IMG_ARCH_LIST —— 扩散主干架构白名单。
-# 来源: https://github.com/city96/ComfyUI-GGUF/blob/main/loader.py
-#   IMG_ARCH_LIST = {"flux", "sd1", "sdxl", "sd3", "aura", "hidream", "cosmos",
-#                    "ltxv", "hyvid", "wan", "lumina2", "qwen_image"}
-# 与 arch_detect._GGUF_ARCH_MAP 同源 (后者是 Civitai 实测出现的子集)。
-# 本表用完整 city96 列表以覆盖未来可能出现的架构。
-_GGUF_IMG_ARCH_LIST = frozenset({
-    "flux", "sd1", "sdxl", "sd3", "aura", "hidream", "cosmos",
-    "ltxv", "hyvid", "wan", "lumina2", "qwen_image",
-})
-
-# 扩散主干 tensor 名锚点 (正向判据, 命中即判 unet_gguf)。
-# double_blocks / single_blocks / img_in / joint_blocks 这四个是 DiT 系扩散主干
-# 的高度特异命名, 文本编码器不会出现。
-_DIFFUSION_TENSOR_MARKERS = (
-    "double_blocks",
-    "single_blocks",
-    "img_in",
-    "joint_blocks",
-)
+# 与 arch_detect.GGUF_DIFFUSION_ARCHS 同源（单一真相源，不再维护独立副本）
+_GGUF_IMG_ARCH_LIST = GGUF_DIFFUSION_ARCHS
 
 
 class GGUFHeaderInfo:
@@ -137,104 +117,24 @@ class GGUFHeaderInfo:
 
     arch: general.architecture 的值 (无则为 None)
     tensor_names: tensor 名集合 (已剥离 model.diffusion_model. 前缀)
+    shapes: tensor 形状字典 (可选)
     """
 
-    __slots__ = ("arch", "tensor_names")
+    __slots__ = ("arch", "tensor_names", "shapes")
 
-    def __init__(self, arch, tensor_names):
+    def __init__(self, arch, tensor_names, shapes=None):
         self.arch = arch
         self.tensor_names = tensor_names
-
-
-def _gguf_read_string(buf: io.BytesIO) -> str:
-    """读取 GGUF length-prefixed UTF-8 字符串。"""
-    length_bytes = buf.read(8)
-    if len(length_bytes) < 8:
-        raise ValueError("GGUF string length truncated")
-    length = struct.unpack("<Q", length_bytes)[0]
-    if length > 1_000_000:
-        raise ValueError("GGUF string too long")
-    raw = buf.read(length)
-    if len(raw) < length:
-        raise ValueError("GGUF string truncated")
-    return raw.decode("utf-8", errors="replace")
-
-
-def _gguf_skip_value(buf: io.BytesIO, vtype: int) -> None:
-    _FIXED_SIZES = {
-        0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1,
-        10: 8, 11: 8, 12: 8,
-    }
-    if vtype in _FIXED_SIZES:
-        if buf.read(_FIXED_SIZES[vtype]) is None:
-            pass
-    elif vtype == 8:  # STRING
-        _gguf_read_string(buf)
-    elif vtype == 9:  # ARRAY
-        arr_type_bytes = buf.read(4)
-        if len(arr_type_bytes) < 4:
-            raise ValueError("GGUF array type truncated")
-        arr_type = struct.unpack("<I", arr_type_bytes)[0]
-        arr_len_bytes = buf.read(8)
-        if len(arr_len_bytes) < 8:
-            raise ValueError("GGUF array length truncated")
-        arr_len = struct.unpack("<Q", arr_len_bytes)[0]
-        for _ in range(arr_len):
-            _gguf_skip_value(buf, arr_type)
-    else:
-        raise ValueError(f"Unknown GGUF value type: {vtype}")
+        self.shapes = shapes or {}
 
 
 def parse_gguf_header(data: bytes) -> GGUFHeaderInfo | None:
-    """从字节流解析 GGUF 头, 返回 general.architecture + tensor 名集合。
-
-    返回 None 表示非 GGUF 或解析失败 (magic 错 / 字节不足 / 结构损坏)。
-    调用方应将 None 视为「判不出」, 落回 MANUAL。
-    """
-    if len(data) < 4:
+    """复用 arch_detect.parse_gguf_header_bytes 解析 GGUF 字节流。"""
+    parsed = parse_gguf_header_bytes(data, max_tensors=500)
+    if parsed is None:
         return None
-    try:
-        magic = struct.unpack("<I", data[:4])[0]
-        if magic != _GGUF_MAGIC:
-            return None
-        buf = io.BytesIO(data)
-        buf.read(4)  # magic
-        buf.read(4)  # version
-        tensor_count = struct.unpack("<Q", buf.read(8))[0]
-        kv_count = struct.unpack("<Q", buf.read(8))[0]
-
-        arch = None
-        for _ in range(kv_count):
-            key = _gguf_read_string(buf)
-            vtype_bytes = buf.read(4)
-            if len(vtype_bytes) < 4:
-                return None
-            vtype = struct.unpack("<I", vtype_bytes)[0]
-            if key == "general.architecture" and vtype == 8:
-                arch = _gguf_read_string(buf)
-            else:
-                _gguf_skip_value(buf, vtype)
-
-        # 读 tensor info (name + n_dims + dims + type + offset)
-        tensor_names = set()
-        for _ in range(min(tensor_count, 500)):
-            name = _gguf_read_string(buf)
-            n_dims_bytes = buf.read(4)
-            if len(n_dims_bytes) < 4:
-                break
-            n_dims = struct.unpack("<I", n_dims_bytes)[0]
-            # dims (n_dims * 8 bytes) + type (4) + offset (8)
-            skip = n_dims * 8 + 4 + 8
-            if buf.read(skip) is None:
-                pass
-            # 剥离 model.diffusion_model. 前缀 (与 arch_detect._detect_arch_gguf 一致)
-            if name.startswith("model.diffusion_model."):
-                name = name[len("model.diffusion_model."):]
-            tensor_names.add(name)
-
-        return GGUFHeaderInfo(arch=arch, tensor_names=tensor_names)
-    except (ValueError, struct.error):
-        return None
+    keys, shapes, arch = parsed
+    return GGUFHeaderInfo(arch=arch, tensor_names=keys, shapes=shapes)
 
 
 def classify_from_probe(
@@ -287,9 +187,7 @@ def classify_from_probe(
         info = parse_gguf_header(data)
         if info is None:
             return None
-        if info.arch and info.arch in _GGUF_IMG_ARCH_LIST:
-            return "unet_gguf"
-        if any(m in t for m in _DIFFUSION_TENSOR_MARKERS for t in info.tensor_names):
+        if is_diffusion_gguf(info.tensor_names, info.shapes, info.arch):
             return "unet_gguf"
         return "clip_gguf"
 

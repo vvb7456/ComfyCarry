@@ -264,36 +264,3 @@ export function getCnDepGroup(type: string, branch: CnBranch | undefined, model 
   return { title: `generate.controlnet.need_download_${type}`,
     rows: [...(control ? [control] : []), ...cnPreprocessor(type, branch).rows] }
 }
-
-/**
- * CN_FILE_BRANCH — CN 模型文件名 → 所属 branch 映射, 供 CN 面板下拉过滤。
- * 仅含 "已知" CN 主模型 (union → sdxl; pose/canny/depth_dedicated → ilnoob;
- * sd15 专用模型 → sd15)。
- * 检测器 (dwpose / depth_anything_v2) 不在此表 — 它们是辅助节点, 不参与 branch 分家。
- * 用户手动安装的未知文件也不在此表 → 面板走"未知"分支 (列出但排后)。
- */
-export const CN_FILE_BRANCH: Record<string, CnBranch> = (() => {
-  const map: Record<string, CnBranch> = {}
-  for (const [branch, modes] of Object.entries(CN_BRANCH_MODELS)) {
-    for (const row of Object.values(modes)) {
-      for (const file of row.files) map[file.filename] = branch as CnBranch
-    }
-  }
-  map[hfFile(-10000394).filename] = 'qwen_image21'
-  for (const id of [-10000438, -10000439, -10000440]) map[hfFile(id).filename] = 'ilnoob'
-  return map
-})()
-
-/**
- * cnBranchForFile — 给定后端返回的 CN 模型文件名, 查 CN_FILE_BRANCH 返回 branch。
- * 匹配优先级: 精确 basename → endsWith (兼容子目录前缀如 "subdir/union.safetensors")。
- * 未命中返回 null (= 未知文件, 面板走"列出排后"分支)。
- */
-export function cnBranchForFile(filename: string): CnBranch | null {
-  const base = filename.includes('/') ? filename.slice(filename.lastIndexOf('/') + 1) : filename
-  if (CN_FILE_BRANCH[base]) return CN_FILE_BRANCH[base]
-  for (const [fn, br] of Object.entries(CN_FILE_BRANCH)) {
-    if (filename === fn || filename.endsWith('/' + fn)) return br
-  }
-  return null
-}
