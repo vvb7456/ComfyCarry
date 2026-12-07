@@ -101,7 +101,7 @@ export function loadRuntimeEnv(): RuntimeEnv {
     uiToolTimeoutMs: Math.max(1000, Number(process.env.AGENT_UI_TOOL_TIMEOUT_MS || "15000") || 15000),
     uiReconnectGraceMs: Math.max(
       200,
-      Number(process.env.AGENT_UI_RECONNECT_GRACE_MS || "3000") || 3000
+      Number(process.env.AGENT_UI_RECONNECT_GRACE_MS || "7000") || 7000
     ),
     maxToolOutputChars: Math.max(
       1000,

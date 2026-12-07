@@ -62,7 +62,7 @@ export const TAG_PARAMS_DEF: TagParamDef[] = [
   },
 ]
 
-import type { DepGroup } from './modelDepConfigs'
+import { hfFile, type DepGroup } from './modelDepConfigs'
 
 const TAGGER_MODELS = {
   'wd-eva02-large-tagger-v3': {
@@ -70,36 +70,14 @@ const TAGGER_MODELS = {
     label: 'WD EVA02 Large v3',
     hintKey: 'generate.dep.hints.tagger_large',
     sizeText: '~1.2 GB',
-    files: [
-      {
-        filename: 'wd-eva02-large-tagger-v3.onnx',
-        url: 'https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3/resolve/main/model.onnx',
-        directory: '{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models',
-      },
-      {
-        filename: 'wd-eva02-large-tagger-v3.csv',
-        url: 'https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3/resolve/main/selected_tags.csv',
-        directory: '{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models',
-      },
-    ],
+    files: [hfFile(-10000468), hfFile(-10000469)],
   },
   'wd-vit-tagger-v3': {
     id: 'wd-vit-tagger-v3',
     label: 'WD ViT v3',
     hintKey: 'generate.dep.hints.tagger_light',
     sizeText: '~361 MB',
-    files: [
-      {
-        filename: 'wd-vit-tagger-v3.onnx',
-        url: 'https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/model.onnx',
-        directory: '{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models',
-      },
-      {
-        filename: 'wd-vit-tagger-v3.csv',
-        url: 'https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/selected_tags.csv',
-        directory: '{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models',
-      },
-    ],
+    files: [hfFile(-10000470), hfFile(-10000471)],
   },
 }
 

@@ -1235,6 +1235,17 @@ def normalize_target_arch(target_model_type: str) -> str:
     return _TARGET_NORMALIZE.get(key, key)
 
 
+def is_known_target_arch(target_model_type: str) -> bool:
+    """检查目标 model_type 是否在已声明的架构映射表中。"""
+    key = (target_model_type or "").strip().lower()
+    return bool(key) and key in _TARGET_NORMALIZE
+
+
+def list_supported_model_types() -> list[str]:
+    """返回所有受支持的 model_type 架构键（有序）。"""
+    return sorted(_TARGET_NORMALIZE.keys())
+
+
 def check_arch_compatibility(
     item_arch: str,
     target_model_type: str,

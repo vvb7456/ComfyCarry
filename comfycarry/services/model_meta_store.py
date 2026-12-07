@@ -315,6 +315,14 @@ def _configured_roots() -> list[tuple[str, Path, str]]:
     return result
 
 
+def get_configured_roots_by_category() -> dict[str, list[Path]]:
+    """Return canonical configured roots grouped by model category."""
+    grouped: dict[str, list[Path]] = {}
+    for category, root, _storage_type in _configured_roots():
+        grouped.setdefault(category, []).append(root)
+    return grouped
+
+
 def _path_fields(model_path: Path, category: str) -> tuple[str, str]:
     path = model_path.resolve()
     for root_category, root, storage_type in _configured_roots():
@@ -656,7 +664,7 @@ def get_generation_metadata(categories: list[str]) -> dict[tuple[str, str], dict
     placeholders = ", ".join("?" for _ in cats)
     rows = db.fetch_all(
         f"SELECT id, real_path, category, relative_path, storage_type, display_name, "
-        f"architecture, base_model, sha256, trigger_words_json, source_type, "
+        f"architecture, base_model, sha256, trigger_words_json, trigger_sources_json, source_type, "
         f"source_model_id, source_version_id, source_version_name, details_json "
         f"FROM models WHERE category IN ({placeholders}) "
         f"ORDER BY id ASC",
@@ -698,6 +706,7 @@ def get_generation_metadata(categories: list[str]) -> dict[tuple[str, str], dict
             "base_model": row["base_model"] or "",
             "sha256": row["sha256"] or "",
             "trigger_words": json.loads(row["trigger_words_json"]),
+            "trigger_sources": json.loads(row["trigger_sources_json"] or "{}"),
             "source_type": row["source_type"] or "",
             "source_model_id": row["source_model_id"] or "",
             "source_version_id": row["source_version_id"] or "",
@@ -771,9 +780,17 @@ def _queue_auto_enrich(model_id: int, model_path: str) -> None:
     _auto_enrich_executor.submit(_run_auto_enrich, model_id, model_path)
 
 
-def _scan_root(root: Path, category: str, storage_type: str) -> tuple[list[dict[str, Any]], bool]:
+def _scan_root(
+    root: Path,
+    category: str,
+    storage_type: str,
+    *,
+    active_downloads: frozenset[str] = frozenset(),
+) -> tuple[list[dict[str, Any]], bool]:
     if not root.is_dir():
         return [], False
+    from .download_engine import is_incomplete_download
+
     candidates: list[dict[str, Any]] = []
     scan_ok = True
 
@@ -791,6 +808,8 @@ def _scan_root(root: Path, category: str, storage_type: str) -> tuple[list[dict[
                 try:
                     real_path = entry.resolve()
                     if not real_path.is_file() or not _is_under(real_path, root):
+                        continue
+                    if is_incomplete_download(real_path, active_paths=active_downloads):
                         continue
                     stat = real_path.stat()
                 except OSError:
@@ -826,10 +845,13 @@ def reconcile_model_index(*, min_interval: float = 0) -> dict:
 
 def _reconcile_model_index() -> dict:
     """Scan configured model roots and reconcile the SQLite model index."""
+    from .download_engine import get_active_download_paths
+
+    active_downloads = get_active_download_paths()
     candidates: dict[str, dict[str, Any]] = {}
     successful_roots: list[Path] = []
     for category, root, storage_type in _configured_roots():
-        found, ok = _scan_root(root, category, storage_type)
+        found, ok = _scan_root(root, category, storage_type, active_downloads=active_downloads)
         if ok:
             successful_roots.append(root)
         # Roots are visited in canonical priority order, so first real path wins.

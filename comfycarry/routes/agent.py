@@ -1070,8 +1070,8 @@ def _agent_status_fields(st: dict) -> dict:
     return payload
 
 
-@bp.route("/api/agent/health", methods=["GET"])
-def api_agent_health():
+@bp.route("/api/agent/status", methods=["GET"])
+def api_agent_status():
     st = agent_serve.status()
     base = _agent_status_fields(st)
     if not base["running"]:
@@ -1162,8 +1162,8 @@ def api_agent_config_get():
     return jsonify(ok=True, data=get_agent_config(mask_secrets=True))
 
 
-@bp.route("/api/agent/config", methods=["PUT", "PATCH"])
-def api_agent_config_put():
+@bp.route("/api/agent/config", methods=["PATCH"])
+def api_agent_config_patch():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _err("invalid_config", 400)
@@ -1205,15 +1205,15 @@ def api_agent_tools():
     return _proxy_request("/tools", method="GET", timeout=(5.0, 15.0))
 
 
-@bp.route("/api/agent/custom-models", methods=["POST"])
-def api_agent_custom_models():
+@bp.route("/api/agent/custom-models/fetch", methods=["POST"])
+def api_agent_custom_models_fetch():
     data = request.get_json(silent=True)
     if data is None:
         data = {}
     if not isinstance(data, dict):
         return _err("invalid_config", 400)
     resolved = _resolve_custom_models_payload(data)
-    return _proxy_request("/custom-models", method="POST", json_body=resolved, timeout=(5.0, 20.0))
+    return _proxy_request("/custom-models/fetch", method="POST", json_body=resolved, timeout=(5.0, 20.0))
 
 
 @bp.route("/api/agent/sessions", methods=["GET", "POST"])
@@ -1278,20 +1278,20 @@ def api_agent_session_compact(session_id: str):
     )
 
 
-@bp.route("/api/agent/sessions/<session_id>/queue/clear", methods=["POST"])
+@bp.route("/api/agent/sessions/<session_id>/queue", methods=["DELETE"])
 def api_agent_session_queue_clear(session_id: str):
     return _proxy_request(
-        f"/sessions/{quote(session_id, safe='')}/queue/clear",
-        method="POST",
+        f"/sessions/{quote(session_id, safe='')}/queue",
+        method="DELETE",
         timeout=(5.0, 15.0),
     )
 
 
-@bp.route("/api/agent/sessions/<session_id>/queue/<item_id>/remove", methods=["POST"])
+@bp.route("/api/agent/sessions/<session_id>/queue/<item_id>", methods=["DELETE"])
 def api_agent_session_queue_remove(session_id: str, item_id: str):
     return _proxy_request(
-        f"/sessions/{quote(session_id, safe='')}/queue/{quote(item_id, safe='')}/remove",
-        method="POST",
+        f"/sessions/{quote(session_id, safe='')}/queue/{quote(item_id, safe='')}",
+        method="DELETE",
         timeout=(5.0, 15.0),
     )
 
@@ -1362,8 +1362,124 @@ _ATTACHMENT_SAFE_EXT_RE = re.compile(r"^\.[a-z0-9]{1,12}$")
 _ATTACHMENT_FORCE_DOWNLOAD_EXTS = {".html", ".htm", ".xhtml", ".svg"}
 
 
+_AGENT_MD_MAX_BYTES = 16 * 1024
+_USER_SKILL_FILE_MAX_BYTES = 64 * 1024
+_USER_SKILLS_TOTAL_MAX_BYTES = 512 * 1024
+_USER_SKILL_KEY_RE = re.compile(
+    r"^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md|[A-Za-z0-9][A-Za-z0-9._-]{0,63}/SKILL\.md)$"
+)
+
+
+def _agent_data_dir() -> Path:
+    return (cfg.WORKSPACE_ROOT / ".Pi_Agent").resolve()
+
+
+def read_user_agents_md() -> str:
+    """读取用户级 .Pi_Agent/AGENTS.md（与 agent/src/agents-md.ts 保持一致）。"""
+    target = _agent_data_dir() / "AGENTS.md"
+    if not target.is_file():
+        return ""
+    try:
+        raw = target.read_bytes()
+        if len(raw) > _AGENT_MD_MAX_BYTES:
+            return ""
+        return raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    except OSError:
+        return ""
+
+
+def write_user_agents_md(content: str) -> None:
+    """原子写入或清空用户级 .Pi_Agent/AGENTS.md。"""
+    if not isinstance(content, str):
+        raise ValueError("AGENTS.md content must be a string")
+    normalized = content.replace("\r\n", "\n")
+    encoded = normalized.encode("utf-8")
+    if len(encoded) > _AGENT_MD_MAX_BYTES:
+        raise ValueError(f"AGENTS.md exceeds {_AGENT_MD_MAX_BYTES // 1024} KB limit")
+    data_dir = _agent_data_dir()
+    target = data_dir / "AGENTS.md"
+    if not normalized.strip():
+        if target.exists():
+            target.unlink()
+        return
+    data_dir.mkdir(parents=True, exist_ok=True)
+    tmp = data_dir / f".AGENTS.md.{uuid.uuid4().hex[:8]}.tmp"
+    tmp.write_bytes(encoded)
+    os.replace(tmp, target)
+
+
+def export_user_agent_skills() -> dict[str, str]:
+    """按 agent/src/skills.ts 目录约定导出 .Pi_Agent/skills/ 下的用户自定义技能。"""
+    skills_dir = _agent_data_dir() / "skills"
+    if not skills_dir.is_dir():
+        return {}
+    exported: dict[str, str] = {}
+    total_bytes = 0
+    try:
+        entries = sorted(skills_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return {}
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        rel_key = ""
+        target: Path | None = None
+        if entry.is_file() and entry.name.lower().endswith(".md"):
+            rel_key = entry.name
+            target = entry
+        elif entry.is_dir():
+            cand = entry / "SKILL.md"
+            if cand.is_file():
+                rel_key = f"{entry.name}/SKILL.md"
+                target = cand
+        if not target or not _USER_SKILL_KEY_RE.match(rel_key):
+            continue
+        try:
+            raw = target.read_bytes()
+        except OSError:
+            continue
+        if len(raw) == 0 or len(raw) > _USER_SKILL_FILE_MAX_BYTES:
+            continue
+        if total_bytes + len(raw) > _USER_SKILLS_TOTAL_MAX_BYTES:
+            break
+        exported[rel_key] = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        total_bytes += len(raw)
+    return exported
+
+
+def import_user_agent_skills(skills_map: dict) -> int:
+    """安全校验并原子写入用户自定义技能目录 .Pi_Agent/skills/。"""
+    if not isinstance(skills_map, dict):
+        raise ValueError("agent_skills must be an object")
+    validated: list[tuple[str, bytes]] = []
+    total_bytes = 0
+    for rel_key, content in skills_map.items():
+        if not isinstance(rel_key, str) or not _USER_SKILL_KEY_RE.match(rel_key):
+            raise ValueError(f"invalid skill path: {rel_key}")
+        if not isinstance(content, str):
+            raise ValueError(f"skill content must be a string: {rel_key}")
+        encoded = content.replace("\r\n", "\n").encode("utf-8")
+        if len(encoded) == 0 or len(encoded) > _USER_SKILL_FILE_MAX_BYTES:
+            raise ValueError(f"skill size out of bounds: {rel_key}")
+        total_bytes += len(encoded)
+        if total_bytes > _USER_SKILLS_TOTAL_MAX_BYTES:
+            raise ValueError("agent_skills exceeds total size limit")
+        validated.append((rel_key, encoded))
+
+    skills_dir = _agent_data_dir() / "skills"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    for rel_key, encoded in validated:
+        target = (skills_dir / rel_key).resolve()
+        target.relative_to(skills_dir.resolve())
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / f".{target.name}.{uuid.uuid4().hex[:8]}.tmp"
+        tmp.write_bytes(encoded)
+        os.replace(tmp, target)
+    return len(validated)
+
+
 def _agent_attachments_dir() -> Path:
-    d = (cfg.WORKSPACE_ROOT / ".Pi_Agent" / "attachments").resolve()
+    d = (_agent_data_dir() / "attachments").resolve()
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -1403,9 +1519,9 @@ def api_agent_attachments_upload():
 
     raw = file.read(_ATTACHMENT_MAX_BYTES + 1)
     if len(raw) == 0:
-        return jsonify(ok=False, error="Empty attachment file"), 400
+        return _err("empty_attachment", 400)
     if len(raw) > _ATTACHMENT_MAX_BYTES:
-        return jsonify(ok=False, error="Attachment exceeds 50 MB limit"), 413
+        return _err("attachment_too_large", 413)
 
     width = None
     height = None
@@ -1432,7 +1548,7 @@ def api_agent_attachments_upload():
                 elif fmt == "GIF":
                     ext, mime = ".gif", "image/gif"
         except Exception:
-            return jsonify(ok=False, error="Invalid or corrupted image file"), 400
+            return _err("invalid_image", 400)
     else:
         ext = _safe_attachment_ext(orig_name, mime)
 
@@ -1457,7 +1573,7 @@ def api_agent_attachments_upload():
 def api_agent_attachments_get(filename: str):
     target = _resolve_attachment_file(filename)
     if target is None or not target.is_file():
-        return jsonify(ok=False, error="Attachment not found"), 404
+        return _err("attachment_not_found", 404)
     as_att = target.suffix.lower() in _ATTACHMENT_FORCE_DOWNLOAD_EXTS
     resp = send_file(target, max_age=86400, as_attachment=as_att)
     resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -1468,7 +1584,7 @@ def api_agent_attachments_get(filename: str):
 def api_agent_attachments_copy_to_input(filename: str):
     src = _resolve_attachment_file(filename)
     if src is None or not src.is_file():
-        return jsonify(ok=False, error="Attachment not found"), 404
+        return _err("attachment_not_found", 404)
 
     input_dir = Path(cfg.COMFYUI_DIR) / "input"
     input_dir.mkdir(parents=True, exist_ok=True)

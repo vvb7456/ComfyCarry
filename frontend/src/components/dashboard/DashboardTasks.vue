@@ -46,7 +46,7 @@ function formatDlSize(completed?: number, total?: number): string {
         <h2 class="dash-section-title">{{ t('dashboard.current.title') }}</h2>
         <router-link
           v-if="execState || activeDownloads.length > 0"
-          to="/generate/image?panel=queue"
+          to="/generate?panel=queue"
           class="dash-section-action"
         >
           <span class="dash-section-action__text">{{ t('dashboard.actions.view_all') }}</span>

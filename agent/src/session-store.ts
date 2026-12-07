@@ -181,10 +181,10 @@ export function formatAttachmentPromptLines(
       const pathPart = ` | path=${absPath}`;
       const mimePart = ` | mime=${mime}`;
       if (isImageAttachmentMeta(a)) {
-        return `[Uploaded attachment: ${a.filename}${dims}${orig}${pathPart}${mimePart} | use gen_view_media(filename="${a.filename}", type="attachment") to inspect; to use it in ComfyUI generation/ControlNet/interrogate/preprocess, first copy it into input/ via gen_input_media(action="copy_to_input", source_type="attachment", filename="${a.filename}")]`;
+        return `[Uploaded attachment: ${a.filename}${dims}${orig}${pathPart}${mimePart} | use view_media(filename="${a.filename}", source="attachment") to inspect, gen_media(action="read_metadata", source="attachment", filename="${a.filename}") to read embedded prompt/parameters, or gen_media(action="copy_to_input", source="attachment", filename="${a.filename}") before using it in ComfyUI]`;
       }
       if (isVideoAttachmentMeta(a)) {
-        return `[Uploaded attachment: ${a.filename}${sizePart}${orig}${pathPart}${mimePart} | use gen_view_media(filename="${a.filename}", type="attachment", is_video=true) to preview frames; to use it in ComfyUI, copy it into input/ via gen_input_media(action="copy_to_input", source_type="attachment", filename="${a.filename}")]`;
+        return `[Uploaded attachment: ${a.filename}${sizePart}${orig}${pathPart}${mimePart} | use view_media(filename="${a.filename}", source="attachment") to preview sampled frames; to use it in ComfyUI, copy it into input/ via gen_media(action="copy_to_input", source="attachment", filename="${a.filename}")]`;
       }
       return `[Uploaded attachment: ${a.filename}${sizePart}${orig}${pathPart}${mimePart}]`;
     })

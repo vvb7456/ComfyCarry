@@ -108,7 +108,7 @@ const heroSubtitle = computed(() => {
 
       <div class="dash-hero__actions">
         <template v-if="dashboardState === 'ready'">
-          <BaseButton variant="primary" class="dash-btn--pill" @click="router.push('/generate/image')">
+          <BaseButton variant="primary" class="dash-btn--pill" @click="router.push('/generate')">
             <MsIcon name="auto_awesome" />
             {{ t('dashboard.actions.start_generate') }}
           </BaseButton>
@@ -129,7 +129,7 @@ const heroSubtitle = computed(() => {
           <BaseButton
             variant="primary"
             class="dash-btn--pill"
-            @click="router.push({ path: '/generate/image', query: { panel: 'queue' } })"
+            @click="router.push({ path: '/generate', query: { panel: 'queue' } })"
           >
             <MsIcon name="auto_awesome" />
             {{ t('dashboard.actions.view_progress') }}

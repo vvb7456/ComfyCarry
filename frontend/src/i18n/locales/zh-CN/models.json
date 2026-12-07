@@ -231,7 +231,8 @@
     "search_timeout": "CivitAI 搜索服务响应超时，请稍后重试",
     "search_unavailable": "CivitAI 搜索服务不可用：{detail}",
     "civitai_key_required": "尚未配置 CivitAI API Key，请先在 CivitAI 设置中填写",
-    "dl_civitai_key_required": "尚未配置 CivitAI API Key，请先在 CivitAI 设置中填写"
+    "dl_civitai_key_required": "尚未配置 CivitAI API Key，请先在 CivitAI 设置中填写",
+    "path_is_root": "不能直接保存到 {root} 根目录"
   },
   "msg": {
     "dl_already_exists": "文件已存在：{filename}",

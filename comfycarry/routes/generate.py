@@ -185,6 +185,7 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
                "checkpoints": [], "loras": [],
                "unets": [], "clips": [], "vaes": [],
                "checkpoint_previews": {}, "lora_previews": {}, "lora_triggers": {},
+               "lora_trigger_meta": {},
                "lora_info": {}, "checkpoint_info": {},
                "checkpoint_archs": {}, "lora_archs": {},
                "unet_previews": {}, "clip_previews": {}, "vae_previews": {},
@@ -232,14 +233,44 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
         logger.warning("[generate] ComfyUI 未运行，返回内置默认选项")
         return DEFAULT
 
+    from ..services.download_engine import get_active_download_paths, is_incomplete_download
+    from ..services.model_meta_store import get_configured_roots_by_category, get_generation_metadata
+
+    active_downloads = get_active_download_paths()
+    roots_by_cat = get_configured_roots_by_category()
+
+    def _filter_ready_models(names: list, categories: tuple[str, ...]) -> list[str]:
+        if not isinstance(names, list):
+            return []
+        roots = [root for cat in categories for root in roots_by_cat.get(cat, ())]
+        if not roots:
+            return list(names)
+        ready: list[str] = []
+        for name in names:
+            if not isinstance(name, str):
+                continue
+            saw_incomplete = False
+            found_complete = False
+            for root in roots:
+                candidate = root / name
+                if is_incomplete_download(candidate, active_paths=active_downloads):
+                    saw_incomplete = True
+                    continue
+                if candidate.is_file():
+                    found_complete = True
+                    break
+            if found_complete or not saw_incomplete:
+                ready.append(name)
+        return ready
+
     result = {
         "samplers":    samplers   if isinstance(samplers, list)    else DEFAULT_SAMPLERS,
         "schedulers":  schedulers if isinstance(schedulers, list)  else DEFAULT_SCHEDULERS,
-        "checkpoints": checkpoints if isinstance(checkpoints, list) else [],
-        "loras":       loras       if isinstance(loras, list)       else [],
-        "unets":       unets       if isinstance(unets, list)       else [],
-        "clips":       clips       if isinstance(clips, list)       else [],
-        "vaes":        vaes        if isinstance(vaes, list)        else [],
+        "checkpoints": _filter_ready_models(checkpoints, ("checkpoints",)),
+        "loras":       _filter_ready_models(loras, ("loras",)),
+        "unets":       _filter_ready_models(unets, ("diffusion_models", "unet")),
+        "clips":       _filter_ready_models(clips, ("text_encoders", "clip")),
+        "vaes":        _filter_ready_models(vaes, ("vae",)),
     }
 
     ckpt_list = result["checkpoints"]
@@ -247,7 +278,6 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
     unet_list = result["unets"]
     clip_list = result["clips"]
     vae_list = result["vaes"]
-    from ..services.model_meta_store import get_generation_metadata
     metadata = get_generation_metadata([
         "checkpoints", "loras", "diffusion_models", "text_encoders", "vae",
         "controlnet", "model_patches",
@@ -276,6 +306,17 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
         name: ", ".join(row.get("trigger_words") or [])
         for name, row in lora_rows.items()
         if row.get("trigger_words")
+    }
+    result["lora_trigger_meta"] = {
+        name: {
+            "words": words,
+            "sources": [
+                src for src, items in (row.get("trigger_sources") or {}).items()
+                if items
+            ],
+        }
+        for name, row in lora_rows.items()
+        if (words := row.get("trigger_words") or [])
     }
     result["lora_info"] = {
         name: _generate_info(row) for name, row in lora_rows.items()
@@ -310,8 +351,12 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
         name: _generate_info(row) for name, row in unet_rows.items()
     }
 
-    cn_loader_list = _get_combo_list("ControlNetLoader", "control_net_name")
-    mp_raw_list = _get_combo_list("ModelPatchLoader", "name")
+    cn_loader_list = _filter_ready_models(
+        _get_combo_list("ControlNetLoader", "control_net_name"), ("controlnet",),
+    )
+    mp_raw_list = _filter_ready_models(
+        _get_combo_list("ModelPatchLoader", "name"), ("model_patches",),
+    )
     mp_loader_list = []
     for name in mp_raw_list:
         row = metadata.get(("model_patches", name)) or {}
@@ -352,15 +397,20 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
     if os.path.isdir(seedvr2_dir):
         for fn in sorted(os.listdir(seedvr2_dir)):
             if fn.endswith(".safetensors") and fn != "ema_vae_fp16.safetensors":
-                svr_models.append(fn)
+                if not is_incomplete_download(os.path.join(seedvr2_dir, fn), active_paths=active_downloads):
+                    svr_models.append(fn)
     result["seedvr2_models"] = svr_models
 
     # ── AuraSR 是否已装 (照 seedvr2_models 成例扫磁盘; 它是固定两文件, 故报布尔)
     # 放大面板据此禁用未安装那一侧的引擎切换。
     aura_dir = os.path.join(COMFYUI_DIR, "models", "Aura-SR")
+    aura_model = os.path.join(aura_dir, "model.safetensors")
+    aura_config = os.path.join(aura_dir, "config.json")
     result["aurasr_installed"] = (
-        os.path.isfile(os.path.join(aura_dir, "model.safetensors"))
-        and os.path.isfile(os.path.join(aura_dir, "config.json"))
+        os.path.isfile(aura_model)
+        and os.path.isfile(aura_config)
+        and not is_incomplete_download(aura_model, active_paths=active_downloads)
+        and not is_incomplete_download(aura_config, active_paths=active_downloads)
     )
 
     bbox_dir = os.path.join(COMFYUI_DIR, "models", "ultralytics", "bbox")
@@ -368,7 +418,8 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
     if os.path.isdir(bbox_dir):
         for fn in sorted(os.listdir(bbox_dir)):
             if fn.endswith(".pt"):
-                bbox_models.append(fn)
+                if not is_incomplete_download(os.path.join(bbox_dir, fn), active_paths=active_downloads):
+                    bbox_models.append(fn)
     result["ultralytics_bbox_models"] = bbox_models
 
     sams_dir = os.path.join(COMFYUI_DIR, "models", "sams")
@@ -376,7 +427,8 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
     if os.path.isdir(sams_dir):
         for fn in sorted(os.listdir(sams_dir)):
             if fn.endswith((".pth", ".pt", ".safetensors")):
-                sam_models.append(fn)
+                if not is_incomplete_download(os.path.join(sams_dir, fn), active_paths=active_downloads):
+                    sam_models.append(fn)
     result["sam_models"] = sam_models
 
     from ..services.arch_detect import get_arch_compat_rules
@@ -440,8 +492,17 @@ def _filter_options_by_model_type(options: dict, model_type: str) -> dict:
 
 @bp.route("/api/generate/options")
 def api_generate_options():
-    opts = _fetch_generate_options(force_refresh=request.args.get("refresh") == "1")
     model_type = (request.args.get("model_type") or "").strip()
+    if model_type:
+        from ..services.arch_detect import is_known_target_arch, list_supported_model_types
+        if not is_known_target_arch(model_type):
+            return _err(
+                "invalid_model_type",
+                400,
+                model_type=model_type,
+                _extra={"supported_model_types": list_supported_model_types()},
+            )
+    opts = _fetch_generate_options(force_refresh=request.args.get("refresh") == "1")
     if model_type:
         opts = _filter_options_by_model_type(opts, model_type)
     return jsonify(opts)
@@ -764,6 +825,110 @@ def api_generate_input_images():
     return jsonify({"images": images})
 
 
+def _resolve_media_root(dir_name: str):
+    from pathlib import Path
+    if dir_name == "output":
+        return get_comfyui_output_dir()
+    if dir_name == "input":
+        return (Path(COMFYUI_DIR) / "input").resolve()
+    if dir_name == "temp":
+        return (Path(COMFYUI_DIR) / "temp").resolve()
+    if dir_name == "attachment":
+        from ..config import WORKSPACE_ROOT
+        return (WORKSPACE_ROOT / ".Pi_Agent" / "attachments").resolve()
+    return None
+
+
+@bp.route("/api/generate/media")
+def api_generate_media_list():
+    from ..services.media_metadata import list_media_files
+
+    dir_name = (request.args.get("dir") or "output").strip().lower()
+    if dir_name not in ("output", "input"):
+        return _err("invalid_param", 400, detail=f"Invalid dir: {dir_name} (expected 'output' or 'input')")
+    root = _resolve_media_root(dir_name)
+    subfolder = (request.args.get("subfolder") or "").strip()
+    media_type = (request.args.get("media_type") or "all").strip().lower()
+    if media_type not in ("all", "image", "video"):
+        return _err("invalid_param", 400, detail=f"Invalid media_type: {media_type} (expected 'all', 'image', or 'video')")
+    query = (request.args.get("q") or "").strip()
+    try:
+        limit = int(request.args.get("limit", 30))
+        offset = int(request.args.get("offset", 0))
+    except (TypeError, ValueError):
+        return _err("invalid_param", 400)
+
+    try:
+        data = list_media_files(
+            root,
+            dir_name=dir_name,
+            subfolder=subfolder,
+            media_type=media_type,
+            query=query,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError:
+        return _err("invalid_file", 400)
+    return jsonify(data)
+
+
+@bp.route("/api/generate/media/metadata")
+def api_generate_media_metadata():
+    from ..services.media_metadata import extract_image_metadata, resolve_safe_path
+
+    source_type = (request.args.get("type") or "output").strip().lower()
+    if source_type not in ("output", "input", "temp", "attachment"):
+        return _err("invalid_param", 400, detail=f"Invalid type: {source_type} (expected output|input|temp|attachment)")
+    filename = (request.args.get("filename") or "").strip()
+    subfolder = (request.args.get("subfolder") or "").strip()
+    if not filename:
+        return _err("missing_param", 400, param="filename")
+    rel_path = f"{subfolder.strip('/')}/{filename}" if subfolder and "/" not in filename else filename
+    if source_type == "attachment" and "/" in rel_path.strip("/"):
+        return _err("invalid_file", 400)
+
+    root = _resolve_media_root(source_type)
+    target = resolve_safe_path(root, rel_path)
+    if target is None or target == root.resolve():
+        return _err("invalid_file", 400)
+    if not target.is_file():
+        return _err("file_not_found", 404, name=rel_path)
+
+    include_workflow = (request.args.get("include_workflow") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        meta = extract_image_metadata(
+            target,
+            source_type=source_type,
+            rel_path=target.relative_to(root.resolve()).as_posix(),
+            include_workflow=include_workflow,
+        )
+    except ValueError as exc:
+        return _err("invalid_param", 400, detail=str(exc))
+    return jsonify(meta)
+
+
+@bp.route("/api/generate/media/batch-delete", methods=["POST"])
+def api_generate_media_batch_delete():
+    from ..services.media_metadata import delete_media_files
+
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return _err("invalid_param", 400)
+    dir_name = str(body.get("dir") or "output").strip().lower()
+    if dir_name not in ("output", "input"):
+        return _err("invalid_param", 400, detail=f"Invalid dir: {dir_name} (expected 'output' or 'input')")
+    paths = body.get("paths")
+    if not isinstance(paths, list) or len(paths) == 0:
+        return _err("invalid_param", 400, detail="paths must be a non-empty list of relative file paths")
+    if len(paths) > 100:
+        return _err("invalid_param", 400, detail="At most 100 files can be deleted per request")
+
+    root = _resolve_media_root(dir_name)
+    res = delete_media_files(root, paths)
+    return jsonify({"ok": len(res["errors"]) == 0, "dir": dir_name, **res})
+
+
 @bp.route("/api/generate/input-image-preview")
 def api_generate_input_image_preview():
     from flask import send_from_directory
@@ -892,10 +1057,9 @@ def api_generate_background_start():
 @bp.route("/api/generate/background/stop", methods=["POST"])
 def api_generate_background_stop():
     """停止 + interrupt + 清残留队列 → 状态对象。幂等"""
-    from ..services.background_run import stop_session
-    stop_session()
-    from ..services.background_run import snapshot_status
-    return jsonify(snapshot_status())
+    from ..services.background_run import stop_session, snapshot_status
+    stopped_comfyui = stop_session()
+    return jsonify({**snapshot_status(), "stopped_comfyui": stopped_comfyui})
 
 
 @bp.route("/api/generate/background", methods=["GET"])
@@ -1057,14 +1221,19 @@ def api_generate_interrogate_result():
 
 @bp.route("/api/generate/embeddings")
 def api_generate_embeddings():
+    from ..services.download_engine import get_active_download_paths, is_incomplete_download
+
+    active_downloads = get_active_download_paths()
     emb_dir = os.path.join(COMFYUI_DIR, "models", "embeddings")
     embeddings = []
     if os.path.isdir(emb_dir):
         for root, _dirs, files in os.walk(emb_dir):
             for f in sorted(files):
                 if f.endswith((".safetensors", ".pt", ".bin", ".ckpt")):
-                    name = os.path.splitext(f)[0]
                     fpath = os.path.join(root, f)
+                    if is_incomplete_download(fpath, active_paths=active_downloads):
+                        continue
+                    name = os.path.splitext(f)[0]
                     rel = os.path.relpath(fpath, emb_dir)
                     embeddings.append({
                         "name": name,

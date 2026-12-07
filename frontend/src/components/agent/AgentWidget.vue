@@ -55,7 +55,30 @@ const confirmDockRef = ref<InstanceType<typeof AgentConfirmDock> | null>(null)
 const questionDockRef = ref<InstanceType<typeof AgentQuestionDock> | null>(null)
 
 const interacting = ref(false)
+const dragging = ref(false)
+const activeResizeDir = ref<ResizeDir | null>(null)
 const morphing = ref(false)
+
+const RESIZE_CURSORS: Record<ResizeDir, string> = {
+  n: 'ns-resize',
+  s: 'ns-resize',
+  e: 'ew-resize',
+  w: 'ew-resize',
+  ne: 'nesw-resize',
+  sw: 'nesw-resize',
+  nw: 'nwse-resize',
+  se: 'nwse-resize',
+}
+
+function lockInteractionCursor(cursor: string) {
+  document.documentElement.style.setProperty('--agent-drag-cursor', cursor)
+  document.documentElement.classList.add('agent-widget-noselect', 'agent-widget-cursor-lock')
+}
+
+function unlockInteractionCursor() {
+  document.documentElement.classList.remove('agent-widget-noselect', 'agent-widget-cursor-lock')
+  document.documentElement.style.removeProperty('--agent-drag-cursor')
+}
 let morphTimer: ReturnType<typeof setTimeout> | null = null
 let animRaf1: number | null = null
 let animRaf2: number | null = null
@@ -467,10 +490,12 @@ function onHeaderPointerDown(event: PointerEvent) {
     moved: false,
   }
   interacting.value = true
+  dragging.value = true
   document.documentElement.classList.add('agent-widget-noselect')
   window.addEventListener('pointermove', onDragMove)
   window.addEventListener('pointerup', onDragEnd)
   window.addEventListener('pointercancel', onDragEnd)
+  window.addEventListener('blur', onDragBlur)
 }
 
 function onDragMove(event: PointerEvent) {
@@ -478,7 +503,10 @@ function onDragMove(event: PointerEvent) {
   const dx = event.clientX - dragState.startX
   const dy = event.clientY - dragState.startY
   if (!dragState.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return
-  dragState.moved = true
+  if (!dragState.moved) {
+    dragState.moved = true
+    lockInteractionCursor('grabbing')
+  }
 
   geom.value = clampRect({
     left: dragState.origLeft + dx,
@@ -489,18 +517,29 @@ function onDragMove(event: PointerEvent) {
   })
 }
 
-function onDragEnd(event: PointerEvent) {
-  if (!dragState || event.pointerId !== dragState.pointerId) return
+function finishDrag() {
+  if (!dragState) return
   const moved = dragState.moved
   dragState = null
   interacting.value = false
-  document.documentElement.classList.remove('agent-widget-noselect')
+  dragging.value = false
+  unlockInteractionCursor()
   window.removeEventListener('pointermove', onDragMove)
   window.removeEventListener('pointerup', onDragEnd)
   window.removeEventListener('pointercancel', onDragEnd)
+  window.removeEventListener('blur', onDragBlur)
   if (moved) {
     saveGeometry(geom.value)
   }
+}
+
+function onDragEnd(event: PointerEvent) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return
+  finishDrag()
+}
+
+function onDragBlur() {
+  finishDrag()
 }
 
 function onHeaderDblClick(event: MouseEvent) {
@@ -520,6 +559,7 @@ let resizeState: {
   origTop: number
   origW: number
   origH: number
+  handleEl: HTMLElement | null
 } | null = null
 
 function onResizePointerDown(dir: ResizeDir, event: PointerEvent) {
@@ -538,6 +578,15 @@ function onResizePointerDown(dir: ResizeDir, event: PointerEvent) {
     morphTimer = null
   }
 
+  const handleEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  if (event.isTrusted && handleEl?.setPointerCapture) {
+    try {
+      handleEl.setPointerCapture(event.pointerId)
+    } catch {
+      // ignore synthetic events
+    }
+  }
+
   resizeState = {
     dir,
     pointerId: event.pointerId,
@@ -547,12 +596,15 @@ function onResizePointerDown(dir: ResizeDir, event: PointerEvent) {
     origTop: rect.top,
     origW: rect.width,
     origH: rect.height,
+    handleEl,
   }
   interacting.value = true
-  document.documentElement.classList.add('agent-widget-noselect')
+  activeResizeDir.value = dir
+  lockInteractionCursor(RESIZE_CURSORS[dir])
   window.addEventListener('pointermove', onResizeMove)
   window.addEventListener('pointerup', onResizeEnd)
   window.addEventListener('pointercancel', onResizeEnd)
+  window.addEventListener('blur', onResizeBlur)
 }
 
 function onResizeMove(event: PointerEvent) {
@@ -597,16 +649,35 @@ function onResizeMove(event: PointerEvent) {
   }
 }
 
-function onResizeEnd(event: PointerEvent) {
-  if (!resizeState || event.pointerId !== resizeState.pointerId) return
+function finishResize() {
+  if (!resizeState) return
+  const session = resizeState
   resizeState = null
+  if (session.handleEl?.hasPointerCapture?.(session.pointerId)) {
+    try {
+      session.handleEl.releasePointerCapture(session.pointerId)
+    } catch {
+      // ignore if already released
+    }
+  }
   interacting.value = false
-  document.documentElement.classList.remove('agent-widget-noselect')
+  activeResizeDir.value = null
+  unlockInteractionCursor()
   window.removeEventListener('pointermove', onResizeMove)
   window.removeEventListener('pointerup', onResizeEnd)
   window.removeEventListener('pointercancel', onResizeEnd)
+  window.removeEventListener('blur', onResizeBlur)
   fixedFrameSize.value = { width: geom.value.width, height: geom.value.height }
   saveGeometry(geom.value)
+}
+
+function onResizeEnd(event: PointerEvent) {
+  if (!resizeState || event.pointerId !== resizeState.pointerId) return
+  finishResize()
+}
+
+function onResizeBlur() {
+  finishResize()
 }
 
 // ── Workspace Actions ───────────────────────────────────────
@@ -822,6 +893,7 @@ watch(
       title: isReviewOnly ? t('agent.shell.review_tab') : t('agent.shell.files_tab'),
       icon: (isReviewOnly ? 'edit_note' : 'description') as IconName,
       badge: tabCount,
+      defaultWidth: 480,
       order: 10,
       visible: !unconfigured,
     }
@@ -835,6 +907,7 @@ watch(
       id: 'branch' as const,
       title: t('agent.shell.branch_tab'),
       icon: 'account_tree' as IconName,
+      defaultWidth: 380,
       order: 20,
       visible: !unconfigured && Boolean(activeSessionId),
     }
@@ -899,10 +972,12 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onDragMove)
   window.removeEventListener('pointerup', onDragEnd)
   window.removeEventListener('pointercancel', onDragEnd)
+  window.removeEventListener('blur', onDragBlur)
   window.removeEventListener('pointermove', onResizeMove)
   window.removeEventListener('pointerup', onResizeEnd)
   window.removeEventListener('pointercancel', onResizeEnd)
-  document.documentElement.classList.remove('agent-widget-noselect')
+  window.removeEventListener('blur', onResizeBlur)
+  unlockInteractionCursor()
   cancelPendingAnimFrames()
   if (morphTimer) clearTimeout(morphTimer)
   if (bodyLocked) {
@@ -924,6 +999,8 @@ onBeforeUnmount(() => {
         'is-open': agentStore.open,
         'is-mobile': isMobile,
         'is-interacting': interacting,
+        'is-dragging': dragging,
+        'is-resizing': activeResizeDir !== null,
         'is-morphing': morphing,
         'is-running': agentStore.hasAnyRunning,
       }"
@@ -1080,13 +1157,18 @@ onBeforeUnmount(() => {
         </span>
       </button>
 
-      <!-- Desktop 8-direction resize handles (z-index: 30, strictly 10 < 20 < 30 < 40 < 50) -->
+      <!-- Desktop 8-direction resize handles (z-index: 30 edges / 32 corners, strictly 10 < 20 < 30..32 < 40 < 50) -->
       <template v-if="agentStore.open && !isMobile">
         <div
           v-for="dir in RESIZE_DIRS"
           :key="dir"
           class="resize-handle"
-          :class="`resize-handle--${dir}`"
+          :class="[
+            `resize-handle--${dir}`,
+            dir.length === 2 ? 'resize-handle--corner' : 'resize-handle--edge',
+            { 'is-active': activeResizeDir === dir },
+          ]"
+          aria-hidden="true"
           @pointerdown="onResizePointerDown(dir, $event)"
         />
       </template>
@@ -1170,12 +1252,8 @@ onBeforeUnmount(() => {
 }
 
 .agent-widget.is-open .agent-surface {
-  background: var(--bg2);
-  border-color: color-mix(in srgb, var(--bd) 85%, transparent);
-}
-
-:global([data-theme="light"]) .agent-widget.is-open .agent-surface {
-  background: var(--bg3);
+  background: var(--read-bg);
+  border-color: color-mix(in srgb, var(--read-bd) 92%, transparent);
 }
 
 .agent-widget.is-mobile.is-open .agent-surface {
@@ -1190,14 +1268,10 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--bg2);
-  color: var(--t1);
+  background: var(--read-bg);
+  color: var(--read-fg);
   opacity: 0;
   transition: opacity .14s ease;
-}
-
-:global([data-theme="light"]) .agent-panel {
-  background: var(--bg3);
 }
 
 .agent-widget.is-open .agent-panel {
@@ -1218,8 +1292,15 @@ onBeforeUnmount(() => {
   top: 0;
 }
 
-.agent-widget.is-interacting :deep(.shell-header.is-draggable),
-.agent-widget.is-interacting :deep(.sidebar-header.is-draggable) {
+/* Concentric horizontal clearance inside the 16px rounded card so corner resize zones never collide with header buttons. */
+.agent-widget:not(.is-mobile) :deep(.shell-header.is-draggable) {
+  padding-left: 10px;
+  padding-right: 10px;
+  touch-action: none;
+}
+
+.agent-widget.is-dragging :deep(.shell-header.is-draggable),
+.agent-widget.is-dragging :deep(.sidebar-header.is-draggable) {
   cursor: grabbing;
 }
 
@@ -1323,21 +1404,127 @@ onBeforeUnmount(() => {
   border-color: var(--bg3);
 }
 
-/* ── 8-direction resize handles (z-index: 30) ── */
+/* ── 8-direction resize handles: outward-biased halo + L-shaped rounded-corner zones (zero dead zones) ── */
 .resize-handle {
   position: absolute;
   z-index: 30;
+  touch-action: none;
 }
 
-.resize-handle--n { top: -5px; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
-.resize-handle--s { bottom: -5px; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
-.resize-handle--e { right: -5px; top: 10px; bottom: 10px; width: 7px; cursor: ew-resize; }
-.resize-handle--w { left: -5px; top: 10px; bottom: 10px; width: 7px; cursor: ew-resize; }
+.resize-handle::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .12s ease, box-shadow .12s ease;
+}
 
-.resize-handle--nw { top: -6px; left: -6px; width: 11px; height: 11px; cursor: nwse-resize; }
-.resize-handle--ne { top: -6px; right: -6px; width: 11px; height: 11px; cursor: nesw-resize; }
-.resize-handle--sw { bottom: -6px; left: -6px; width: 11px; height: 11px; cursor: nesw-resize; }
-.resize-handle--se { bottom: -6px; right: -6px; width: 11px; height: 11px; cursor: nwse-resize; }
+.agent-widget.is-dragging .resize-handle {
+  pointer-events: none;
+}
+
+.agent-widget:not(.is-resizing) .resize-handle:hover::after {
+  opacity: .55;
+}
+
+.resize-handle.is-active::after {
+  opacity: .92;
+}
+
+/* Edges: -10px outside to +6px inside (16px grab band), meeting corner arms seamlessly at 20px. */
+.resize-handle--edge::after {
+  background: var(--ac);
+  border-radius: 2px;
+}
+
+.resize-handle--edge.is-active::after {
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ac) 40%, transparent);
+}
+
+.resize-handle--n { top: -10px; left: 20px; right: 20px; height: 16px; cursor: ns-resize; }
+.resize-handle--n::after { top: 10px; left: 8px; right: 8px; height: 2.5px; }
+
+.resize-handle--s { bottom: -10px; left: 20px; right: 20px; height: 16px; cursor: ns-resize; }
+.resize-handle--s::after { bottom: 10px; left: 8px; right: 8px; height: 2.5px; }
+
+.resize-handle--e { right: -10px; top: 20px; bottom: 20px; width: 16px; cursor: ew-resize; }
+.resize-handle--e::after { right: 10px; top: 8px; bottom: 8px; width: 2.5px; }
+
+.resize-handle--w { left: -10px; top: 20px; bottom: 20px; width: 16px; cursor: ew-resize; }
+.resize-handle--w::after { left: 10px; top: 8px; bottom: 8px; width: 2.5px; }
+
+/*
+ * Corners (32x32 at -12px): L-shaped polygon covering [-12..+20] along both edges and [-12..+10] diagonally
+ * across the 16px border-radius curve while cutting out the inner header-button quadrant (buttons start at 11px, 8px).
+ */
+.resize-handle--corner {
+  z-index: 32;
+  width: 32px;
+  height: 32px;
+}
+
+.resize-handle--corner::after {
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 0 solid var(--ac);
+}
+
+.resize-handle--nw {
+  top: -12px;
+  left: -12px;
+  cursor: nwse-resize;
+  clip-path: polygon(0 0, 32px 0, 32px 18px, 22px 18px, 22px 22px, 18px 22px, 18px 32px, 0 32px);
+}
+.resize-handle--nw::after {
+  top: 12px;
+  left: 12px;
+  border-top-width: 2.5px;
+  border-left-width: 2.5px;
+  border-top-left-radius: 16px;
+}
+
+.resize-handle--ne {
+  top: -12px;
+  right: -12px;
+  cursor: nesw-resize;
+  clip-path: polygon(0 0, 32px 0, 32px 32px, 14px 32px, 14px 22px, 10px 22px, 10px 18px, 0 18px);
+}
+.resize-handle--ne::after {
+  top: 12px;
+  right: 12px;
+  border-top-width: 2.5px;
+  border-right-width: 2.5px;
+  border-top-right-radius: 16px;
+}
+
+.resize-handle--sw {
+  bottom: -12px;
+  left: -12px;
+  cursor: nesw-resize;
+  clip-path: polygon(0 0, 18px 0, 18px 10px, 22px 10px, 22px 14px, 32px 14px, 32px 32px, 0 32px);
+}
+.resize-handle--sw::after {
+  bottom: 12px;
+  left: 12px;
+  border-bottom-width: 2.5px;
+  border-left-width: 2.5px;
+  border-bottom-left-radius: 16px;
+}
+
+.resize-handle--se {
+  bottom: -12px;
+  right: -12px;
+  cursor: nwse-resize;
+  clip-path: polygon(14px 0, 32px 0, 32px 32px, 0 32px, 0 14px, 10px 14px, 10px 10px, 14px 10px);
+}
+.resize-handle--se::after {
+  bottom: 12px;
+  right: 12px;
+  border-bottom-width: 2.5px;
+  border-right-width: 2.5px;
+  border-bottom-right-radius: 16px;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .agent-widget,
@@ -1356,5 +1543,10 @@ onBeforeUnmount(() => {
 .agent-widget-noselect * {
   user-select: none !important;
   -webkit-user-select: none !important;
+}
+
+.agent-widget-cursor-lock,
+.agent-widget-cursor-lock * {
+  cursor: var(--agent-drag-cursor) !important;
 }
 </style>

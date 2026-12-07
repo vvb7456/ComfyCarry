@@ -208,8 +208,8 @@ function handleOpenFromReview(path: string): void {
   height: 100%;
   min-width: 0;
   min-height: 0;
-  background: var(--bg-in);
-  color: var(--t1);
+  background: var(--read-code-bg);
+  color: var(--read-fg);
   overflow: hidden;
 }
 
@@ -220,8 +220,8 @@ function handleOpenFromReview(path: string): void {
   gap: 4px;
   min-height: 36px;
   padding: 0 6px 0 4px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bd) 80%, transparent);
-  background: var(--bg2);
+  border-bottom: 1px solid color-mix(in srgb, var(--read-bd) 85%, transparent);
+  background: var(--read-bg);
   flex-shrink: 0;
 }
 
@@ -267,9 +267,9 @@ function handleOpenFromReview(path: string): void {
 }
 
 .fv-tab.is-active {
-  background: var(--bg-in);
+  background: var(--read-code-bg);
   color: var(--t1);
-  border-color: color-mix(in srgb, var(--bd) 75%, transparent);
+  border-color: color-mix(in srgb, var(--read-bd) 85%, transparent);
 }
 
 .fv-tab.is-preview .fv-tab-title {

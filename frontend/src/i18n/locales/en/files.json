@@ -14,6 +14,8 @@
     "chmod_failed": "chmod failed: {detail}",
     "unsupported_type": "Unsupported file type",
     "permission_denied": "Permission denied",
-    "internal": "Operation failed: {detail}"
+    "internal": "Operation failed: {detail}",
+    "invalid_payload": "Invalid request payload",
+    "too_many_paths": "Too many paths in a single request"
   }
 }

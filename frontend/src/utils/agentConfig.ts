@@ -90,7 +90,7 @@ export function cloneCustomModel(
     reasoning: Boolean(m.reasoning),
     ...(m.context_window ? { context_window: m.context_window } : {}),
     ...(m.max_tokens ? { max_tokens: m.max_tokens } : {}),
-    ...(Array.isArray(m.thinking_levels) && m.thinking_levels.length > 0
+    ...(Array.isArray(m.thinking_levels)
       ? { thinking_levels: [...m.thinking_levels] }
       : {}),
     ...(typeof m.thinking_can_disable === 'boolean'

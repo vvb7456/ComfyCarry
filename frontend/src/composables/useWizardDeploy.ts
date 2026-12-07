@@ -1,6 +1,7 @@
 import { ref, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWizardState } from './useWizardState'
+import { useToast } from './useToast'
 import { apiErrorText } from '@/utils/apiError'
 import { errorMessage } from '@/utils/errorMessage'
 import type { DeployStep, DeployStatus, DeploySSEEvent } from '@/types/wizard'
@@ -25,6 +26,7 @@ let _sseCompleted = false
 
 export function useWizardDeploy() {
   const { t } = useI18n({ useScope: 'global' })
+  const { toast } = useToast()
   const { config, deployState, importedConfig } = useWizardState()
 
   function startElapsedTimer() {
@@ -142,7 +144,8 @@ export function useWizardDeploy() {
 
   async function startDeploy(retryOnly = false): Promise<{ ok: boolean; error?: string }> {
     // Apply imported config to backend at deploy time (deferred from file upload)
-    if (!retryOnly && importedConfig.value) {
+    const isImportedMode = !retryOnly && Boolean(importedConfig.value)
+    if (isImportedMode) {
       try {
         const res = await fetch('/api/settings/import-config', {
           method: 'POST',
@@ -153,16 +156,26 @@ export function useWizardDeploy() {
         if (!d.ok) {
           return { ok: false, error: apiErrorText(d, t('wizard.deploy.start_fail')) }
         }
+        if (Array.isArray(d.errors) && d.errors.length > 0) {
+          toast(d.errors.join('; '), 'warning')
+        }
       } catch (e: unknown) {
         return { ok: false, error: `${t('wizard.deploy.request_fail')} ${errorMessage(e)}` }
       }
     }
 
+    // 导入模式下 agent_config 已由 /api/settings/import-config 权威落盘，省略该字段避免二次覆盖。
+    const deployPayload = retryOnly
+      ? { mode: 'retry' }
+      : isImportedMode
+        ? (({ agent_config: _omit, ...rest }) => rest)(config)
+        : config
+
     try {
       const res = await fetch('/api/setup/deploy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(retryOnly ? { mode: 'retry' } : config),
+        body: JSON.stringify(deployPayload),
       })
       const d = await res.json()
       if (!d.ok) {

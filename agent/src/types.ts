@@ -56,6 +56,7 @@ export type FetchCustomModelsResult =
       ok: false;
       status: number;
       error: string;
+      error_key?: string;
     };
 
 export interface AgentCustomEndpoint {

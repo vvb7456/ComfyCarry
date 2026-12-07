@@ -674,17 +674,17 @@ defineExpose({
 
 <style scoped>
 .msg-stage {
-  --msg-canvas: var(--bg2);
-  --msg-user-bg: var(--bg3);
-  --msg-surface: var(--bg3);
-  --msg-code-bg: var(--bg-in);
-  --msg-code-hdr: color-mix(in srgb, var(--bg3) 55%, var(--bg-in));
-  --msg-inline-code-bg: color-mix(in srgb, var(--bd) 38%, var(--bg3));
-  --msg-hover: color-mix(in srgb, var(--bg4) 65%, transparent);
-  --msg-hairline: color-mix(in srgb, var(--bd) 55%, transparent);
-  --msg-border: color-mix(in srgb, var(--bd) 65%, transparent);
-  --msg-muted: color-mix(in srgb, var(--t2) 60%, var(--t3));
-  --msg-link: var(--ac2);
+  --msg-canvas: var(--read-bg);
+  --msg-user-bg: var(--read-bubble);
+  --msg-surface: var(--read-surface);
+  --msg-code-bg: var(--read-code-bg);
+  --msg-code-hdr: var(--read-code-hdr);
+  --msg-inline-code-bg: var(--read-inline-code);
+  --msg-hover: var(--read-hover);
+  --msg-hairline: color-mix(in srgb, var(--read-bd) 70%, transparent);
+  --msg-border: color-mix(in srgb, var(--read-bd) 90%, transparent);
+  --msg-muted: var(--read-muted);
+  --msg-link: var(--read-link);
   --msg-positive: var(--green);
 
   flex: 1;
@@ -696,17 +696,6 @@ defineExpose({
 }
 
 :global([data-theme="light"]) .msg-stage {
-  --msg-canvas: var(--bg3);
-  --msg-user-bg: var(--bg-in);
-  --msg-surface: var(--bg3);
-  --msg-code-bg: var(--bg-in);
-  --msg-code-hdr: color-mix(in srgb, var(--bg2) 45%, var(--bg-in));
-  --msg-inline-code-bg: var(--bg-in);
-  --msg-hover: var(--bg);
-  --msg-hairline: color-mix(in srgb, var(--bd) 68%, transparent);
-  --msg-border: color-mix(in srgb, var(--bd) 78%, transparent);
-  --msg-muted: var(--t3);
-  --msg-link: var(--ac);
   --msg-positive: color-mix(in srgb, var(--green) 78%, var(--t1));
 }
 
@@ -864,7 +853,7 @@ defineExpose({
 
 .msg-list {
   width: 100%;
-  max-width: var(--agent-chat-max-w, clamp(780px, 72cqw, 1040px));
+  max-width: var(--agent-chat-max-w, 780px);
   margin: 0 auto;
   display: flex;
   flex-direction: column;

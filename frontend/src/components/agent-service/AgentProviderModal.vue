@@ -531,7 +531,7 @@ async function fetchCustomModels() {
   fetchingModels.value = true
   try {
     const res = await postResult<AgentCustomModelsResponse, AgentCustomModelsResponse>(
-      '/api/agent/custom-models',
+      '/api/agent/custom-models/fetch',
       body as unknown as Record<string, unknown>,
       { silent: true },
     )

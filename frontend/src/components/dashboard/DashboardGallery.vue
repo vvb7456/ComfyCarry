@@ -111,7 +111,7 @@ onMounted(() => {
       <div class="dash-section-title-row">
         <h2 class="dash-section-title">{{ t('dashboard.recent.title') }}</h2>
         <router-link
-          to="/generate/image?panel=history"
+          to="/generate?panel=history"
           class="dash-section-action"
         >
           <span class="dash-section-action__text">{{ t('dashboard.actions.open_history') }}</span>

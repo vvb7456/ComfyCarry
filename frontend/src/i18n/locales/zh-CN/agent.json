@@ -412,6 +412,15 @@
     "invalid_custom_endpoint_api": "不支持的自定义端点协议类型",
     "custom_endpoint_base_url_required": "自定义端点必须填写有效的 Base URL",
     "timeout": "Pi Agent 服务响应超时，请稍后重试",
-    "forbidden": "无权访问该 Pi Agent 内部接口"
+    "forbidden": "无权访问该 Pi Agent 内部接口",
+    "invalid_attachment": "附件参数无效",
+    "empty_attachment": "附件文件为空",
+    "attachment_too_large": "附件体积超过 50 MB 上限",
+    "invalid_image": "图片文件无效或已损坏",
+    "attachment_not_found": "附件不存在",
+    "invalid_prompts": "提示词配置格式无效",
+    "invalid_tools": "工具开关配置格式无效",
+    "start_failed": "启动内置 Pi Agent 服务失败",
+    "restart_failed": "重启内置 Pi Agent 服务失败"
   }
 }

@@ -52,21 +52,41 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
     label: "查询生图队列、进度与历史",
     description: "查看当前运行中与排队中的生图任务、实时节点进度、后台连跑状态及最近历史输出。",
   },
-  gen_view_media: {
+  view_media: {
     category: "generate",
     kind: "native",
     defaultNative: true,
     defaultBash: true,
-    label: "查看图片或视频首帧",
-    description: "读取聊天附件或 ComfyUI 输出/输入/临时目录中的图片或视频首帧，供视觉模型审图与排查。",
+    label: "查看图片或视频帧",
+    description: "读取聊天附件或 ComfyUI 输出/输入/临时目录中的图片、视频多帧网格拼图或指定时间点画面，并附带基础音视频信息。",
   },
-  gen_input_media: {
+  gen_media: {
     category: "generate",
     kind: "native",
     defaultNative: true,
     defaultBash: true,
-    label: "管理生图输入素材",
-    description: "列出 ComfyUI 输入目录中的图片/视频，或按需将聊天附件与成品图复制到输入目录。",
+    label: "管理生图产物与素材",
+    description: "浏览 ComfyUI 输出/输入目录的媒体文件、读取图片内嵌生成元数据、复制素材到输入目录，或删除指定媒体文件。",
+    destructive: (args) => args.action === "delete",
+    refreshScopes: (args) =>
+      args.action === "delete" && (args.source === undefined || args.source === "output")
+        ? ["history"]
+        : [],
+    describeAction: (args) => {
+      const action = String(args.action || "");
+      const source = String(args.source || "output");
+      if (action === "delete") {
+        const paths = Array.isArray(args.paths) ? args.paths.map(String).filter(Boolean) : [];
+        if (typeof args.filename === "string" && args.filename.trim() && !paths.includes(args.filename.trim())) {
+          paths.push(args.filename.trim());
+        }
+        const preview = paths.slice(0, 3).join(", ") + (paths.length > 3 ? ` 等 ${paths.length} 项` : "");
+        return `删除 ${source} 媒体文件: ${preview || "(未指定)"}`;
+      }
+      if (action === "copy_to_input") return `复制素材到 input/: ${String(args.filename || "")}`;
+      if (action === "read_metadata") return `读取图片元数据: ${String(args.filename || "")}`;
+      return `浏览 ${source} 媒体目录`;
+    },
   },
   gen_interrogate_image: {
     category: "generate",
@@ -220,10 +240,26 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
     kind: "native",
     defaultNative: true,
     defaultBash: true,
-    label: "控制 ComfyUI 显存与重启",
-    description: "释放 ComfyUI 显存与缓存模型，或安全重启 ComfyUI 服务并追踪就绪状态。",
-    describeAction: (args) =>
-      args.action === "restart" ? "重启 ComfyUI 服务" : "释放 ComfyUI 显存与模型缓存",
+    label: "控制 ComfyUI 服务与配置",
+    description: "释放显存、重启 ComfyUI、增量修改启动参数或切换 ComfyUI 版本（重启类动作异步追踪就绪状态）。",
+    destructive: (args) => args.action === "switch_version",
+    describeAction: (args) => {
+      const action = String(args.action || "");
+      if (action === "restart") return "重启 ComfyUI 服务";
+      if (action === "set_params") {
+        const p = args.params && typeof args.params === "object" ? Object.keys(args.params as Record<string, unknown>) : [];
+        const hasExtra = typeof args.extra_args === "string";
+        const summary = [...p.slice(0, 4), ...(hasExtra ? ["extra_args"] : [])].join(", ");
+        return summary ? `修改 ComfyUI 启动参数 (${summary}) 并重启` : "修改 ComfyUI 启动参数并重启";
+      }
+      if (action === "switch_version") {
+        const ver = String(args.version || "").trim() || "(未指定)";
+        return args.install_deps
+          ? `切换 ComfyUI 版本至 ${ver}（同时更新依赖并重启）`
+          : `切换 ComfyUI 版本至 ${ver} 并重启`;
+      }
+      return "释放 ComfyUI 显存与模型缓存";
+    },
   },
   sys_plugins: {
     category: "system",

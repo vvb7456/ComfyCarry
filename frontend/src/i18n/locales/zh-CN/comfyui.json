@@ -367,7 +367,10 @@
     "switch_not_git": "ComfyUI 不是 git 仓库，无法切换版本",
     "unreachable": "ComfyUI 无法连接",
     "unsupported_args": "当前 ComfyUI 版本不支持启动参数：{flags}",
-    "video_thumb_failed": "生成视频缩略图失败：{detail}"
+    "video_thumb_failed": "生成视频缩略图失败：{detail}",
+    "free_failed": "释放 ComfyUI 显存失败",
+    "video_info_failed": "读取视频信息失败：{detail}",
+    "invalid_param": "启动参数无效：{detail}"
   },
   "msg": {
     "switched": "已切换到 {version}",

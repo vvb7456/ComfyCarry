@@ -921,7 +921,11 @@
     "state_invalid_version": "工作区状态版本无效",
     "state_invalid_model_states": "工作区状态缺少模型配置",
     "state_invalid_file_path": "工作区文件地址必须使用根目录标记或绝对路径",
-    "state_too_large": "工作区状态过大，无法保存"
+    "state_too_large": "工作区状态过大，无法保存",
+    "folder_not_empty": "通配符目录非空，请先删除目录内文件",
+    "folder_not_found": "通配符目录不存在",
+    "invalid_param": "参数无效",
+    "invalid_model_type": "不支持的模型架构：{model_type}"
   },
   "tour": {
     "open_aria": "功能导览",

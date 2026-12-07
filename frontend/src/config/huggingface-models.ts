@@ -10327,6 +10327,102 @@ const whitelist100288Model: HuggingFaceModel = {
   version: whitelist100288Version, versions: [whitelist100288Version],
 }
 
+const whitelist100352Version: HuggingFaceVersion = {
+  id: -10000468, name: "v3", baseModel: "",
+  images: [],
+  trainedWords: [], hashes: {"SHA256": "9e768793060c7939b277ccb382783e8670e8a042d29d77aa736be0c8cc898bfc"},
+  file: {
+    source: "huggingface",
+    url: "https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3/resolve/main/model.onnx",
+    directory: "{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models",
+    filename: "wd-eva02-large-tagger-v3.onnx",
+    sizeBytes: 1260435999,
+    sha256: "9e768793060c7939b277ccb382783e8670e8a042d29d77aa736be0c8cc898bfc",
+    isModel: false,
+    modelType: "auxiliary",
+    architecture: "",
+  },
+}
+const whitelist100352Model: HuggingFaceModel = {
+  id: -100352, name: "WD EVA02 Large v3 标签反推模型", type: "Auxiliary",
+  metrics: {"downloadCount": 0, "thumbsUpCount": 0}, images: whitelist100352Version.images,
+  user: {"username": "SmilingWolf"}, sourceUrl: "https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3",
+  description: {"zh": "WD14 EVA02 Large v3 标签反推模型", "en": "WD14 EVA02 Large v3 Tagger ONNX model"},
+  version: whitelist100352Version, versions: [whitelist100352Version],
+}
+
+const whitelist100353Version: HuggingFaceVersion = {
+  id: -10000469, name: "v3", baseModel: "",
+  images: [],
+  trainedWords: [], hashes: {"SHA256": "298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217"},
+  file: {
+    source: "huggingface",
+    url: "https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3/resolve/main/selected_tags.csv",
+    directory: "{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models",
+    filename: "wd-eva02-large-tagger-v3.csv",
+    sizeBytes: 308468,
+    sha256: "298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217",
+    isModel: false,
+    modelType: "auxiliary",
+    architecture: "",
+  },
+}
+const whitelist100353Model: HuggingFaceModel = {
+  id: -100353, name: "WD EVA02 Large v3 标签表", type: "Auxiliary",
+  metrics: {"downloadCount": 0, "thumbsUpCount": 0}, images: whitelist100353Version.images,
+  user: {"username": "SmilingWolf"}, sourceUrl: "https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3",
+  description: {"zh": "WD14 EVA02 Large v3 标签词表", "en": "WD14 EVA02 Large v3 selected tags CSV"},
+  version: whitelist100353Version, versions: [whitelist100353Version],
+}
+
+const whitelist100354Version: HuggingFaceVersion = {
+  id: -10000470, name: "v3", baseModel: "",
+  images: [],
+  trainedWords: [], hashes: {"SHA256": "35f23693620b668f4d53fd3c62bf65e40af739bc52c7eb0fbc49258b58d065b6"},
+  file: {
+    source: "huggingface",
+    url: "https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/model.onnx",
+    directory: "{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models",
+    filename: "wd-vit-tagger-v3.onnx",
+    sizeBytes: 378536310,
+    sha256: "35f23693620b668f4d53fd3c62bf65e40af739bc52c7eb0fbc49258b58d065b6",
+    isModel: false,
+    modelType: "auxiliary",
+    architecture: "",
+  },
+}
+const whitelist100354Model: HuggingFaceModel = {
+  id: -100354, name: "WD ViT v3 标签反推模型", type: "Auxiliary",
+  metrics: {"downloadCount": 0, "thumbsUpCount": 0}, images: whitelist100354Version.images,
+  user: {"username": "SmilingWolf"}, sourceUrl: "https://huggingface.co/SmilingWolf/wd-vit-tagger-v3",
+  description: {"zh": "WD14 ViT v3 轻量标签反推模型", "en": "WD14 ViT v3 Tagger ONNX model"},
+  version: whitelist100354Version, versions: [whitelist100354Version],
+}
+
+const whitelist100355Version: HuggingFaceVersion = {
+  id: -10000471, name: "v3", baseModel: "",
+  images: [],
+  trainedWords: [], hashes: {"SHA256": "298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217"},
+  file: {
+    source: "huggingface",
+    url: "https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/selected_tags.csv",
+    directory: "{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models",
+    filename: "wd-vit-tagger-v3.csv",
+    sizeBytes: 308468,
+    sha256: "298633d94d0031d2081c0893f29c82eab7f0df00b08483ba8f29d1e979441217",
+    isModel: false,
+    modelType: "auxiliary",
+    architecture: "",
+  },
+}
+const whitelist100355Model: HuggingFaceModel = {
+  id: -100355, name: "WD ViT v3 标签表", type: "Auxiliary",
+  metrics: {"downloadCount": 0, "thumbsUpCount": 0}, images: whitelist100355Version.images,
+  user: {"username": "SmilingWolf"}, sourceUrl: "https://huggingface.co/SmilingWolf/wd-vit-tagger-v3",
+  description: {"zh": "WD14 ViT v3 标签词表", "en": "WD14 ViT v3 selected tags CSV"},
+  version: whitelist100355Version, versions: [whitelist100355Version],
+}
+
 const whitelist100245Version: HuggingFaceVersion = {
   id: -10000345, name: "fp8", baseModel: "MiniMax H3",
   images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_minimax_h3_i2v-1.webp", "type": "image"}],
@@ -11519,6 +11615,10 @@ export const HUGGINGFACE_MODELS: HuggingFaceModel[] = [
   whitelist100262Model,
   whitelist100263Model,
   whitelist100264Model,
+  whitelist100352Model,
+  whitelist100353Model,
+  whitelist100354Model,
+  whitelist100355Model,
 ]
 
 for (const model of HUGGINGFACE_MODELS) {

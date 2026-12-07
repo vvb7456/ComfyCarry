@@ -169,10 +169,28 @@ export class FlaskClient {
 
 export function truncateHeadTail(text: string, maxChars = 16_000): string {
   if (text.length <= maxChars) return text;
-  const headLen = Math.floor(maxChars * 0.65);
-  const tailLen = Math.floor(maxChars * 0.3);
-  const omitted = text.length - headLen - tailLen;
-  return `${text.slice(0, headLen)}\n\n... [truncated ${omitted} chars; request a narrower range or page to view more] ...\n\n${text.slice(text.length - tailLen)}`;
+  const rawHeadLen = Math.floor(maxChars * 0.65);
+  const rawTailLen = Math.floor(maxChars * 0.3);
+
+  let headEnd = rawHeadLen;
+  const headNl = text.lastIndexOf("\n", rawHeadLen);
+  if (headNl >= Math.floor(rawHeadLen * 0.5)) {
+    headEnd = headNl;
+  }
+
+  let tailStart = text.length - rawTailLen;
+  const tailNl = text.indexOf("\n", tailStart);
+  if (tailNl !== -1 && text.length - (tailNl + 1) >= Math.floor(rawTailLen * 0.5)) {
+    tailStart = tailNl + 1;
+  }
+
+  if (tailStart <= headEnd) {
+    headEnd = rawHeadLen;
+    tailStart = text.length - rawTailLen;
+  }
+
+  const omitted = tailStart - headEnd;
+  return `${text.slice(0, headEnd)}\n\n... [truncated ${omitted} chars; request a narrower range or page to view more] ...\n\n${text.slice(tailStart)}`;
 }
 
 export function stripHtml(html: unknown, maxLen = 600): string {

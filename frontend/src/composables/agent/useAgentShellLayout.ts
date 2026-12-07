@@ -24,7 +24,6 @@ export const LEFT_SIDEBAR_DEFAULT = 240
 export const CHAT_PANE_MIN = 360
 
 export const RIGHT_PANEL_MIN = 320
-export const RIGHT_PANEL_MAX = 680
 export const RIGHT_PANEL_DEFAULT = 440
 
 // Slightly above CSS width transition (220ms) so flight settles even if transitionend is skipped.
@@ -41,6 +40,7 @@ export interface AgentExtensionPanelDef {
   icon?: IconName
   badge?: number
   defaultWidth?: number
+  maxWidth?: number
   order?: number
   visible?: boolean
 }
@@ -83,6 +83,7 @@ export interface AgentShellLayoutContext {
   rightOpen: Ref<boolean>
   rightWidth: Ref<number>
   effectiveRightWidth: ComputedRef<number>
+  maxRightWidth: ComputedRef<number>
   lastOpenRightWidth: Readonly<Ref<number>>
   rightHasOpened: Readonly<Ref<boolean>>
   isRightInFlight: Readonly<Ref<boolean>>
@@ -162,7 +163,7 @@ function loadPersistedLayout(
     if (parsed.panelWidths && typeof parsed.panelWidths === 'object') {
       for (const [k, v] of Object.entries(parsed.panelWidths)) {
         if (typeof v === 'number' && Number.isFinite(v)) {
-          panelWidths[k] = clamp(Math.round(v), RIGHT_PANEL_MIN, RIGHT_PANEL_MAX)
+          panelWidths[k] = Math.max(RIGHT_PANEL_MIN, Math.round(v))
         }
       }
     }
@@ -172,7 +173,7 @@ function loadPersistedLayout(
         ? clamp(Math.round(parsed.leftWidth), LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX)
         : LEFT_SIDEBAR_DEFAULT,
       rightWidth: typeof parsed.rightWidth === 'number' && Number.isFinite(parsed.rightWidth)
-        ? clamp(Math.round(parsed.rightWidth), RIGHT_PANEL_MIN, RIGHT_PANEL_MAX)
+        ? Math.max(RIGHT_PANEL_MIN, Math.round(parsed.rightWidth))
         : RIGHT_PANEL_DEFAULT,
       panelWidths,
     }
@@ -284,12 +285,12 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     const active = activePanel.value
     if (active) {
       const saved = panelWidths.value[active.id]
-      if (typeof saved === 'number') return saved
+      if (typeof saved === 'number') return Math.max(RIGHT_PANEL_MIN, saved)
       if (typeof active.defaultWidth === 'number') {
-        return clamp(active.defaultWidth, RIGHT_PANEL_MIN, RIGHT_PANEL_MAX)
+        return Math.max(RIGHT_PANEL_MIN, active.defaultWidth)
       }
     }
-    return rightWidth.value
+    return Math.max(RIGHT_PANEL_MIN, rightWidth.value)
   })
 
   const effectiveLeftWidth = computed(() => {
@@ -299,12 +300,20 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     return clamp(Math.round(leftWidth.value), LEFT_SIDEBAR_MIN, maxAllowed)
   })
 
-  const effectiveRightWidth = computed(() => {
+  // 右侧抽屉不再设 680px 硬上限，按容器可用空间动态放开（仅保证对话区 >= CHAT_PANE_MIN 且避开左侧栏）
+  const maxRightWidth = computed(() => {
     const avail = effectiveContainerWidth.value
     const reserveLeft = isWide.value && leftOpen.value ? effectiveLeftWidth.value : 0
-    const maxAllowed = Math.min(RIGHT_PANEL_MAX, Math.max(RIGHT_PANEL_MIN, avail - CHAT_PANE_MIN - reserveLeft))
-    return clamp(Math.round(preferredRightWidth.value), RIGHT_PANEL_MIN, maxAllowed)
+    const dynamicMax = Math.max(RIGHT_PANEL_MIN, Math.floor(avail - CHAT_PANE_MIN - reserveLeft))
+    const panelCap = activePanel.value?.maxWidth
+    return typeof panelCap === 'number' && panelCap >= RIGHT_PANEL_MIN
+      ? Math.min(dynamicMax, panelCap)
+      : dynamicMax
   })
+
+  const effectiveRightWidth = computed(() =>
+    clamp(Math.round(preferredRightWidth.value), RIGHT_PANEL_MIN, maxRightWidth.value),
+  )
 
   // Remember the last open landing width so collapsing panes clip smoothly instead of rewrapping contents.
   const lastOpenLeftWidth = ref(effectiveLeftWidth.value)
@@ -534,7 +543,7 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
   }
 
   function setRightWidth(width: number, persist = true) {
-    const clamped = clamp(Math.round(width), RIGHT_PANEL_MIN, RIGHT_PANEL_MAX)
+    const clamped = clamp(Math.round(width), RIGHT_PANEL_MIN, maxRightWidth.value)
     rightWidth.value = clamped
     const active = activePanel.value
     if (active) {
@@ -546,7 +555,7 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
   function resetRightWidth() {
     const active = activePanel.value
     const target = active?.defaultWidth
-      ? clamp(active.defaultWidth, RIGHT_PANEL_MIN, RIGHT_PANEL_MAX)
+      ? clamp(active.defaultWidth, RIGHT_PANEL_MIN, maxRightWidth.value)
       : RIGHT_PANEL_DEFAULT
     setRightWidth(target, true)
   }
@@ -645,12 +654,7 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
         closePanel()
         return
       }
-      const reserveLeft = leftOpen.value ? effectiveLeftWidth.value : 0
-      const maxAllowed = Math.min(
-        RIGHT_PANEL_MAX,
-        Math.max(RIGHT_PANEL_MIN, effectiveContainerWidth.value - CHAT_PANE_MIN - reserveLeft),
-      )
-      const next = clamp(Math.round(raw), RIGHT_PANEL_MIN, maxAllowed)
+      const next = clamp(Math.round(raw), RIGHT_PANEL_MIN, maxRightWidth.value)
       rightWidth.value = next
       const active = activePanel.value
       if (active) {
@@ -845,6 +849,7 @@ export function createAgentShellLayout(options: UseAgentShellLayoutOptions): Age
     rightOpen,
     rightWidth,
     effectiveRightWidth,
+    maxRightWidth,
     lastOpenRightWidth: readonly(lastOpenRightWidth),
     rightHasOpened: readonly(rightHasOpened),
     isRightInFlight: readonly(isRightInFlight),

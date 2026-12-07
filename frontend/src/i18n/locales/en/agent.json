@@ -412,6 +412,15 @@
     "invalid_custom_endpoint_api": "Unsupported custom endpoint protocol type",
     "custom_endpoint_base_url_required": "Custom endpoint requires a valid Base URL",
     "timeout": "Pi Agent service timed out, please try again",
-    "forbidden": "Forbidden access to internal Pi Agent endpoint"
+    "forbidden": "Forbidden access to internal Pi Agent endpoint",
+    "invalid_attachment": "Invalid attachment",
+    "empty_attachment": "Attachment file is empty",
+    "attachment_too_large": "Attachment exceeds the 50 MB limit",
+    "invalid_image": "Invalid or corrupted image file",
+    "attachment_not_found": "Attachment not found",
+    "invalid_prompts": "Invalid prompts configuration format",
+    "invalid_tools": "Invalid tools configuration format",
+    "start_failed": "Failed to start built-in Pi Agent service",
+    "restart_failed": "Failed to restart built-in Pi Agent service"
   }
 }

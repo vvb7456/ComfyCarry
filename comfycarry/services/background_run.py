@@ -176,11 +176,118 @@ def _delete_prompt(prompt_id: str) -> None:
         pass
 
 
+def _submit_one_round(my_epoch: int) -> bool:
+    """执行单轮前置校验（在线/磁盘/上限）并提交 ComfyUI。
+
+    成功返回 True（此时 iteration 已递增、last_prompt_id 已记录）；
+    失败/已停机/epoch 变化时负责写入 stop_reason 或清理孤儿任务并返回 False。
+    """
+    with _lock:
+        if _epoch != my_epoch:
+            return False
+
+    try:
+        online = _comfy_online()
+    except Exception:
+        online = False
+    if not online:
+        with _lock:
+            if _epoch != my_epoch:
+                return False
+            _set_stop("comfy_offline", "ComfyUI 不可达")
+        return False
+
+    if _disk_low():
+        with _lock:
+            if _epoch != my_epoch:
+                return False
+            _set_stop("disk_low", "输出盘剩余空间不足")
+        return False
+
+    with _lock:
+        if _epoch != my_epoch:
+            return False
+        max_iter = _policy.get("max_iterations", 0)
+        cur_iter = _stats.get("iteration", 0)
+        if max_iter > 0 and cur_iter >= max_iter:
+            _set_stop("max_reached", f"已达轮次上限 {max_iter}")
+            return False
+        snap = _snapshot
+        if snap is None:
+            _set_stop("exec_error", "快照为空")
+            return False
+
+    data = copy.deepcopy(snap)
+    # seed 与 hires_seed 都置 -1 (不要自己算随机种子)
+    data["seed"] = -1
+    data["hires_seed"] = -1
+
+    try:
+        from ..services.generate_service import submit_generation
+        body, status = submit_generation(data)
+    except Exception as e:
+        logger.exception("[bg-run] submit_generation 抛异常")
+        with _lock:
+            if _epoch != my_epoch:
+                return False
+            _set_stop("exec_error", f"submit_generation: {e}")
+        return False
+
+    if status != 200:
+        err_text = ""
+        err_key = ""
+        if isinstance(body, dict):
+            err_key = str(body.get("error_key", ""))
+            err_text = str(body.get("error", ""))
+        # 分类只看 error_key: submit_generation 已全量 key 化
+        code = "exec_error"
+        if status == 503 or err_key == "generate.err.comfyui_not_running":
+            code = "comfy_offline"
+        elif err_key in (
+            "generate.err.checkpoint_not_found",
+            "generate.err.vae_not_found",
+            "generate.err.model_file_not_found",
+            "generate.err.lora_not_found",
+            "generate.err.start_frame_not_found",
+            "generate.err.cn_image_not_found",
+            "generate.err.i2i_image_not_found",
+            "generate.err.face_model_not_found",
+        ):
+            code = "file_missing"
+        # err_key 是 generate.err.* —— 交给前端翻译, 不能当原文直接显示
+        with _lock:
+            if _epoch != my_epoch:
+                return False
+            _set_stop(code, err_text,
+                      error_key=err_key,
+                      error_params=body.get("error_params") if isinstance(body, dict) else None)
+        return False
+
+    prompt_id = ""
+    if isinstance(body, dict):
+        prompt_id = body.get("prompt_id", "")
+
+    with _lock:
+        epoch_changed = (_epoch != my_epoch)
+
+    if epoch_changed:
+        _interrupt_comfyui()
+        _delete_prompt(prompt_id)
+        return False
+
+    with _lock:
+        if _epoch != my_epoch:
+            return False
+        _stats["iteration"] = _stats.get("iteration", 0) + 1
+        _stats["last_prompt_id"] = prompt_id
+
+    return True
+
+
 # ── worker 循环 ───────────────────────────────────────────────────────────
 
 def _worker_loop(my_epoch: int) -> None:
     """worker 线程主循环。my_epoch = 启动时的 epoch, 变了即退出。"""
-    global _stats, _stop_reason, _state
     # 仅 worker 线程读写, 无需加锁: 上一轮 prompt 从 /history 消失的起始时刻
     missing_since: float | None = None
     while True:
@@ -232,97 +339,8 @@ def _worker_loop(my_epoch: int) -> None:
             time.sleep(_POLL_INTERVAL)
             continue
 
-        # 磁盘检查 → 不足则停机 (disk_low)
-        if _disk_low():
-            with _lock:
-                if _epoch != my_epoch:
-                    return
-                _set_stop("disk_low", "输出盘剩余空间不足")
+        if not _submit_one_round(my_epoch):
             return
-
-        with _lock:
-            max_iter = _policy.get("max_iterations", 0)
-            cur_iter = _stats.get("iteration", 0)
-        if max_iter > 0 and cur_iter >= max_iter:
-            with _lock:
-                if _epoch != my_epoch:
-                    return
-                _set_stop("max_reached", f"已达轮次上限 {max_iter}")
-            return
-
-        with _lock:
-            if _epoch != my_epoch:
-                return
-            snap = _snapshot
-        if snap is None:
-            # 快照被清 (不应发生), 安全停机
-            with _lock:
-                _set_stop("exec_error", "快照为空")
-            return
-        data = copy.deepcopy(snap)
-
-        # seed 与 hires_seed 都置 -1 (不要自己算随机种子)
-        data["seed"] = -1
-        data["hires_seed"] = -1
-
-        try:
-            from ..services.generate_service import submit_generation
-            body, status = submit_generation(data)
-        except Exception as e:
-            logger.exception("[bg-run] submit_generation 抛异常")
-            with _lock:
-                if _epoch != my_epoch:
-                    return
-                _set_stop("exec_error", f"submit_generation: {e}")
-            return
-
-        ok = (status == 200)
-        if not ok:
-            err_text = ""
-            err_key = ""
-            if isinstance(body, dict):
-                err_key = str(body.get("error_key", ""))
-                err_text = str(body.get("error", ""))
-            # 分类只看 error_key: submit_generation 已全量 key 化, 原来那套
-            # 中文子串匹配 ("未找到"/"不存在"…) 现在永远匹配不上, 已删
-            code = "exec_error"
-            if status == 503 or err_key == "generate.err.comfyui_not_running":
-                code = "comfy_offline"
-            elif err_key in (
-                "generate.err.checkpoint_not_found",
-                "generate.err.vae_not_found",
-                "generate.err.model_file_not_found",
-                "generate.err.lora_not_found",
-                "generate.err.start_frame_not_found",
-                "generate.err.cn_image_not_found",
-                "generate.err.i2i_image_not_found",
-                "generate.err.face_model_not_found",
-            ):
-                code = "file_missing"
-            # err_key 是 generate.err.* —— 交给前端翻译, 不能当原文直接显示
-            with _lock:
-                if _epoch != my_epoch:
-                    return
-                _set_stop(code, err_text,
-                          error_key=err_key,
-                          error_params=body.get("error_params") if isinstance(body, dict) else None)
-            return
-
-        prompt_id = ""
-        if isinstance(body, dict):
-            prompt_id = body.get("prompt_id", "")
-
-        with _lock:
-            epoch_changed = (_epoch != my_epoch)
-
-        if epoch_changed:
-            _interrupt_comfyui()
-            _delete_prompt(prompt_id)
-            return
-
-        with _lock:
-            _stats["iteration"] = _stats.get("iteration", 0) + 1
-            _stats["last_prompt_id"] = prompt_id
 
         time.sleep(_POLL_INTERVAL)
 
@@ -331,7 +349,7 @@ def _worker_loop(my_epoch: int) -> None:
 
 def start_session(payload: dict, policy: dict | None = None) -> None:
     """
-    冻结快照 + 启动 worker。已在运行 → RuntimeError。
+    冻结快照 + 同步提交第 1 轮 + 启动 worker。已在运行 → RuntimeError。
     队列非空由调用方 (routes) 先查 (返回 409), 此处不重复查。
     """
     global _state, _snapshot, _policy, _stats, _stop_reason, _epoch, _worker_thread
@@ -359,6 +377,13 @@ def start_session(payload: dict, policy: dict | None = None) -> None:
         my_epoch = _epoch
         _state = "running"
 
+    # 同步提交第 1 轮：返回时即为第 1 轮，避免前端在首轮前短暂显示“第 0 轮”
+    if not _submit_one_round(my_epoch):
+        return
+
+    with _lock:
+        if _epoch != my_epoch or _state != "running":
+            return
         _worker_thread = threading.Thread(
             target=_worker_loop, args=(my_epoch,),
             name="bg-run-worker", daemon=True,
@@ -366,14 +391,15 @@ def start_session(payload: dict, policy: dict | None = None) -> None:
         _worker_thread.start()
 
 
-def stop_session() -> None:
+def stop_session() -> bool:
     """
     三步顺序 (顺序不能反):
-      1. epoch += 1 + state=idle + stop_reason={code:user_stopped,...}
+      1. epoch += 1 + state=idle + stop_reason=None
          (让 worker 退出循环; worker 不会再提交)
       2. 清残留队列 (POST /queue clear) —— 必须在 interrupt 之前, 避免中断后下一条 pending 抢跑
       3. POST /interrupt  (停止当前 ComfyUI 动作)
-    幂等: 不在 running 时整体退化为无操作。
+    返回值: 本次是否确实停止了运行中的后台会话并级联中断了 ComfyUI。
+    幂等: 不在 running 时整体退化为无操作并返回 False。
     不能在 idle 时也 interrupt/clear —— 那会打断用户手动发起的生成并清空其队列。
       陈旧标签页上残留的「停止」按钮正是这种场景。
     """
@@ -388,9 +414,10 @@ def stop_session() -> None:
             _stop_reason = None
             _epoch += 1
     if not was_running:
-        return
+        return False
     _clear_queue()
     _interrupt_comfyui()
+    return True
     # 不 join worker 线程。stop_session 跑在 Flask 请求线程里, 而 worker 可能正卡在
     #   submit_generation 的 requests.post(timeout=30) 上 —— join 会让「停止」按钮
     #   最长无响应 5 秒, 却换不来任何东西: epoch 已经变了, worker 返回后自己会做

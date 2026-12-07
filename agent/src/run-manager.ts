@@ -713,7 +713,13 @@ export class RunManager {
       const rec = res as Record<string, unknown>;
       const imgs = Array.isArray(rec.images) ? (rec.images as Array<Record<string, unknown>>) : [];
       const names = imgs
-        .map((i) => (i && typeof i === "object" ? String(i.filename || "").trim() : ""))
+        .map((i) => {
+          if (!i || typeof i !== "object") return "";
+          const filename = String(i.filename || "").trim();
+          if (!filename) return "";
+          const sub = String(i.subfolder || "").trim().replace(/^\/+|\/+$/g, "");
+          return sub && !filename.includes("/") ? `${sub}/${filename}` : filename;
+        })
         .filter(Boolean);
       const parts: string[] = [];
       if (names.length > 0) {

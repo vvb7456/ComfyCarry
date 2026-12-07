@@ -129,6 +129,53 @@ def _validate_h3_common(data: dict, opts: dict) -> tuple[dict | None, int]:
     return None, 200
 
 
+def _extract_comfyui_error_detail(resp: requests.Response, fallback: Exception) -> str:
+    """从 ComfyUI /prompt 错误响应中提取可读的顶层原因与节点字段校验明细。"""
+    try:
+        err_body = resp.json()
+    except Exception:
+        return str(fallback)
+    if not isinstance(err_body, dict):
+        return str(fallback)
+
+    err_obj = err_body.get("error") if isinstance(err_body.get("error"), dict) else {}
+    top_msg = str(err_obj.get("message") or "").strip()
+    top_details = str(err_obj.get("details") or "").strip()
+
+    node_msgs: list[str] = []
+    node_errors = err_body.get("node_errors")
+    if isinstance(node_errors, dict):
+        for node_id, node_err in node_errors.items():
+            if not isinstance(node_err, dict):
+                continue
+            cls = str(node_err.get("class_type") or f"node {node_id}").strip()
+            errs = node_err.get("errors")
+            if not isinstance(errs, list):
+                continue
+            for item in errs:
+                if not isinstance(item, dict):
+                    continue
+                detail = str(item.get("details") or item.get("message") or "").strip()
+                if not detail:
+                    continue
+                if len(detail) > 220:
+                    detail = detail[:217] + "..."
+                entry = f"{cls}: {detail}"
+                if entry not in node_msgs:
+                    node_msgs.append(entry)
+                if len(node_msgs) >= 3:
+                    break
+            if len(node_msgs) >= 3:
+                break
+
+    if node_msgs:
+        joined = "; ".join(node_msgs)
+        return f"{top_msg}: {joined}" if top_msg else joined
+    if top_msg and top_details:
+        return f"{top_msg}: {top_details}"
+    return top_msg or top_details or str(fallback)
+
+
 def submit_generation(data: dict) -> tuple[dict, int]:
     """
     构建工作流并提交到 ComfyUI。
@@ -624,15 +671,13 @@ def submit_generation(data: dict) -> tuple[dict, int]:
     except requests.exceptions.ConnectionError:
         return {"error_key": "generate.err.comfyui_not_running"}, 503
     except requests.exceptions.HTTPError as e:
-        # 透传 ComfyUI 的错误信息
-        try:
-            err_body = resp.json()
-            err_msg = err_body.get("error", {}).get("message") or str(e)
-        except Exception:
-            err_msg = str(e)
-        logger.error(f"[generate] ComfyUI 拒绝 prompt: {err_msg}")
+        # 透传 ComfyUI 的错误信息；4xx 参数校验错误按 400 返回，避免反代或前端把 502 吞成"服务暂不可用"
+        err_msg = _extract_comfyui_error_detail(resp, e)
+        status_code = getattr(resp, "status_code", 0) or 0
+        http_status = 400 if 400 <= status_code < 500 else 502
+        logger.error(f"[generate] ComfyUI 拒绝 prompt (HTTP {status_code}): {err_msg}")
         return {"error_key": "generate.err.comfyui_error",
-                "error_params": {"detail": err_msg}}, 502
+                "error_params": {"detail": err_msg}}, http_status
     except Exception as e:
         logger.exception("[generate] 提交到 ComfyUI 失败")
         return {"error_key": "generate.err.submit_failed",

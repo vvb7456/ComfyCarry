@@ -149,6 +149,11 @@ const sections = computed<SummarySection[]>(() => {
       rows: (() => {
         const ac = c.agent_config
         const provCount = countConfiguredAgentProviders(ac)
+        const hasImportedPrefs = Boolean(
+          props.importedConfig?.agent_config ||
+          props.importedConfig?.agent_agents_md?.trim() ||
+          (props.importedConfig?.agent_skills && Object.keys(props.importedConfig.agent_skills).length > 0),
+        )
         const customEp = (ac?.custom_endpoints || []).find(ep => ep.id === ac?.default_provider)
         const defaultProviderLabel = customEp?.name?.trim() || ac?.default_provider || ''
         const defaultModelLabel = ac?.default_model
@@ -157,9 +162,13 @@ const sections = computed<SummarySection[]>(() => {
         return [
           {
             label: t('wizard.summary.agent_endpoints'),
-            value: provCount > 0 ? t('wizard.summary.agent_endpoints_count', { count: provCount }) : t('wizard.summary.skipped'),
-            icon: configured(provCount > 0),
-            active: provCount > 0,
+            value: provCount > 0
+              ? t('wizard.summary.agent_endpoints_count', { count: provCount })
+              : hasImportedPrefs
+                ? t('wizard.summary.imported')
+                : t('wizard.summary.skipped'),
+            icon: configured(provCount > 0 || hasImportedPrefs),
+            active: provCount > 0 || hasImportedPrefs,
           },
           ...(defaultModelLabel
             ? [{ label: t('wizard.summary.agent_model'), value: defaultModelLabel, active: true }]

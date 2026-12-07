@@ -366,7 +366,8 @@ function toggleReadBatch(key: string) {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 450;
-  color: var(--t1);
+  color: var(--msg-muted, var(--t3));
+  transition: color 0.14s ease;
 }
 
 .context-group-secondary {
@@ -378,9 +379,12 @@ function toggleReadBatch(key: string) {
   font-weight: 400;
   color: var(--msg-muted, var(--t3));
   font-variant-numeric: tabular-nums;
+  transition: color 0.14s ease;
 }
 
-.context-group-trigger:hover .context-group-verb {
+.context-group-trigger:hover .context-group-verb,
+.context-group-trigger:hover .context-group-subject,
+.context-group-trigger:hover .context-group-secondary {
   color: var(--t2);
 }
 
@@ -388,9 +392,9 @@ function toggleReadBatch(key: string) {
   flex-shrink: 0;
   align-self: center;
   color: var(--msg-muted, var(--t3));
-  opacity: 0;
+  opacity: 0.75;
   transform: rotate(0deg);
-  transition: transform 0.15s ease, opacity 0.14s ease;
+  transition: transform 0.15s ease, opacity 0.14s ease, color 0.14s ease;
 }
 
 .context-group-trigger:hover .context-group-chevron,
@@ -399,14 +403,12 @@ function toggleReadBatch(key: string) {
   opacity: 1;
 }
 
-.context-group-chevron.is-open {
-  transform: rotate(90deg);
+.context-group-trigger:hover .context-group-chevron {
+  color: var(--t2);
 }
 
-@media (hover: none) {
-  .context-group-chevron {
-    opacity: 0.85;
-  }
+.context-group-chevron.is-open {
+  transform: rotate(90deg);
 }
 
 .context-group-body {
@@ -490,6 +492,7 @@ function toggleReadBatch(key: string) {
 .read-batch-verb {
   flex-shrink: 0;
   color: var(--msg-muted, var(--t3));
+  transition: color 0.14s ease;
 }
 
 .read-batch-count {
@@ -497,19 +500,31 @@ function toggleReadBatch(key: string) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--t1);
+  color: var(--msg-muted, var(--t3));
+  transition: color 0.14s ease;
+}
+
+.read-batch-trigger:hover .read-batch-verb,
+.read-batch-trigger:hover .read-batch-count {
+  color: var(--t2);
 }
 
 .read-batch-chevron {
   flex-shrink: 0;
   align-self: center;
-  opacity: 0;
-  transition: transform 0.15s ease, opacity 0.14s ease;
+  color: var(--msg-muted, var(--t3));
+  opacity: 0.75;
+  transition: transform 0.15s ease, opacity 0.14s ease, color 0.14s ease;
 }
 
 .read-batch-trigger:hover .read-batch-chevron,
+.read-batch-trigger:focus-visible .read-batch-chevron,
 .read-batch-chevron.is-open {
   opacity: 1;
+}
+
+.read-batch-trigger:hover .read-batch-chevron {
+  color: var(--t2);
 }
 
 .read-batch-chevron.is-open {

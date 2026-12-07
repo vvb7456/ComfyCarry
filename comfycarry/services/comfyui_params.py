@@ -1,3 +1,10 @@
+import math
+import re
+import shlex
+
+_FLOAT_NUMBER_PARAMS = frozenset({"reserve_vram", "vram_headroom"})
+_CUDA_DEVICE_RE = re.compile(r"^\d+(,\d+)*$")
+
 COMFYUI_PARAM_GROUPS = {
     "vram": {
         "label": "VRAM 管理",
@@ -290,6 +297,34 @@ for _gk, _gv in COMFYUI_PARAM_GROUPS.items():
             _FLAG_TO_PARAM[_flag] = (_gk, _val)
 
 
+def extract_extra_args(args) -> str:
+    """从 raw_args 提取 COMFYUI_PARAM_GROUPS 未收录的自定义 CLI 参数，避免增量修改时丢失。"""
+    known_prefix_flags = {
+        gv["flag_prefix"]
+        for gv in COMFYUI_PARAM_GROUPS.values()
+        if gv.get("flag_prefix")
+    }
+    extras: list[str] = []
+    i = 0
+    while i < len(args):
+        a = str(args[i])
+        if i == 0 and (a == "main.py" or a.endswith("/main.py")):
+            i += 1
+            continue
+        if a in ("--listen", "--port", "--cache-lru") and i + 1 < len(args):
+            i += 2
+            continue
+        if a in _FLAG_TO_PARAM:
+            i += 1
+            continue
+        if a in known_prefix_flags and i + 1 < len(args):
+            i += 2
+            continue
+        extras.append(a)
+        i += 1
+    return shlex.join(extras) if extras else ""
+
+
 def parse_comfyui_args(args):
     params = {k: (0 if v["type"] == "number" else ("default" if v["type"] == "select" else ""))
               for k, v in COMFYUI_PARAM_GROUPS.items()}
@@ -318,7 +353,15 @@ def parse_comfyui_args(args):
             # 通用 flag_prefix 回显: 遍历参数表找匹配的 flag 并读取下一个值
             for gk, gv in COMFYUI_PARAM_GROUPS.items():
                 if gv.get("flag_prefix") == a and i + 1 < len(args):
-                    params[gk] = args[i + 1]
+                    raw_val = args[i + 1]
+                    if gv.get("type") == "number":
+                        try:
+                            num = float(raw_val)
+                            params[gk] = int(num) if num.is_integer() else num
+                        except (TypeError, ValueError):
+                            params[gk] = raw_val
+                    else:
+                        params[gk] = raw_val
                     i += 2
                     break
             else:
@@ -343,8 +386,15 @@ def _depends_satisfied(params, gv):
 
 
 def build_comfyui_args(params):
-    args = ["--listen", params.get("listen", "0.0.0.0"),
-            "--port", str(params.get("port", 8188))]
+    listen = str(params.get("listen") or "0.0.0.0").strip()
+    try:
+        port = int(params.get("port", 8188))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid port") from exc
+    if port <= 0 or port > 65535:
+        raise ValueError("invalid port")
+
+    args = ["--listen", listen, "--port", str(port)]
 
     for gk, gv in COMFYUI_PARAM_GROUPS.items():
         val = params.get(gk)
@@ -356,16 +406,37 @@ def build_comfyui_args(params):
         if gv["type"] == "select" and "flag_map" in gv and val in gv["flag_map"]:
             args.append(gv["flag_map"][val])
         elif gv["type"] == "select" and "flag_prefix" in gv and val != "default":
-            args.extend([gv["flag_prefix"], str(val)])
+            allowed = {str(opt[0]) for opt in gv.get("options", ())}
+            sval = str(val)
+            if allowed and sval not in allowed:
+                raise ValueError(f"invalid value for {gk}")
+            args.extend([gv["flag_prefix"], sval])
         elif gv["type"] == "number" and "flag_prefix" in gv:
-            # 0 = 未设置 (默认值), 不产出 flag (含字符串 '0', 如命令行回显)
-            if val in (0, "", None) or str(val) == "0":
+            try:
+                num = float(val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid number for {gk}") from exc
+            if not math.isfinite(num) or num < 0:
+                raise ValueError(f"invalid number for {gk}")
+            if num == 0:
                 continue
-            args.extend([gv["flag_prefix"], str(int(val))])
+            if gk in _FLOAT_NUMBER_PARAMS:
+                formatted = str(int(num)) if num.is_integer() else f"{num:g}"
+                args.extend([gv["flag_prefix"], formatted])
+            else:
+                int_val = int(round(num))
+                if int_val <= 0:
+                    continue
+                args.extend([gv["flag_prefix"], str(int_val)])
         elif gv["type"] == "text" and "flag_prefix" in gv:
-            args.extend([gv["flag_prefix"], str(val)])
+            text_val = str(val).strip()
+            if not text_val:
+                continue
+            if gk == "cuda_device" and not _CUDA_DEVICE_RE.match(text_val):
+                raise ValueError("cuda_device must be comma-separated GPU indices (e.g. 0 or 0,1)")
+            args.extend([gv["flag_prefix"], text_val])
 
-    return " ".join(args)
+    return shlex.join(args)
 
 
 # 部署引擎 / 容器重启自动恢复都必须走这里, 不要再手写字符串:

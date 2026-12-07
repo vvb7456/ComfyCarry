@@ -342,9 +342,9 @@ function getImageGridClass(count: number): string {
   border-radius: var(--r-md);
   background: var(--msg-user-bg);
   border: 1px solid var(--msg-border);
-  color: var(--t1);
+  color: var(--read-fg);
   font-size: var(--agent-font-size, var(--text-base));
-  line-height: 1.6;
+  line-height: 1.65;
   word-break: break-word;
   overflow-wrap: anywhere;
 }
@@ -395,9 +395,9 @@ function getImageGridClass(count: number): string {
 }
 
 .ast-prose {
-  color: var(--t1);
+  color: var(--read-fg);
   font-size: var(--agent-font-size, var(--text-base));
-  line-height: 1.65;
+  line-height: 1.72;
   min-width: 0;
   overflow-wrap: anywhere;
 }

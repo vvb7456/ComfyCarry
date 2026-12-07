@@ -54,7 +54,7 @@ const ALWAYS_READONLY_TOOLS = new Set([
   'read_skill',
   'gen_get_options',
   'gen_get_runs',
-  'gen_view_media',
+  'view_media',
   'prompt_library',
   'model_search',
   'model_get_remote',
@@ -72,7 +72,7 @@ const ACTION_READONLY_RULES: Readonly<Record<string, ReadonlySet<string>>> = {
   download_tasks: new Set(['', 'snapshot', 'check', 'list', 'get', 'status']),
   sys_plugins: new Set(['', 'list', 'search', 'get', 'status']),
   bg_task: new Set(['', 'list', 'get', 'status']),
-  gen_input_media: new Set(['', 'list', 'get']),
+  gen_media: new Set(['', 'list', 'read_metadata', 'get']),
 }
 
 const TOOL_LABEL_KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -102,8 +102,8 @@ const TOOL_LABEL_KEYS: Readonly<Record<string, readonly string[]>> = {
   bg_task: ['task_id'],
   gen_get_options: ['model_type'],
   gen_get_runs: ['prompt_id', 'scope'],
-  gen_view_media: ['filename', 'subfolder'],
-  gen_input_media: ['filename', 'subfolder', 'media_type'],
+  view_media: ['filename', 'source', 'timestamp', 'frames'],
+  gen_media: ['source', 'filename', 'paths', 'subfolder', 'q'],
   gen_interrogate_image: ['filename', 'input_name'],
   gen_preprocess_image: ['type', 'preprocessor', 'filename', 'input_name'],
   prompt_library: ['q', 'query', 'texts', 'parent'],
@@ -142,8 +142,8 @@ const SHORT_TOOL_LABELS: Readonly<Record<string, LocalizedPair>> = {
   ask_user: ['提问确认', 'Ask user'],
   gen_get_options: ['生图选项', 'Options'],
   gen_get_runs: ['生图记录', 'Runs'],
-  gen_view_media: ['查看媒体', 'View media'],
-  gen_input_media: ['输入素材', 'Input media'],
+  view_media: ['查看媒体', 'View media'],
+  gen_media: ['媒体管理', 'Media'],
   gen_interrogate_image: ['标签反推', 'Interrogate'],
   gen_preprocess_image: ['图像预处理', 'Preprocess'],
   prompt_library: ['提示词库', 'Prompt lib'],
@@ -154,6 +154,8 @@ const ACTION_TOOL_LABELS: Readonly<Record<string, Readonly<Record<string, Locali
   sys_comfy_control: {
     free_vram: ['释放显存', 'Free VRAM'],
     restart: ['重启 ComfyUI', 'Restart ComfyUI'],
+    set_params: ['修改启动参数', 'Set params'],
+    switch_version: ['切换版本', 'Switch version'],
   },
   sys_plugins: {
     status: ['插件状态', 'Plugin status'],
@@ -191,9 +193,11 @@ const ACTION_TOOL_LABELS: Readonly<Record<string, Readonly<Record<string, Locali
     retry: ['重试下载', 'Retry download'],
     clear: ['清理下载', 'Clear downloads'],
   },
-  gen_input_media: {
-    list: ['输入素材', 'Input media'],
+  gen_media: {
+    list: ['浏览媒体', 'List media'],
+    read_metadata: ['读取元数据', 'Read metadata'],
     copy_to_input: ['复制素材', 'Copy to input'],
+    delete: ['删除媒体', 'Delete media'],
   },
   prompt_library: {
     tree: ['词库分类', 'Tag categories'],
@@ -387,7 +391,21 @@ export function extractToolSubtitle(
     const sha = formatScalarArg(args.sha256)
     return sha ? sha.slice(0, 12) : ''
   }
-  if (canonical === 'sys_comfy_control' || canonical === 'ui_get_context' || canonical === 'ui_generate_interrupt') {
+  if (canonical === 'sys_comfy_control') {
+    if (args.action === 'switch_version') {
+      const ver = formatScalarArg(args.version)
+      return ver ? truncateSubtitle(ver, maxLen) : ''
+    }
+    if (args.action === 'set_params') {
+      const keys = args.params && typeof args.params === 'object'
+        ? Object.keys(args.params as Record<string, unknown>)
+        : []
+      if (typeof args.extra_args === 'string') keys.push('extra_args')
+      return keys.length ? truncateSubtitle(keys.join(', '), maxLen) : ''
+    }
+    return ''
+  }
+  if (canonical === 'ui_get_context' || canonical === 'ui_generate_interrupt') {
     return ''
   }
   if (canonical === 'ui_generate_submit') {

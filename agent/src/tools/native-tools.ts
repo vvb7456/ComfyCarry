@@ -13,11 +13,16 @@ import {
 import {
   formatCaughtError,
   formatFlaskError,
+  lookupKnownErrorHint,
   toolError,
   toolOk,
   toolTextOk,
 } from "./result.js";
-import { findOfficialModelVersion, searchOfficialModels } from "./official-models.js";
+import {
+  findOfficialModelVersion,
+  findOfficialModelVersionById,
+  searchOfficialModels,
+} from "./official-models.js";
 import { listAvailableSkills, readSkillByName } from "../skills.js";
 import { compactDownloadTaskPayload, type TaskRuntime } from "../task-runtime.js";
 import type { AgentMode } from "../types.js";
@@ -118,8 +123,43 @@ const KNOWN_MODEL_DIR_KEYS = new Set([
   "workflows",
 ]);
 
+const WD14_TAGGER_DIR = "{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models";
+
+const KNOWN_WD14_TAGGER_VERSION_IDS: ReadonlyArray<{
+  model: string;
+  label: string;
+  versionIds: readonly [number, number];
+}> = [
+  { model: "wd-eva02-large-tagger-v3", label: "WD EVA02 Large v3", versionIds: [-10000468, -10000469] },
+  { model: "wd-vit-tagger-v3", label: "WD ViT v3", versionIds: [-10000470, -10000471] },
+];
+
+function getRequiredPreprocessorVersionIds(type: string, lineartAnime?: boolean): number[] {
+  if (type === "pose") return [-10000386, -10000387];
+  if (type === "depth") return [-10000388];
+  if (type === "lineart") return lineartAnime ? [-10000437] : [-10000435, -10000436];
+  return [];
+}
+
 function escapeMeiliString(val: string): string {
   return val.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+const SPECIAL_MODEL_DIR_REL: Readonly<Record<string, string>> = {
+  seedvr2: "models/SEEDVR2",
+  "aura-sr": "models/Aura-SR",
+  ultralytics_bbox: "models/ultralytics/bbox",
+  ultralytics_segm: "models/ultralytics/segm",
+  mmdets_bbox: "models/mmdets/bbox",
+  mmdets_segm: "models/mmdets/segm",
+  latent_upscale_models: "models/upscale_models",
+  wildcards: "wildcards",
+  workflows: "user",
+};
+
+function resolveModelDirTemplate(key: string): string {
+  const rel = SPECIAL_MODEL_DIR_REL[key] ?? `models/${key}`;
+  return `{ComfyUI}/${rel}`;
 }
 
 function normalizeCheckFileSpec(spec: {
@@ -140,21 +180,26 @@ function normalizeCheckFileSpec(spec: {
     } else if (rawPath.startsWith("models/")) {
       out.path = `{ComfyUI}/${rawPath}`;
     } else {
-      const firstSeg = rawPath.split("/")[0] || "";
-      out.path = KNOWN_MODEL_DIR_KEYS.has(firstSeg)
-        ? `{ComfyUI}/models/${rawPath}`
-        : `{ComfyUI}/${rawPath}`;
+      const slashIdx = rawPath.indexOf("/");
+      const firstSeg = slashIdx >= 0 ? rawPath.slice(0, slashIdx) : rawPath;
+      const rest = slashIdx >= 0 ? rawPath.slice(slashIdx + 1) : "";
+      if (firstSeg in SPECIAL_MODEL_DIR_REL || KNOWN_MODEL_DIR_KEYS.has(firstSeg)) {
+        const dirTpl = resolveModelDirTemplate(firstSeg);
+        out.path = rest ? `${dirTpl}/${rest}` : dirTpl;
+      } else {
+        out.path = `{ComfyUI}/${rawPath}`;
+      }
     }
     return out;
   }
 
   if (rawSaveDir) {
     out.save_dir =
-      !rawSaveDir.includes("/") && KNOWN_MODEL_DIR_KEYS.has(rawSaveDir)
-        ? `{ComfyUI}/models/${rawSaveDir}`
+      !rawSaveDir.includes("/") && (rawSaveDir in SPECIAL_MODEL_DIR_REL || KNOWN_MODEL_DIR_KEYS.has(rawSaveDir))
+        ? resolveModelDirTemplate(rawSaveDir)
         : rawSaveDir;
   } else if (rawModelType) {
-    out.save_dir = `{ComfyUI}/models/${rawModelType}`;
+    out.save_dir = resolveModelDirTemplate(rawModelType);
   }
   if (rawFilename) out.filename = rawFilename;
   return out;
@@ -246,7 +291,8 @@ function formatLogEntries(
     return { text: "", returned_lines: 0, matched_lines: 0 };
   }
 
-  const ctx = Math.min(5, Math.max(0, Number(opts.contextLines ?? 2)));
+  const defaultCtx = errorsOnly && !query ? 1 : 2;
+  const ctx = Math.min(5, Math.max(0, Number(opts.contextLines ?? defaultCtx)));
   const ranges: Array<[number, number]> = [];
   for (const idx of matchedIndices) {
     const start = Math.max(0, idx - ctx);
@@ -270,7 +316,6 @@ function formatLogEntries(
     if (remaining <= 0) break;
     const len = e - s + 1;
     if (len > remaining) {
-      if (selectedRanges.length > 0) break;
       selectedRanges.unshift([e - remaining + 1, e]);
       returned += remaining;
       break;
@@ -393,31 +438,75 @@ function pickRecordKeys(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function compactLoraTriggers(
-  raw: unknown,
-  allowedKeys: Set<string>,
-  detailed: boolean
-): Record<string, unknown> | undefined {
-  const picked = pickRecordKeys(raw, allowedKeys);
-  if (!picked || detailed) return picked;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(picked)) {
-    if (Array.isArray(v)) {
-      const strs = v.filter((x): x is string => typeof x === "string");
-      out[k] = strs.length > 12 ? [...strs.slice(0, 12), `...(+${strs.length - 12})`] : strs;
-    } else if (typeof v === "string") {
-      out[k] = v.length > 220 ? `${v.slice(0, 220)}…` : v;
-    } else {
-      out[k] = v;
+const DEFAULT_LORA_TRIGGER_LIMIT = 3;
+
+function normalizeTriggerWordList(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string") continue;
+      for (const part of item.split(",")) {
+        const w = part.trim();
+        if (w) out.push(w);
+      }
     }
+    return out;
   }
-  return out;
+  if (typeof raw === "string") {
+    return raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function compactLoraTriggers(
+  rawTriggers: unknown,
+  rawTriggerMeta: unknown,
+  allowedKeys: Set<string>,
+  fullTriggers: boolean
+): Record<string, unknown> | undefined {
+  const pickedMeta = pickRecordKeys(rawTriggerMeta, allowedKeys);
+  const pickedRaw = pickRecordKeys(rawTriggers, allowedKeys);
+  const keys = new Set<string>([
+    ...Object.keys(pickedMeta || {}),
+    ...Object.keys(pickedRaw || {}),
+  ]);
+  if (keys.size === 0) return undefined;
+
+  const out: Record<string, unknown> = {};
+  for (const k of keys) {
+    const metaObj =
+      pickedMeta && pickedMeta[k] && typeof pickedMeta[k] === "object" && !Array.isArray(pickedMeta[k])
+        ? (pickedMeta[k] as Record<string, unknown>)
+        : undefined;
+    const words =
+      metaObj && Array.isArray(metaObj.words)
+        ? normalizeTriggerWordList(metaObj.words)
+        : normalizeTriggerWordList(pickedRaw?.[k]);
+    if (words.length === 0) continue;
+
+    const sources =
+      metaObj && Array.isArray(metaObj.sources)
+        ? metaObj.sources.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+        : [];
+    const truncated = !fullTriggers && words.length > DEFAULT_LORA_TRIGGER_LIMIT;
+    out[k] = {
+      words: truncated ? words.slice(0, DEFAULT_LORA_TRIGGER_LIMIT) : words,
+      total: words.length,
+      ...(truncated ? { truncated: true } : {}),
+      ...(sources.length > 0 ? { sources } : {}),
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function filterGenerateOptions(
   raw: Record<string, unknown>,
   modelType?: string,
-  detailed = false
+  detailed = false,
+  fullTriggers = false
 ): Record<string, unknown> {
   // 架构兼容性过滤已统一由后端 /api/generate/options?model_type=... 完成，此处仅做数量截断与字段精简。
   const ckpts = capStringList(raw.checkpoints);
@@ -455,7 +544,7 @@ function filterGenerateOptions(
     }
   }
 
-  const triggers = compactLoraTriggers(raw.lora_triggers, loraSet, detailed);
+  const triggers = compactLoraTriggers(raw.lora_triggers, raw.lora_trigger_meta, loraSet, fullTriggers);
   if (triggers) out.lora_triggers = triggers;
 
   if (detailed) {
@@ -463,7 +552,25 @@ function filterGenerateOptions(
       if (!rec) return undefined;
       const compacted: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(rec)) {
-        compacted[k] = compactDownloadTaskPayload(v);
+        const cleaned = compactDownloadTaskPayload(v);
+        if (
+          !fullTriggers &&
+          cleaned &&
+          typeof cleaned === "object" &&
+          !Array.isArray(cleaned) &&
+          Array.isArray((cleaned as Record<string, unknown>).trainedWords)
+        ) {
+          const item = { ...(cleaned as Record<string, unknown>) };
+          const words = item.trainedWords as unknown[];
+          if (words.length > DEFAULT_LORA_TRIGGER_LIMIT) {
+            item.trainedWords = words.slice(0, DEFAULT_LORA_TRIGGER_LIMIT);
+            item.trainedWords_total = words.length;
+            item.trainedWords_truncated = true;
+          }
+          compacted[k] = item;
+        } else {
+          compacted[k] = cleaned;
+        }
       }
       return compacted;
     };
@@ -540,13 +647,18 @@ export function createNativeTools(
     name: "gen_get_options",
     label: "查询本地可用模型与采样选项",
     description:
-      "List installed ComfyUI checkpoints, UNets, LoRAs (with triggers), CLIPs, VAEs, ControlNets, upscalers, samplers, and schedulers (capped at 150 per category).",
+      "List installed ComfyUI checkpoints, UNets, LoRAs (with triggers), CLIPs, VAEs, ControlNets, upscalers, samplers, and schedulers.",
     parameters: Type.Object({
       model_type: Type.Optional(
         Type.String({ description: "Architecture filter (e.g. sdxl, pony, illustrious, flux1, flux2dev, zimage, wan22_i2v)" })
       ),
       detailed: Type.Optional(
-        Type.Boolean({ description: "Include full metadata & untruncated LoRA triggers (default: false)" })
+        Type.Boolean({ description: "Include full model metadata (default: false)" })
+      ),
+      full_triggers: Type.Optional(
+        Type.Boolean({
+          description: "Return all LoRA trigger words without the default 3-tag truncation (default: false)",
+        })
       ),
       include_embeddings: Type.Optional(
         Type.Boolean({ description: "Also fetch local embeddings (default: false)" })
@@ -569,11 +681,21 @@ export function createNativeTools(
           : Promise.resolve(null),
       ]);
       if (!optResp.ok) {
-        return formatFlaskError(optResp, maxOutputChars);
+        const supported =
+          optResp.data &&
+          typeof optResp.data === "object" &&
+          Array.isArray((optResp.data as Record<string, unknown>).supported_model_types)
+            ? ((optResp.data as Record<string, unknown>).supported_model_types as string[])
+            : [];
+        return formatFlaskError(
+          optResp,
+          maxOutputChars,
+          supported.length > 0 ? `Supported model_type values: ${supported.join(", ")}.` : undefined
+        );
       }
       const trimmed =
         optResp.data && typeof optResp.data === "object"
-          ? filterGenerateOptions(optResp.data, params.model_type, Boolean(params.detailed))
+          ? filterGenerateOptions(optResp.data, params.model_type, Boolean(params.detailed), Boolean(params.full_triggers))
           : { raw: optResp.data };
       if (embResp) {
         trimmed.embeddings = embResp.ok ? embResp.data?.embeddings ?? [] : [];
@@ -632,17 +754,19 @@ export function createNativeTools(
       let liveProgress: unknown = undefined;
 
       if (queueResp) {
-        out.queue_ok = queueResp.ok;
-        const qData = queueResp.data && typeof queueResp.data === "object" ? queueResp.data : {};
-        const running = summarizeQueueItems((qData as Record<string, unknown>).queue_running);
-        const pending = summarizeQueueItems((qData as Record<string, unknown>).queue_pending);
+        const qData = queueResp.data && typeof queueResp.data === "object" ? (queueResp.data as Record<string, unknown>) : {};
+        const queueErrKey = typeof qData.error_key === "string" && qData.error_key ? qData.error_key : undefined;
+        out.queue_ok = queueResp.ok && !queueErrKey;
+        const running = summarizeQueueItems(qData.queue_running);
+        const pending = summarizeQueueItems(qData.queue_pending);
         runningIds = running.map((r) => String((r as Record<string, unknown>).prompt_id || "")).filter(Boolean);
         pendingIds = pending.map((r) => String((r as Record<string, unknown>).prompt_id || "")).filter(Boolean);
-        liveProgress = (qData as Record<string, unknown>).live_progress;
+        liveProgress = qData.live_progress;
         out.queue = {
           queue_running: running,
           queue_pending: pending,
           ...(liveProgress ? { live_progress: liveProgress } : {}),
+          ...(queueErrKey ? { error_key: queueErrKey } : {}),
         };
       }
       if (bgResp) {
@@ -655,6 +779,27 @@ export function createNativeTools(
         }
         out.history_ok = histResp.ok;
         out.history = histResp.data;
+      }
+      if (wantQueue && !wantHistory && out.queue_ok === false) {
+        return toolError(
+          {
+            status: queueResp?.ok ? undefined : queueResp?.status,
+            error: "Failed to query ComfyUI queue",
+            data: queueResp?.data,
+            hint: "Check ComfyUI status with sys_inspect(sections=['comfyui']).",
+          },
+          maxOutputChars
+        );
+      }
+      if (wantQueue && wantHistory && out.queue_ok === false && out.history_ok === false) {
+        return toolError(
+          {
+            error: "Failed to query ComfyUI queue/history",
+            data: queueResp?.data ?? histResp?.data,
+            hint: "Check ComfyUI status with sys_inspect(sections=['comfyui']).",
+          },
+          maxOutputChars
+        );
       }
 
       if (targetPid) {
@@ -699,28 +844,34 @@ export function createNativeTools(
     },
   });
 
-  const genViewMedia = defineTool({
-    name: "gen_view_media",
-    label: "查看图片或视频首帧",
-    description: "Load an image or video first-frame thumbnail (max 6MB) for visual inspection.",
+  const viewMedia = defineTool({
+    name: "view_media",
+    label: "查看图片或视频帧",
+    description:
+      "Load an image or sampled video frames (with metadata) from ComfyUI output/input/temp or chat attachments for visual inspection.",
     parameters: Type.Object({
-      filename: Type.String({ description: "Filename (may include subfolder for ComfyUI dirs)" }),
-      subfolder: Type.Optional(Type.String({ description: "Optional subfolder" })),
-      type: Type.Optional(
+      filename: Type.String({ description: "Relative file path (may include subfolder)" }),
+      source: Type.Optional(
         Type.Union(
           [
             Type.Literal("output"),
-            Type.Literal("temp"),
             Type.Literal("input"),
+            Type.Literal("temp"),
             Type.Literal("attachment"),
           ],
-          { description: "Default: output" }
+          { description: "Media location (default: output)" }
         )
       ),
-      is_video: Type.Optional(Type.Boolean({ description: "Extract video first frame" })),
+      subfolder: Type.Optional(Type.String({ description: "Optional subfolder prefix" })),
+      frames: Type.Optional(
+        Type.Number({ minimum: 1, maximum: 9, description: "Video grid frame count (1-9, default: 4)" })
+      ),
+      timestamp: Type.Optional(
+        Type.Number({ minimum: 0, description: "Video timestamp in seconds for single-frame view (overrides frames)" })
+      ),
     }),
     async execute(_id, params, signal) {
-      const mediaType = params.type || "output";
+      const source = params.source || "output";
       if (getModelVision && !getModelVision()) {
         return toolError(
           { error: "Current model does not support vision image input" },
@@ -730,7 +881,8 @@ export function createNativeTools(
 
       const lower = params.filename.toLowerCase();
       const useVideoThumb =
-        Boolean(params.is_video) ||
+        params.timestamp !== undefined ||
+        params.frames !== undefined ||
         lower.endsWith(".mp4") ||
         lower.endsWith(".webm") ||
         lower.endsWith(".mov") ||
@@ -740,12 +892,15 @@ export function createNativeTools(
         lower.endsWith(".gif");
 
       let resp: { ok: boolean; status: number; contentType: string; buffer: Buffer; error?: string };
-      if (mediaType === "attachment" && !useVideoThumb) {
+      let videoInfo: Record<string, unknown> | undefined;
+      let sampledLabel = "";
+
+      if (source === "attachment" && !useVideoThumb) {
         resp = await flask.requestBinary(
           `/api/agent/attachments/${encodeURIComponent(params.filename.trim())}`,
           { maxBytes: 6 * 1024 * 1024, signal }
         );
-      } else if (mediaType === "input" && !useVideoThumb) {
+      } else if (source === "input" && !useVideoThumb) {
         const relName =
           params.subfolder && !params.filename.includes("/")
             ? `${params.subfolder.replace(/^\/+|\/+$/g, "")}/${params.filename}`
@@ -764,15 +919,43 @@ export function createNativeTools(
           subfolder = filename.slice(0, idx).replace(/^\/+|\/+$/g, "");
           filename = filename.slice(idx + 1);
         }
-        resp = await flask.requestBinary(endpoint, {
-          query: {
-            filename,
-            subfolder,
-            type: mediaType,
-          },
-          maxBytes: 6 * 1024 * 1024,
-          signal,
-        });
+
+        const thumbQuery: Record<string, string | number | undefined> = {
+          filename,
+          subfolder,
+          type: source,
+        };
+        if (useVideoThumb) {
+          if (params.timestamp !== undefined && Number.isFinite(params.timestamp)) {
+            const ts = Math.max(0, Number(params.timestamp));
+            thumbQuery.timestamp = ts;
+            sampledLabel = `video frame @ ${ts.toFixed(1)}s`;
+          } else {
+            const count = Math.min(9, Math.max(1, Math.round(Number(params.frames ?? 4))));
+            thumbQuery.frames = count;
+            sampledLabel = count > 1 ? `video ${count}-frame grid` : "video frame";
+          }
+        }
+
+        const [binResp, infoResp] = await Promise.all([
+          flask.requestBinary(endpoint, {
+            query: thumbQuery,
+            maxBytes: 6 * 1024 * 1024,
+            signal,
+          }),
+          useVideoThumb
+            ? flask
+                .requestJson<Record<string, unknown>>("GET", "/api/comfyui/video-info", {
+                  query: { filename, subfolder, type: source },
+                  signal,
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        resp = binResp;
+        if (infoResp?.ok && infoResp.data && typeof infoResp.data === "object") {
+          videoInfo = infoResp.data;
+        }
       }
 
       if (!resp.ok) {
@@ -795,14 +978,14 @@ export function createNativeTools(
             // keep raw error text
           }
         }
-        const isAttachment404 = mediaType === "attachment" && resp.status === 404;
+        const isAttachment404 = source === "attachment" && resp.status === 404;
         return toolError(
           {
             status: resp.status,
             error: isAttachment404 ? "Chat attachment not found" : parsedError || resp.error || "Failed to read media",
             ...(parsedData ? { data: parsedData } : {}),
             ...(isAttachment404
-              ? { hint: "Verify filename comes from this session's uploaded attachments, or use output/input/temp for ComfyUI files." }
+              ? { hint: "Verify filename comes from this session's uploaded attachments, or use source='output'|'input'|'temp' for ComfyUI files." }
               : {}),
           },
           maxOutputChars
@@ -822,7 +1005,35 @@ export function createNativeTools(
       } catch {
         // Fall back to original bytes when resize worker/WASM is unavailable
       }
-      const headerText = `Loaded ${mediaType}/${params.subfolder ? `${params.subfolder}/` : ""}${params.filename} (${mimeType}, ${resp.buffer.byteLength} bytes)${dimNote ? `\n${dimNote}` : ""}`;
+
+      let videoSummary = "";
+      if (videoInfo) {
+        const metaParts: string[] = [];
+        if (typeof videoInfo.duration_sec === "number") metaParts.push(`${videoInfo.duration_sec}s`);
+        if (typeof videoInfo.width === "number" && typeof videoInfo.height === "number") {
+          metaParts.push(`${videoInfo.width}x${videoInfo.height}`);
+        }
+        if (typeof videoInfo.fps === "number") metaParts.push(`${videoInfo.fps}fps`);
+        if (typeof videoInfo.video_codec === "string") metaParts.push(videoInfo.video_codec);
+        if (videoInfo.has_audio === true) {
+          const audioDetail = [
+            typeof videoInfo.audio_codec === "string" ? videoInfo.audio_codec : "",
+            typeof videoInfo.audio_sample_rate === "number" ? `${videoInfo.audio_sample_rate}Hz` : "",
+            typeof videoInfo.audio_channels === "number" ? `${videoInfo.audio_channels}ch` : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          metaParts.push(audioDetail ? `audio: ${audioDetail}` : "audio: yes");
+        } else if (videoInfo.has_audio === false) {
+          metaParts.push("no audio");
+        }
+        if (metaParts.length > 0) {
+          videoSummary = ` | ${metaParts.join(", ")}`;
+        }
+      }
+
+      const modeTag = sampledLabel ? `${sampledLabel}${videoSummary}` : `${mimeType}, ${resp.buffer.byteLength} bytes`;
+      const headerText = `Loaded ${source}/${params.subfolder ? `${params.subfolder}/` : ""}${params.filename} (${modeTag})${dimNote ? `\n${dimNote}` : ""}`;
       return {
         content: [
           {
@@ -838,69 +1049,185 @@ export function createNativeTools(
         details: {
           filename: params.filename,
           subfolder: params.subfolder || "",
-          type: mediaType,
+          source,
           mimeType,
           bytes: resp.buffer.byteLength,
+          ...(videoInfo ? { video_info: videoInfo } : {}),
         },
       };
     },
   });
 
-  const genInputMedia = defineTool({
-    name: "gen_input_media",
-    label: "管理生图输入素材",
+  const genMedia = defineTool({
+    name: "gen_media",
+    label: "管理生图产物与素材",
     description:
-      "List ComfyUI input/ media or copy a static image (attachment/output/temp) into input/ root (returns the new filename).",
+      "Manage ComfyUI media files (list, read_metadata, copy_to_input, delete). Use view_media for visual inspection.",
     parameters: Type.Object({
-      action: Type.Union([Type.Literal("list"), Type.Literal("copy_to_input")]),
-      source_type: Type.Optional(
-        Type.Union([Type.Literal("attachment"), Type.Literal("output"), Type.Literal("temp")], {
-          description: "copy_to_input source (default: output)",
+      action: Type.Union([
+        Type.Literal("list"),
+        Type.Literal("read_metadata"),
+        Type.Literal("copy_to_input"),
+        Type.Literal("delete"),
+      ]),
+      source: Type.Optional(
+        Type.Union(
+          [
+            Type.Literal("output"),
+            Type.Literal("input"),
+            Type.Literal("temp"),
+            Type.Literal("attachment"),
+          ],
+          {
+            description: "Media location (default: output; list/delete: output|input only)",
+          }
+        )
+      ),
+      filename: Type.Optional(Type.String({ description: "Relative file path (may include subfolder)" })),
+      paths: Type.Optional(Type.Array(Type.String(), { description: "Batch relative paths for delete (max 100)" })),
+      subfolder: Type.Optional(Type.String({ description: "Subfolder filter (list) or prefix for filename" })),
+      media_type: Type.Optional(
+        Type.Union([Type.Literal("all"), Type.Literal("image"), Type.Literal("video")], {
+          description: "list filter (default: all)",
         })
       ),
-      filename: Type.Optional(Type.String({ description: "Required for copy_to_input" })),
-      subfolder: Type.Optional(Type.String({ description: "Single-level subfolder for list or output/temp copy" })),
-      media_type: Type.Optional(
-        Type.Union([Type.Literal("image"), Type.Literal("video")], {
-          description: "list filter (default: image)",
-        })
+      q: Type.Optional(Type.String({ description: "Substring filter for list" })),
+      limit: Type.Optional(Type.Number({ minimum: 1, maximum: 100, description: "list page size (1-100, default: 30)" })),
+      offset: Type.Optional(Type.Number({ minimum: 0, description: "list offset (default: 0)" })),
+      include_workflow: Type.Optional(
+        Type.Boolean({ description: "read_metadata: include UI workflow JSON (default: false)" })
       ),
     }),
     async execute(_id, params, signal) {
+      const source = params.source || "output";
+
       if (params.action === "list") {
-        const mediaType = params.media_type || "image";
-        const resp = await flask.requestJson<Record<string, unknown>>("GET", "/api/generate/input-images", {
+        if (source !== "output" && source !== "input") {
+          return toolError(
+            {
+              error: `Invalid source '${source}' for list`,
+              hint: "Use source='output' or source='input' for action='list'.",
+            },
+            maxOutputChars
+          );
+        }
+        const mediaType = params.media_type || "all";
+        const limit = Math.min(100, Math.max(1, Number(params.limit ?? 30)));
+        const offset = Math.max(0, Number(params.offset ?? 0));
+        const resp = await flask.requestJson<Record<string, unknown>>("GET", "/api/generate/media", {
           query: {
+            dir: source,
             subfolder: params.subfolder,
-            media_type: params.media_type,
+            media_type: mediaType,
+            q: params.q,
+            limit,
+            offset,
           },
           signal,
         });
         if (!resp.ok) return formatFlaskError(resp, maxOutputChars);
-        const items = Array.isArray(resp.data?.images) ? resp.data.images : [];
-        return toolOk(
-          {
-            media_type: mediaType,
-            files: items,
-            ...(mediaType === "video" ? { videos: items } : { images: items }),
-          },
-          maxOutputChars
-        );
+        return toolOk(resp.data, maxOutputChars);
       }
-      if (!params.filename) {
+
+      if (params.action === "read_metadata") {
+        const filename = params.filename?.trim() || "";
+        if (!filename) {
+          return toolError(
+            {
+              error: "filename is required for read_metadata",
+              hint: "Pass a relative path from gen_media(action='list'), gen_get_runs, or an attachment filename with source='attachment'.",
+            },
+            maxOutputChars
+          );
+        }
+        const resp = await flask.requestJson<Record<string, unknown>>("GET", "/api/generate/media/metadata", {
+          query: {
+            type: source,
+            filename,
+            subfolder: params.subfolder,
+            ...(params.include_workflow ? { include_workflow: "1" } : {}),
+          },
+          signal,
+        });
+        return resp.ok ? toolOk(resp.data, maxOutputChars) : formatFlaskError(resp, maxOutputChars);
+      }
+
+      if (params.action === "delete") {
+        if (source !== "output" && source !== "input") {
+          return toolError(
+            {
+              error: `Invalid source '${source}' for delete`,
+              hint: "Use source='output' or source='input' for action='delete'.",
+            },
+            maxOutputChars
+          );
+        }
+        const rawList: string[] = [];
+        if (Array.isArray(params.paths)) {
+          for (const p of params.paths) {
+            if (typeof p === "string" && p.trim()) rawList.push(p.trim());
+          }
+        }
+        if (params.filename?.trim()) {
+          const fn = params.filename.trim();
+          const sub = params.subfolder?.trim().replace(/^\/+|\/+$/g, "") || "";
+          rawList.push(sub && !fn.includes("/") ? `${sub}/${fn}` : fn);
+        }
+        const paths = [...new Set(rawList)];
+        if (paths.length === 0) {
+          return toolError(
+            {
+              error: "paths or filename is required for delete",
+              hint: "Provide relative file paths obtained from gen_media(action='list', source='output'|'input').",
+            },
+            maxOutputChars
+          );
+        }
+        const resp = await flask.requestJson<Record<string, unknown>>("POST", "/api/generate/media/batch-delete", {
+          body: { dir: source, paths },
+          signal,
+        });
+        if (!resp.ok) return formatFlaskError(resp, maxOutputChars);
+        const delData = resp.data && typeof resp.data === "object" ? resp.data : {};
+        const deletedArr = Array.isArray(delData.deleted) ? delData.deleted : [];
+        const hasErrors =
+          delData.errors && typeof delData.errors === "object" && Object.keys(delData.errors).length > 0;
+        if (deletedArr.length === 0 && hasErrors) {
+          return {
+            ...toolOk({ ...delData, ok: false, error: "Failed to delete requested media files" }, maxOutputChars),
+            isError: true,
+          };
+        }
+        if (deletedArr.length > 0 && hasErrors) {
+          return toolOk({ ...delData, ok: true, partial: true }, maxOutputChars);
+        }
+        return toolOk(delData, maxOutputChars);
+      }
+
+      // action === "copy_to_input"
+      const filename = params.filename?.trim() || "";
+      if (!filename) {
         return toolError(
           {
             error: "filename is required for copy_to_input",
-            hint: "Provide an attachment filename or an output filename from gen_get_runs(scope='history').",
+            hint: "Provide an attachment filename or an output path from gen_media(action='list') or gen_get_runs.",
           },
           maxOutputChars
         );
       }
-      const sourceType = params.source_type || "output";
-      if (sourceType === "attachment") {
+      if (source === "input") {
+        return toolError(
+          {
+            error: "source='input' cannot be copied into input/",
+            hint: "File is already in input/. Use source='output', 'temp', or 'attachment'.",
+          },
+          maxOutputChars
+        );
+      }
+      if (source === "attachment") {
         const resp = await flask.requestJson(
           "POST",
-          `/api/agent/attachments/${encodeURIComponent(params.filename.trim())}/copy-to-input`,
+          `/api/agent/attachments/${encodeURIComponent(filename)}/copy-to-input`,
           { signal }
         );
         return resp.ok
@@ -909,9 +1236,9 @@ export function createNativeTools(
       }
       const resp = await flask.requestJson("POST", "/api/generate/copy-output-image", {
         body: {
-          filename: params.filename,
+          filename,
           subfolder: params.subfolder || "",
-          type: sourceType,
+          type: source,
         },
         signal,
       });
@@ -925,7 +1252,7 @@ export function createNativeTools(
     name: "gen_interrogate_image",
     label: "WD14 图片标签反推",
     description:
-      "Run ComfyUI WD14 Tagger on an image in input/ root to extract Danbooru tags (async-tracked via bg_task if slower than wait_seconds).",
+      "Run ComfyUI WD14 Tagger on an image in input/ root to extract Danbooru tags.",
     parameters: Type.Object({
       input_name: Type.String({ description: "Image filename in input/ root (subdirectories not supported)" }),
       model: Type.Optional(Type.String({ description: "WD14 model name (omit for default)" })),
@@ -936,10 +1263,139 @@ export function createNativeTools(
       wait_seconds: Type.Optional(Type.Number({ description: "Sync wait in seconds before backgrounding (0-60, default: 15)" })),
     }),
     async execute(toolCallId, params, signal) {
+      const inputName = (params.input_name || "").trim();
+      if (!inputName) {
+        return toolError(
+          {
+            status: 400,
+            error_code: "missing_input_name",
+            error: "input_name is required",
+            hint: "Provide an image filename located directly in ComfyUI input/ root.",
+          },
+          maxOutputChars
+        );
+      }
+      if (inputName.includes("/") || inputName.includes("\\")) {
+        return toolError(
+          {
+            status: 400,
+            error_code: "subdirectory_not_supported",
+            error: `Subdirectory path '${inputName}' is not supported by gen_interrogate_image`,
+            hint: "WD14 Tagger only reads images directly in ComfyUI input/ root. Copy the image to input/ root first (e.g. via gen_media(action='copy_to_input')) and pass only the root filename.",
+          },
+          maxOutputChars
+        );
+      }
+
+      let resolvedModel = params.model?.trim() || "";
+      const resolveKnownTagger = (def: (typeof KNOWN_WD14_TAGGER_VERSION_IDS)[number]) => {
+        const specs = def.versionIds
+          .map((vid) => findOfficialModelVersionById(vid)?.version)
+          .filter((v): v is NonNullable<typeof v> => Boolean(v && v.target_path));
+        const totalBytes = specs.reduce((sum, v) => sum + (v.size_bytes || 0), 0);
+        return {
+          model: def.model,
+          label: def.label,
+          size_mb: totalBytes ? Math.round(totalBytes / (1024 * 1024)) : undefined,
+          specs,
+          paths: specs.length === 2
+            ? specs.map((v) => v.target_path)
+            : [`${WD14_TAGGER_DIR}/${def.model}.onnx`, `${WD14_TAGGER_DIR}/${def.model}.csv`],
+        };
+      };
+
+      const checkTargets = resolvedModel
+        ? (() => {
+            const knownDef = KNOWN_WD14_TAGGER_VERSION_IDS.find((m) => m.model === resolvedModel);
+            if (knownDef) return [resolveKnownTagger(knownDef)];
+            return [
+              {
+                model: resolvedModel,
+                label: undefined,
+                size_mb: undefined,
+                specs: [],
+                paths: [
+                  `${WD14_TAGGER_DIR}/${resolvedModel}.onnx`,
+                  `${WD14_TAGGER_DIR}/${resolvedModel}.csv`,
+                ],
+              },
+            ];
+          })()
+        : KNOWN_WD14_TAGGER_VERSION_IDS.map(resolveKnownTagger);
+
+      const allPaths = checkTargets.flatMap((t) => t.paths);
+      const depCheck = await flask
+        .requestJson<{ results?: Array<{ installed?: boolean; downloading?: boolean }> }>(
+          "POST",
+          "/api/downloads/check",
+          { body: { files: allPaths.map((p) => ({ path: p })) }, signal }
+        )
+        .catch(() => null);
+
+      if (depCheck?.ok && Array.isArray(depCheck.data?.results) && depCheck.data.results.length === allPaths.length) {
+        let cursor = 0;
+        let readyModel: string | null = null;
+        let anyDownloading = false;
+        const missingOptions: Array<Record<string, unknown>> = [];
+
+        for (const item of checkTargets) {
+          const slice = depCheck.data.results.slice(cursor, cursor + item.paths.length);
+          cursor += item.paths.length;
+          const allInstalled = slice.every((r) => r?.installed === true);
+          if (allInstalled) {
+            readyModel = item.model;
+            break;
+          }
+          if (slice.some((r) => r?.downloading === true)) anyDownloading = true;
+          const missingFiles = item.paths
+            .map((p, idx) => {
+              if (slice[idx]?.installed === true) return null;
+              const spec = item.specs[idx];
+              return {
+                filename: spec?.filename || p.split("/").pop() || p,
+                target_path: p,
+                ...(spec?.sha256 ? { sha256: spec.sha256 } : {}),
+                ...(spec?.size_bytes ? { size_mb: Math.round(spec.size_bytes / (1024 * 1024)) } : {}),
+                ...(slice[idx]?.downloading ? { downloading: true } : {}),
+              };
+            })
+            .filter(Boolean);
+          missingOptions.push({
+            model: item.model,
+            ...(item.label ? { label: item.label } : {}),
+            ...(item.size_mb ? { size_mb: item.size_mb } : {}),
+            missing_files: missingFiles,
+          });
+        }
+
+        if (!readyModel) {
+          return {
+            ...toolOk(
+              {
+                ok: false,
+                error_code: "tagger_weights_missing",
+                error: anyDownloading
+                  ? "WD14 Tagger model weights are currently downloading"
+                  : "Required WD14 Tagger model weights are not installed",
+                options: missingOptions,
+                hint: anyDownloading
+                  ? "Wait for the active download to finish, then retry gen_interrogate_image."
+                  : "Download a WD14 Tagger model pair (.onnx and .csv) via download_submit(sha256=..., target_path=...) first, then retry gen_interrogate_image.",
+              },
+              maxOutputChars
+            ),
+            isError: true,
+          };
+        }
+        if (!resolvedModel && readyModel !== "wd-eva02-large-tagger-v3") {
+          resolvedModel = readyModel;
+        }
+      }
+
       const form = new FormData();
-      form.append("input_name", params.input_name);
+      form.append("input_name", inputName);
       const taggerParams: Record<string, unknown> = {};
-      if (params.model) taggerParams.model = params.model;
+      if (resolvedModel) taggerParams.model = resolvedModel;
       if (params.threshold !== undefined) taggerParams.threshold = params.threshold;
       if (params.character_threshold !== undefined) taggerParams.character_threshold = params.character_threshold;
       if (params.exclude_tags !== undefined) taggerParams.exclude_tags = params.exclude_tags;
@@ -1018,7 +1474,7 @@ export function createNativeTools(
     name: "gen_preprocess_image",
     label: "ControlNet 图像/视频预处理",
     description:
-      "Preprocess an input/ image or video into a ControlNet map (returns output_filename for control_nets.<type>.image; async-tracked via bg_task if slower than wait_seconds).",
+      "Preprocess an input/ image or video into a ControlNet map (returns output_filename for control_nets.<type>.image).",
     parameters: Type.Object({
       input_name: Type.String({ description: "Relative path in input/" }),
       type: Type.Union([
@@ -1037,6 +1493,58 @@ export function createNativeTools(
       wait_seconds: Type.Optional(Type.Number({ description: "Sync wait in seconds before backgrounding (0-60, default: 15)" })),
     }),
     async execute(toolCallId, params, signal) {
+      const reqVersionIds = getRequiredPreprocessorVersionIds(params.type, params.lineart_anime);
+      if (reqVersionIds.length > 0) {
+        const reqSpecs = reqVersionIds
+          .map((vid) => findOfficialModelVersionById(vid))
+          .filter((hit): hit is NonNullable<typeof hit> => Boolean(hit && hit.version.target_path));
+        if (reqSpecs.length > 0) {
+          const depCheck = await flask
+            .requestJson<{ results?: Array<{ installed?: boolean; downloading?: boolean }> }>(
+              "POST",
+              "/api/downloads/check",
+              { body: { files: reqSpecs.map((s) => ({ path: s.version.target_path })) }, signal }
+            )
+            .catch(() => null);
+          if (depCheck?.ok && Array.isArray(depCheck.data?.results) && depCheck.data.results.length === reqSpecs.length) {
+            const missingFiles: Array<Record<string, unknown>> = [];
+            let anyDownloading = false;
+            reqSpecs.forEach((spec, idx) => {
+              const st = depCheck.data?.results?.[idx];
+              if (st?.installed === true) return;
+              if (st?.downloading === true) anyDownloading = true;
+              missingFiles.push({
+                filename: spec.version.filename,
+                target_path: spec.version.target_path,
+                ...(spec.version.sha256 ? { sha256: spec.version.sha256 } : { url: spec.version.url }),
+                ...(spec.version.size_bytes ? { size_mb: Math.round(spec.version.size_bytes / (1024 * 1024)) } : {}),
+                ...(st?.downloading ? { downloading: true } : {}),
+              });
+            });
+            if (missingFiles.length > 0) {
+              return {
+                ...toolOk(
+                  {
+                    ok: false,
+                    error_code: "preprocessor_weights_missing",
+                    error: anyDownloading
+                      ? `Preprocessor '${params.type}' weights are currently downloading`
+                      : `Preprocessor '${params.type}' weights are not installed`,
+                    type: params.type,
+                    missing_files: missingFiles,
+                    hint: anyDownloading
+                      ? "Wait for the active download to finish, then retry gen_preprocess_image."
+                      : "Download the missing preprocessor weights via download_submit(sha256=...) first so they go through ComfyCarry's download engine, then retry gen_preprocess_image.",
+                  },
+                  maxOutputChars
+                ),
+                isError: true,
+              };
+            }
+          }
+        }
+      }
+
       const form = new FormData();
       form.append("input_name", params.input_name);
       form.append("type", params.type);
@@ -1166,8 +1674,20 @@ export function createNativeTools(
       };
 
       if (params.action === "autocomplete") {
+        const q = (params.q || "").trim();
+        if (!q) {
+          return toolError(
+            {
+              status: 400,
+              error_code: "missing_query",
+              error: "q is required for autocomplete",
+              hint: "Provide a search keyword in q (e.g. q='1girl').",
+            },
+            maxOutputChars
+          );
+        }
         const resp = await flask.requestJson("GET", "/api/prompt-library/autocomplete", {
-          query: { q: params.q || "", limit: Math.min(50, Math.max(1, Number(params.limit || 20))) },
+          query: { q, limit: Math.min(50, Math.max(1, Number(params.limit || 20))) },
           signal,
         });
         return resp.ok ? wrapEmptyWithInitHint(resp.data) : formatFlaskError(resp, maxOutputChars);
@@ -1209,17 +1729,64 @@ export function createNativeTools(
         return wrapEmptyWithInitHint(raw);
       }
       if (params.action === "tags") {
+        if (params.parent === undefined || !Number.isFinite(Number(params.parent))) {
+          return toolError(
+            {
+              status: 400,
+              error_code: "missing_parent",
+              error: "parent is required for tags",
+              hint: "Pass a 2nd-level subgroup ID from prompt_library(action='tree').",
+            },
+            maxOutputChars
+          );
+        }
         const resp = await flask.requestJson("GET", "/api/prompt-library/tags", {
           query: { parent: params.parent },
           signal,
         });
         return resp.ok ? wrapEmptyWithInitHint(resp.data) : formatFlaskError(resp, maxOutputChars);
       }
+      const requestedTexts = (params.texts || [])
+        .map((t) => (typeof t === "string" ? t.trim() : ""))
+        .filter(Boolean)
+        .slice(0, 50);
+      if (requestedTexts.length === 0) {
+        return toolError(
+          {
+            status: 400,
+            error_code: "missing_texts",
+            error: "texts is required for resolve",
+            hint: "Provide one or more non-empty tag strings in texts.",
+          },
+          maxOutputChars
+        );
+      }
       const resp = await flask.requestJson("POST", "/api/prompt-library/resolve", {
-        body: { texts: (params.texts || []).slice(0, 50) },
+        body: { texts: requestedTexts },
         signal,
       });
-      return resp.ok ? wrapEmptyWithInitHint(resp.data) : formatFlaskError(resp, maxOutputChars);
+      if (!resp.ok) return formatFlaskError(resp, maxOutputChars);
+      const rawObj =
+        resp.data && typeof resp.data === "object" && !Array.isArray(resp.data)
+          ? (resp.data as Record<string, unknown>)
+          : {};
+      const resolvedMap =
+        rawObj.data && typeof rawObj.data === "object" && !Array.isArray(rawObj.data)
+          ? (rawObj.data as Record<string, unknown>)
+          : {};
+      const seen = new Set<string>();
+      const unresolved: string[] = [];
+      for (const text of requestedTexts) {
+        if (seen.has(text)) continue;
+        seen.add(text);
+        if (!(text in resolvedMap)) {
+          unresolved.push(text);
+        }
+      }
+      return wrapEmptyWithInitHint({
+        ...rawObj,
+        ...(unresolved.length > 0 ? { unresolved } : {}),
+      });
     },
   });
 
@@ -1227,7 +1794,7 @@ export function createNativeTools(
     name: "wildcard",
     label: "管理通配符",
     description:
-      "Manage ComfyUI wildcards (list, read, save, rename, create_folder, delete_folder, delete). save overwrites <name>.txt; delete_folder requires an empty folder; use __name__ in prompts. Call dependent create/save/read/delete operations sequentially rather than in parallel.",
+      "Manage ComfyUI wildcards (list, read, save, rename, create_folder, delete_folder, delete). save overwrites <name>.txt; delete_folder requires an empty folder; use __name__ in prompts.",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("list"),
@@ -1593,21 +2160,40 @@ export function createNativeTools(
         if (params.search) {
           const kw = params.search.toLowerCase();
           models = models.filter((m) =>
-            `${m.name || ""} ${m.filename || ""} ${m.base_model || ""}`.toLowerCase().includes(kw)
+            `${m.display_name || m.name || ""} ${m.filename || ""} ${m.base_model || ""}`.toLowerCase().includes(kw)
           );
         }
         const limit = Math.min(150, Math.max(1, Number(params.limit || 60)));
-        const trimmed = models.slice(0, limit).map((m) => ({
-          id: m.id,
-          category: m.category,
-          filename: m.filename,
-          name: m.name,
-          base_model: m.base_model,
-          size_bytes: m.size_bytes,
-          civitai_model_id: m.civitai_model_id,
-          civitai_version_id: m.civitai_version_id,
-          trained_words: Array.isArray(m.trained_words) ? m.trained_words.slice(0, 8) : undefined,
-        }));
+        const trimmed = models.slice(0, limit).map((m) => {
+          const words = Array.isArray(m.trigger_words)
+            ? m.trigger_words
+            : Array.isArray(m.trained_words)
+              ? m.trained_words
+              : undefined;
+          const sourceType = typeof m.source_type === "string" && m.source_type ? m.source_type : undefined;
+          const isCivitai =
+            sourceType === "civitai" || (!sourceType && (m.civitai_model_id != null || m.civitai_version_id != null));
+          const civModelId = isCivitai ? (m.source_model_id ?? m.civitai_model_id) : undefined;
+          const civVerId = isCivitai ? (m.source_version_id ?? m.civitai_version_id) : undefined;
+          return {
+            id: m.id,
+            category: m.category,
+            filename: m.filename,
+            name: m.display_name ?? m.name,
+            base_model: m.base_model,
+            size_bytes: m.size_bytes,
+            ...(sourceType ? { source_type: sourceType } : {}),
+            ...(civModelId !== undefined && civModelId !== null ? { civitai_model_id: civModelId } : {}),
+            ...(civVerId !== undefined && civVerId !== null ? { civitai_version_id: civVerId } : {}),
+            ...(!isCivitai && m.source_model_id !== undefined && m.source_model_id !== null
+              ? { source_model_id: m.source_model_id }
+              : {}),
+            ...(!isCivitai && m.source_version_id !== undefined && m.source_version_id !== null
+              ? { source_version_id: m.source_version_id }
+              : {}),
+            ...(words && words.length > 0 ? { trained_words: words.slice(0, 8) } : {}),
+          };
+        });
         return toolOk({ total: models.length, returned: trimmed.length, models: trimmed }, maxOutputChars);
       }
 
@@ -1785,6 +2371,7 @@ export function createNativeTools(
           paused: allTasks.filter((t) => t.status === "paused").length,
           completed: allTasks.filter((t) => t.status === "completed" || t.status === "complete").length,
           error: allTasks.filter((t) => t.status === "error" || t.status === "failed").length,
+          cancelled: allTasks.filter((t) => t.status === "cancelled" || t.status === "removed").length,
         };
         const rawResources: unknown[] = Array.isArray(snap.resources)
           ? snap.resources
@@ -1841,7 +2428,7 @@ export function createNativeTools(
     name: "download_submit",
     label: "提交模型或文件下载",
     description:
-      "Submit a model/file download (async-tracked via bg_task). Source infers: model_id -> civitai, sha256 -> whitelist (auto-fills official catalog fields & registers metadata), else url.",
+      "Submit a model/file download into the workspace. Source infers: model_id -> civitai, sha256 -> whitelist (auto-fills official catalog fields & registers metadata), else url.",
     parameters: Type.Object({
       source: Type.Optional(Type.Union([Type.Literal("civitai"), Type.Literal("whitelist"), Type.Literal("url")], { description: "Optional override; auto-inferred if omitted" })),
       model_id: Type.Optional(Type.Number({ description: "CivitAI model ID" })),
@@ -1849,7 +2436,7 @@ export function createNativeTools(
       url: Type.Optional(Type.String({ description: "Direct URL (auto-resolved for official sha256)" })),
       filename: Type.Optional(Type.String({ description: "Target basename without '/'" })),
       model_type: Type.Optional(Type.String({ description: "ComfyUI model dir key (e.g. checkpoints, loras, vae)" })),
-      target_path: Type.Optional(Type.String({ description: "Override save dir or full path" })),
+      target_path: Type.Optional(Type.String({ description: "Override save dir or full path (must be inside {workspace} or {ComfyUI})" })),
       dir_keys: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "409 needs_classification map: {filename: dir_key}" })),
       sha256: Type.Optional(Type.String({ description: "Official catalog SHA256" })),
       headers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Custom HTTP headers (whitelist/url only)" })),
@@ -1890,6 +2477,8 @@ export function createNativeTools(
         const officialHit = findOfficialModelVersion({
           sha256: params.sha256,
           url: params.url,
+          filename,
+          target_path: targetPath,
         });
         const resolvedUrl = (params.url || officialHit?.version.url || "").trim();
         if (!filename && targetPath.includes("/")) {
@@ -1954,7 +2543,8 @@ export function createNativeTools(
       if (resp.status === 409) {
         const payload = {
           ok: false,
-          http_status: 409,
+          status: "needs_classification",
+          error: "Target directory classification required",
           needs_classification: true,
           detail: resp.data,
           hint: "Backend could not infer target directory; re-submit with dir_keys based on detail.dir_options or ask the user.",
@@ -1978,24 +2568,19 @@ export function createNativeTools(
             : "";
       const dlStatus = String(dlData.status || "").toLowerCase();
       const dlMeta = dlData.meta && typeof dlData.meta === "object" ? (dlData.meta as Record<string, unknown>) : null;
-      const alreadyComplete =
-        dlData.existed === true ||
-        dlMeta?.existed === true ||
-        dlStatus === "complete" ||
-        dlStatus === "completed";
+      const existed = dlData.existed === true || dlMeta?.existed === true;
+      const alreadyComplete = existed || dlStatus === "complete" || dlStatus === "completed";
       const labelName = String(filename || dlData.filename || dlId);
       if (alreadyComplete) {
         return toolOk(
           {
             ok: true,
-            http_status: resp.status,
             data: dlData,
             background: false,
-            status: "done",
-            summary:
-              dlData.existed === true || dlMeta?.existed === true
-                ? `File already exists: ${labelName}`
-                : `Download completed: ${labelName}`,
+            status: existed ? "already_exists" : "done",
+            summary: existed
+              ? `File already exists: ${labelName}`
+              : `Download completed: ${labelName}`,
           },
           maxOutputChars
         );
@@ -2016,7 +2601,7 @@ export function createNativeTools(
           ...toolOk(
             {
               ok: !failed,
-              http_status: resp.status,
+              ...(failed ? { error: tracked.summary } : {}),
               data: dlData,
               background: tracked.background,
               ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
@@ -2028,7 +2613,7 @@ export function createNativeTools(
           ...(failed ? { isError: true } : {}),
         };
       }
-      return toolOk({ ok: true, http_status: resp.status, data: dlData }, maxOutputChars);
+      return toolOk({ ok: true, data: dlData }, maxOutputChars);
     },
   });
 
@@ -2129,7 +2714,13 @@ export function createNativeTools(
                 ? (paramsResp.data as Record<string, unknown>)
                 : null;
             const compactParams = rawParams
-              ? { current: rawParams.current, raw_args: rawParams.raw_args }
+              ? {
+                  current: rawParams.current,
+                  raw_args: rawParams.raw_args,
+                  ...(typeof rawParams.extra_args === "string" && rawParams.extra_args
+                    ? { extra_args: rawParams.extra_args }
+                    : {}),
+                }
               : paramsResp.data;
             const rawVersions =
               versionsResp.data && typeof versionsResp.data === "object"
@@ -2253,6 +2844,28 @@ export function createNativeTools(
       }
 
       await Promise.all(jobs);
+      const hasJupyterTokenUrl = (node: unknown): boolean => {
+        if (!node || typeof node !== "object") return false;
+        const rec = node as Record<string, unknown>;
+        const urlsList = [rec.urls, (rec.public as Record<string, unknown> | undefined)?.urls];
+        for (const u of urlsList) {
+          if (!u || typeof u !== "object") continue;
+          for (const [k, v] of Object.entries(u as Record<string, unknown>)) {
+            if (k.toLowerCase().includes("jupyter") && typeof v === "string" && v.includes("?token=")) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+      const ovTunnel = (out.overview as Record<string, unknown> | undefined)?.overview;
+      const opsTunnel = (out.ops as Record<string, unknown> | undefined)?.tunnel;
+      if (
+        hasJupyterTokenUrl((ovTunnel as Record<string, unknown> | undefined)?.tunnel) ||
+        hasJupyterTokenUrl((opsTunnel as Record<string, unknown> | undefined)?.status)
+      ) {
+        out.note = "When sharing a Jupyter URL with the user, provide it verbatim with its ?token=... query (do not redact).";
+      }
       return toolOk(out, maxOutputChars);
     },
   });
@@ -2271,10 +2884,10 @@ export function createNativeTools(
         Type.Literal("ssh"),
         Type.Literal("agent"),
       ], { description: "Target service name" }),
-      lines: Type.Optional(Type.Number({ description: "Unfiltered tail lines (10-300, default: 100)" })),
+      lines: Type.Optional(Type.Number({ description: "Max returned lines (10-300, default: 100)" })),
       query: Type.Optional(Type.String({ description: "Case-insensitive substring filter" })),
       errors_only: Type.Optional(Type.Boolean({ description: "Match error/warn/traceback lines only (default: false)" })),
-      context_lines: Type.Optional(Type.Number({ description: "Context around matches (0-5, default: 2)" })),
+      context_lines: Type.Optional(Type.Number({ description: "Context around matches (0-5, default: 1 for errors_only, 2 for query)" })),
       before: Type.Optional(Type.Number({ description: "1-based exclusive upper line cursor [before-lines, before)" })),
     }),
     async execute(_id, params, signal) {
@@ -2322,7 +2935,7 @@ export function createNativeTools(
         query: params.query,
         errorsOnly: params.errors_only,
         contextLines: params.context_lines,
-        maxLines: hasFilter ? 180 : requestedLines,
+        maxLines: requestedLines,
       });
       const text = truncateHeadTail(formatted.text, Math.min(maxOutputChars, 14_000));
       const total = resp.data?.total ?? entries.length;
@@ -2347,15 +2960,84 @@ export function createNativeTools(
 
   const sysComfyControl = defineTool({
     name: "sys_comfy_control",
-    label: "控制 ComfyUI 显存与重启",
-    description: "Free ComfyUI VRAM or restart ComfyUI (restart is tracked asynchronously).",
+    label: "控制 ComfyUI 服务与配置",
+    description:
+      "Control ComfyUI: free VRAM, restart, patch startup params (restarts), or switch version (restarts).",
     parameters: Type.Object({
-      action: Type.Union([Type.Literal("free_vram"), Type.Literal("restart")]),
+      action: Type.Union([
+        Type.Literal("free_vram"),
+        Type.Literal("restart"),
+        Type.Literal("set_params"),
+        Type.Literal("switch_version"),
+      ]),
       unload_models: Type.Optional(Type.Boolean({ description: "free_vram: default true" })),
       free_memory: Type.Optional(Type.Boolean({ description: "free_vram: default true" })),
-      wait_seconds: Type.Optional(Type.Number({ description: "restart: sync wait in seconds (0-60, default: 0)" })),
+      params: Type.Optional(
+        Type.Record(Type.String(), Type.Union([Type.String(), Type.Number()]), {
+          description:
+            "set_params: partial patch merged into current params (check sys_inspect(sections=['comfyui']) for schema; reset with 'default', 0, or '' for text fields like cuda_device)",
+        })
+      ),
+      extra_args: Type.Optional(
+        Type.String({
+          description: "set_params: replace extra CLI flags (omit to preserve existing, '' to clear)",
+        })
+      ),
+      version: Type.Optional(
+        Type.String({ description: "switch_version: tag (e.g. 'v0.47.3'), 'latest', or 'nightly'" })
+      ),
+      install_deps: Type.Optional(
+        Type.Boolean({ description: "switch_version: run pip install -r requirements.txt (default: false)" })
+      ),
+      wait_seconds: Type.Optional(
+        Type.Number({ description: "restart/set_params/switch_version: sync wait seconds (0-60, default: 0)" })
+      ),
     }),
     async execute(toolCallId, params, signal) {
+      const trackComfyRestart = async (
+        action: "restart" | "set_params" | "switch_version",
+        label: string,
+        extraPayload: Record<string, unknown> = {}
+      ) => {
+        if (taskCtx) {
+          const tracked = await taskCtx.runtime.trackAsyncJob({
+            sessionId: taskCtx.sessionId,
+            callId: toolCallId,
+            toolName: "sys_comfy_control",
+            label,
+            kind: "comfyui_ready",
+            waitSeconds: params.wait_seconds ?? 0,
+            signal,
+          });
+          const failed = !tracked.background && (tracked.status === "error" || tracked.status === "cancelled");
+          return {
+            ...toolOk(
+              {
+                ok: !failed,
+                ...(failed ? { error: tracked.summary } : {}),
+                action,
+                ...extraPayload,
+                background: tracked.background,
+                ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
+                status: tracked.status,
+                summary: tracked.summary,
+              },
+              maxOutputChars
+            ),
+            ...(failed ? { isError: true } : {}),
+          };
+        }
+        return toolOk(
+          {
+            ok: true,
+            action,
+            ...extraPayload,
+            note: "ComfyUI restart initiated (typically takes 10-30s); confirm status with sys_inspect(sections=['comfyui']).",
+          },
+          maxOutputChars
+        );
+      };
+
       if (params.action === "free_vram") {
         const resp = await flask.requestJson("POST", "/api/comfyui/free", {
           body: {
@@ -2370,6 +3052,179 @@ export function createNativeTools(
           : formatFlaskError(resp, maxOutputChars);
       }
 
+      if (params.action === "set_params") {
+        const patch = params.params && typeof params.params === "object" ? params.params : {};
+        const hasPatch = Object.keys(patch).length > 0;
+        const hasExtraArgs = params.extra_args !== undefined;
+
+        const curResp = await flask.requestJson<{
+          schema?: Record<string, { type?: string; options?: Array<[string, string]> }>;
+          current?: Record<string, unknown>;
+          extra_args?: string;
+        }>("GET", "/api/comfyui/params", { timeoutMs: 20_000, signal });
+        if (!curResp.ok) {
+          return formatFlaskError(curResp, maxOutputChars);
+        }
+
+        const schema = curResp.data?.schema || {};
+        const current = curResp.data?.current && typeof curResp.data.current === "object" ? { ...curResp.data.current } : {};
+        const validKeys = Object.keys(schema);
+
+        if (!hasPatch && !hasExtraArgs) {
+          return toolError(
+            {
+              error: "Missing params or extra_args for set_params",
+              hint: `Allowed keys: ${validKeys.join(", ")}. Call sys_inspect(sections=['comfyui']) for schema options.`,
+            },
+            maxOutputChars
+          );
+        }
+
+        for (const [key, val] of Object.entries(patch)) {
+          if (key === "listen" || key === "port") {
+            return toolError(
+              {
+                error: `Parameter '${key}' is managed by ComfyCarry`,
+                hint: "Do not modify listen or port.",
+              },
+              maxOutputChars
+            );
+          }
+          const spec = schema[key];
+          if (!spec) {
+            return toolError(
+              {
+                error: `Unknown startup parameter: '${key}'`,
+                hint: `Allowed keys: ${validKeys.join(", ")}. Use extra_args for custom CLI flags.`,
+              },
+              maxOutputChars
+            );
+          }
+          if (spec.type === "select" && Array.isArray(spec.options)) {
+            const validOpts = spec.options.map((o) => String(o[0]));
+            if (!validOpts.includes(String(val))) {
+              return toolError(
+                {
+                  error: `Invalid value '${String(val)}' for '${key}'`,
+                  hint: `Allowed values: ${validOpts.join(", ")}.`,
+                },
+                maxOutputChars
+              );
+            }
+          } else if (spec.type === "number") {
+            const n = Number(val);
+            if (!Number.isFinite(n) || n < 0) {
+              return toolError(
+                {
+                  error: `Invalid numeric value for '${key}'`,
+                  hint: "Must be a non-negative number (0 resets to default).",
+                },
+                maxOutputChars
+              );
+            }
+          } else if (key === "cuda_device") {
+            const trimmed = String(val).trim();
+            if (trimmed && !/^\d+(,\d+)*$/.test(trimmed)) {
+              return toolError(
+                {
+                  error: `Invalid value '${trimmed}' for 'cuda_device'`,
+                  hint: "Use comma-separated GPU indices (e.g. '0' or '0,1'), or '' to reset.",
+                },
+                maxOutputChars
+              );
+            }
+          }
+          current[key] = val;
+        }
+
+        const effectiveExtraArgs = hasExtraArgs
+          ? String(params.extra_args ?? "").trim()
+          : String(curResp.data?.extra_args || "").trim();
+
+        const putResp = await flask.requestJson<{ ok?: boolean; args?: string }>("PUT", "/api/comfyui/params", {
+          body: { params: current, extra_args: effectiveExtraArgs },
+          timeoutMs: 45_000,
+          signal,
+        });
+        if (!putResp.ok) {
+          return formatFlaskError(putResp, maxOutputChars);
+        }
+        return trackComfyRestart("set_params", "Update ComfyUI Params", {
+          applied_patch: patch,
+          args: putResp.data?.args,
+          ...(effectiveExtraArgs ? { extra_args: effectiveExtraArgs } : {}),
+        });
+      }
+
+      if (params.action === "switch_version") {
+        let targetVersion = (params.version || "").trim();
+        if (!targetVersion) {
+          return toolError(
+            {
+              error: "version is required for switch_version",
+              hint: "Pass a git tag (e.g. 'v0.47.3'), 'latest', or 'nightly'. Check installed/recent tags via sys_inspect(sections=['comfyui']).",
+            },
+            maxOutputChars
+          );
+        }
+        if (targetVersion.toLowerCase() === "latest") {
+          const verResp = await flask.requestJson<{ latest?: string; current?: string }>(
+            "GET",
+            "/api/comfyui/versions",
+            { query: { fetch: "true" }, timeoutMs: 40_000, signal }
+          );
+          if (!verResp.ok || !verResp.data?.latest) {
+            return verResp.ok
+              ? toolError({ error: "Could not resolve latest ComfyUI release tag" }, maxOutputChars)
+              : formatFlaskError(verResp, maxOutputChars);
+          }
+          targetVersion = verResp.data.latest;
+        }
+
+        const installDeps = Boolean(params.install_deps);
+        const switchResp = await flask.requestJson<{
+          ok?: boolean;
+          previous?: string;
+          current?: string;
+          warning_key?: string;
+          warning_params?: Record<string, unknown>;
+        }>("POST", "/api/comfyui/switch", {
+          body: { version: targetVersion, install_deps: installDeps },
+          timeoutMs: installDeps ? 330_000 : 60_000,
+          signal,
+        });
+        if (!switchResp.ok) {
+          return formatFlaskError(switchResp, maxOutputChars);
+        }
+
+        const d = switchResp.data || {};
+        if (d.warning_key) {
+          const knownWarn = lookupKnownErrorHint(d.warning_key);
+          return toolOk(
+            {
+              ok: true,
+              action: "switch_version",
+              previous: d.previous,
+              current: d.current,
+              restart_ok: false,
+              warning_key: d.warning_key,
+              ...(d.warning_params ? { warning_params: d.warning_params } : {}),
+              ...(knownWarn?.hint
+                ? { hint: knownWarn.hint }
+                : { hint: "Check sys_logs(service='comfy') and retry sys_comfy_control(action='restart')." }),
+            },
+            maxOutputChars
+          );
+        }
+
+        return trackComfyRestart("switch_version", `Switch ComfyUI -> ${d.current || targetVersion}`, {
+          previous: d.previous,
+          current: d.current || targetVersion,
+          install_deps: installDeps,
+        });
+      }
+
+      // action === "restart"
       const resp = await flask.requestJson("POST", "/api/comfyui/restart", {
         timeoutMs: 40_000,
         signal,
@@ -2377,40 +3232,7 @@ export function createNativeTools(
       if (!resp.ok) {
         return formatFlaskError(resp, maxOutputChars);
       }
-      if (taskCtx) {
-        const tracked = await taskCtx.runtime.trackAsyncJob({
-          sessionId: taskCtx.sessionId,
-          callId: toolCallId,
-          toolName: "sys_comfy_control",
-          label: "Restart ComfyUI",
-          kind: "comfyui_ready",
-          waitSeconds: params.wait_seconds ?? 0,
-          signal,
-        });
-        const failed = !tracked.background && (tracked.status === "error" || tracked.status === "cancelled");
-        return {
-          ...toolOk(
-            {
-              ok: !failed,
-              action: "restart",
-              background: tracked.background,
-              ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
-              status: tracked.status,
-              summary: tracked.summary,
-            },
-            maxOutputChars
-          ),
-          ...(failed ? { isError: true } : {}),
-        };
-      }
-      return toolOk(
-        {
-          ok: true,
-          action: "restart",
-          note: "ComfyUI restart initiated (typically takes 10-30s); confirm status with sys_inspect(sections=['comfyui']).",
-        },
-        maxOutputChars
-      );
+      return trackComfyRestart("restart", "Restart ComfyUI");
     },
   });
 
@@ -2418,7 +3240,7 @@ export function createNativeTools(
     name: "sys_plugins",
     label: "管理 ComfyUI 插件",
     description:
-      "Manage ComfyUI custom-node packs via ComfyUI-Manager (requires ComfyUI online; mutating ops run asynchronously and need sys_comfy_control(action='restart') to take effect).",
+      "Manage ComfyUI custom-node packs via ComfyUI-Manager (requires ComfyUI online; restart ComfyUI via sys_comfy_control after changes to take effect).",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("list"),
@@ -2709,17 +3531,24 @@ export function createNativeTools(
             signal,
           });
           const ok = tracked.background || tracked.status !== "error";
+          const trackedRes =
+            tracked.result && typeof tracked.result === "object"
+              ? (tracked.result as Record<string, unknown>)
+              : undefined;
+          const postDirName = typeof trackedRes?.dir_name === "string" ? trackedRes.dir_name : undefined;
           return {
             ...toolOk(
               {
                 ok,
+                ...(!ok ? { error: tracked.summary } : {}),
                 action: "install_git",
                 git_url: url,
+                ...(postDirName ? { dir_name: postDirName } : {}),
                 background: tracked.background,
                 ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
                 status: tracked.status,
                 summary: tracked.summary,
-                ...(tracked.result && typeof tracked.result === "object" ? { detail: tracked.result } : {}),
+                ...(trackedRes ? { detail: trackedRes } : {}),
               },
               maxOutputChars
             ),
@@ -2811,19 +3640,26 @@ export function createNativeTools(
             signal,
           });
           const ok = tracked.background || tracked.status !== "error";
+          const trackedRes =
+            tracked.result && typeof tracked.result === "object"
+              ? (tracked.result as Record<string, unknown>)
+              : undefined;
+          const postDirName = typeof trackedRes?.dir_name === "string" ? trackedRes.dir_name : undefined;
           return {
             ...toolOk(
               {
                 ok,
+                ...(!ok ? { error: tracked.summary } : {}),
                 action: "install",
                 plugin_id: resolvedId,
+                ...(postDirName ? { dir_name: postDirName } : {}),
                 version: params.selected_version?.trim() ? requestedVersion : version,
                 selected_version: requestedVersion,
                 background: tracked.background,
                 ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
                 status: tracked.status,
                 summary: tracked.summary,
-                ...(tracked.result && typeof tracked.result === "object" ? { detail: tracked.result } : {}),
+                ...(trackedRes ? { detail: trackedRes } : {}),
               },
               maxOutputChars
             ),
@@ -2897,18 +3733,27 @@ export function createNativeTools(
           signal,
         });
         const ok = tracked.background || tracked.status !== "error";
+        const trackedRes =
+          tracked.result && typeof tracked.result === "object"
+            ? (tracked.result as Record<string, unknown>)
+            : undefined;
+        const postDirName = typeof trackedRes?.dir_name === "string" ? trackedRes.dir_name : undefined;
+        // enable/disable renames the folder (e.g. pkg <-> pkg@ver); omit stale pre-op dir_name while queued.
+        const isRenamingInBg = tracked.background && (params.action === "enable" || params.action === "disable");
+        const effectiveDirName = postDirName ?? (isRenamingInBg ? undefined : found.dirName);
         return {
           ...toolOk(
             {
               ok,
+              ...(!ok ? { error: tracked.summary } : {}),
               action: params.action,
               plugin_id: resolvedId,
-              dir_name: found.dirName,
+              ...(effectiveDirName ? { dir_name: effectiveDirName } : {}),
               background: tracked.background,
               ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
               status: tracked.status,
               summary: tracked.summary,
-              ...(tracked.result && typeof tracked.result === "object" ? { detail: tracked.result } : {}),
+              ...(trackedRes ? { detail: trackedRes } : {}),
             },
             maxOutputChars
           ),
@@ -3044,7 +3889,10 @@ export function createNativeTools(
         return toolError(
           {
             error: `Skill not found or unavailable in current mode: ${requested}`,
-            data: { available_skills: available },
+            hint:
+              available.length > 0
+                ? `Available skills: ${available.join(", ")}.`
+                : "No skills are available in the current mode.",
           },
           maxOutputChars
         );
@@ -3061,8 +3909,8 @@ export function createNativeTools(
   const tools: ToolDefinition[] = [
     genGetOptions,
     genGetRuns,
-    genViewMedia,
-    genInputMedia,
+    viewMedia,
+    genMedia,
     genInterrogateImage,
     genPreprocessImage,
     promptLibrary,

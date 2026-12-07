@@ -22,6 +22,7 @@ interface BackgroundRunResponse {
   max_iterations: number
   started_at: number | null
   stop_reason: BackgroundStopReason | null
+  stopped_comfyui?: boolean
 }
 
 const POLL_INTERVAL_MS = 5000
@@ -37,7 +38,7 @@ const API_BASE = '/api/generate/background'
 const STOP_QUIET_MS = 3000
 
 export const useBackgroundRunStore = defineStore('backgroundRun', () => {
-  const { get, post } = useApiFetch()
+  const { get, post, postResult } = useApiFetch()
 
   const state = ref<'idle' | 'running'>('idle')
   const iteration = ref(0)
@@ -65,9 +66,13 @@ export const useBackgroundRunStore = defineStore('backgroundRun', () => {
     payload: Record<string, unknown>,
     policy: BackgroundRunPolicy,
     opts?: { silent?: boolean },
-  ) {
-    const d = await post<BackgroundRunResponse>(`${API_BASE}/start`, { payload, policy }, opts)
-    if (d) apply(d)
+  ): Promise<{ ok: boolean; httpError?: boolean; error?: string }> {
+    const res = await postResult<BackgroundRunResponse>(`${API_BASE}/start`, { payload, policy }, opts)
+    if (!res.ok || !res.data) {
+      return { ok: false, httpError: true, error: res.error || undefined }
+    }
+    apply(res.data)
+    return { ok: res.data.state === 'running' }
   }
 
   /** 最近一次手动停止的时刻; 仅供 recentlyStopped() 判窗, 不需要响应式 */
@@ -78,13 +83,18 @@ export const useBackgroundRunStore = defineStore('backgroundRun', () => {
     return Date.now() - stoppedAt < STOP_QUIET_MS
   }
 
-  /** @returns 是否成功停止 (非 2xx 已由 useApiFetch 提示) */
-  async function stop(): Promise<boolean> {
+  async function stopDetailed(): Promise<{ ok: boolean; stoppedComfyui: boolean }> {
     stoppedAt = Date.now()
     const d = await post<BackgroundRunResponse>(`${API_BASE}/stop`)
-    if (!d) return false
+    if (!d) return { ok: false, stoppedComfyui: false }
     apply(d)
-    return true
+    return { ok: true, stoppedComfyui: Boolean(d.stopped_comfyui) }
+  }
+
+  /** @returns 是否成功停止 (非 2xx 已由 useApiFetch 提示) */
+  async function stop(): Promise<boolean> {
+    const res = await stopDetailed()
+    return res.ok
   }
 
   async function dismiss() {
@@ -131,6 +141,7 @@ export const useBackgroundRunStore = defineStore('backgroundRun', () => {
     refresh,
     start,
     stop,
+    stopDetailed,
     dismiss,
     dispose,
     recentlyStopped,

@@ -367,7 +367,12 @@ export async function fetchCustomEndpointModels(
 ): Promise<FetchCustomModelsResult> {
   const parsedUrl = validateBaseUrl(req.base_url);
   if (!parsedUrl) {
-    return { ok: false, status: 400, error: "Invalid base_url" };
+    return {
+      ok: false,
+      status: 400,
+      error: "Invalid base_url",
+      error_key: "agent.config.custom.invalid_base_url",
+    };
   }
 
   const api = normalizeCustomApi(req.api);

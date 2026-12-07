@@ -1,8 +1,21 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
-import fs from "node:fs";
+import fs, { constants as fsConstants } from "node:fs";
+import { access as fsAccess } from "node:fs/promises";
+import { constants as osConstants } from "node:os";
 import path from "node:path";
+import { getShellConfig, type TruncationResult } from "@earendil-works/pi-coding-agent";
 import { FlaskClient, truncateHeadTail } from "./flask-client.js";
+import {
+  appendShellStatus,
+  BASH_UPDATE_THROTTLE_MS,
+  formatShellOutput,
+  killProcessTree,
+  OutputAccumulator,
+  outputFileDetails,
+  resolveTimeoutMs,
+  waitForChildProcess,
+} from "./shell-exec.js";
 
 export type BackgroundTaskKind =
   | "shell"
@@ -53,7 +66,12 @@ export interface ShellRunResult {
   task_id?: string;
   status: BackgroundTaskStatus;
   exit_code?: number | null;
+  signal?: NodeJS.Signals | null;
   output: string;
+  error_reason?: string;
+  truncation?: TruncationResult;
+  full_output_path?: string;
+  full_output_error?: string;
   duration_ms: number;
   summary: string;
 }
@@ -70,7 +88,6 @@ export interface AsyncJobTrackResult {
 export type TaskFinishListener = (task: BackgroundTaskRecord) => void;
 export type TaskStartListener = (task: BackgroundTaskRecord) => void;
 
-const MAX_TAIL_CHARS = 32_000;
 const POLL_INTERVAL_MS = 3_000;
 const MAX_RETAINED_FINISHED = 60;
 
@@ -165,27 +182,41 @@ function normalizePluginKey(s?: string): string {
   return (s || "").trim().replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
 }
 
+function stripPluginDirSuffix(normalized: string): string {
+  return normalized.replace(/\.disabled$/i, "").replace(/@[^/]+$/, "");
+}
+
 function findInstalledPluginMatch(
   installed: Record<string, Record<string, unknown>>,
   expect: PluginQueueExpectation
 ): { dirName: string; entry: Record<string, unknown> } | null {
   const candidates = new Set<string>();
-  if (expect.dir_name) candidates.add(normalizePluginKey(expect.dir_name));
-  if (expect.plugin_id) candidates.add(normalizePluginKey(expect.plugin_id));
+  const addCandidate = (raw?: string) => {
+    const key = normalizePluginKey(raw);
+    if (!key) return;
+    candidates.add(key);
+    const stem = stripPluginDirSuffix(key);
+    if (stem) candidates.add(stem);
+  };
+  addCandidate(expect.dir_name);
+  addCandidate(expect.plugin_id);
   if (expect.git_url) {
     const base = expect.git_url.trim().replace(/\/+$/, "").replace(/\.git$/i, "").split("/").pop();
-    if (base) candidates.add(normalizePluginKey(base));
+    addCandidate(base);
   }
-  candidates.delete("");
 
   for (const [dirName, entry] of Object.entries(installed)) {
     if (!entry || typeof entry !== "object") continue;
-    const keys = [
+    const rawKeys = [
       normalizePluginKey(dirName),
       normalizePluginKey(typeof entry.cnr_id === "string" ? entry.cnr_id : ""),
       normalizePluginKey(typeof entry.aux_id === "string" ? entry.aux_id : ""),
     ].filter(Boolean);
-    if (keys.some((k) => candidates.has(k))) {
+    const expandedKeys = rawKeys.flatMap((k) => {
+      const stem = stripPluginDirSuffix(k);
+      return stem && stem !== k ? [k, stem] : [k];
+    });
+    if (expandedKeys.some((k) => candidates.has(k))) {
       return { dirName, entry };
     }
   }
@@ -198,12 +229,6 @@ const NON_INTERACTIVE_ENV: Record<string, string> = {
   DEBIAN_FRONTEND: "noninteractive",
   CI: "1",
 };
-
-function appendRollingTail(prev: string, chunk: string): string {
-  const next = prev + chunk;
-  if (next.length <= MAX_TAIL_CHARS) return next;
-  return next.slice(next.length - MAX_TAIL_CHARS);
-}
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -232,22 +257,10 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-function killProcessGroup(pid: number, sig: NodeJS.Signals = "SIGTERM"): void {
-  try {
-    process.kill(-pid, sig);
-  } catch {
-    try {
-      process.kill(pid, sig);
-    } catch {
-      // already exited
-    }
-  }
-}
-
 export class TaskRuntime {
   private readonly persistPath: string;
   private readonly tasks = new Map<string, BackgroundTaskRecord>();
-  private readonly shellProcs = new Map<string, { proc: ChildProcess; output: string }>();
+  private readonly shellProcs = new Map<string, { proc: ChildProcess; accumulator: OutputAccumulator }>();
   private readonly missingCounts = new Map<string, number>();
   private readonly pluginIncompleteCounts = new Map<string, number>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -409,11 +422,15 @@ export class TaskRuntime {
 
     if (task.kind === "shell") {
       const procEntry = this.shellProcs.get(task.id);
-      const tail = procEntry ? truncateHeadTail(procEntry.output, 6000) : "";
+      const snap = procEntry
+        ? procEntry.accumulator.snapshot({ persistIfTruncated: true, maxBytes: 6000 })
+        : null;
+      const formatted = procEntry && snap ? formatShellOutput(procEntry.accumulator, snap) : null;
       return {
         ...task,
         elapsed_s,
-        output_tail: tail || "(no output)",
+        output_tail: formatted?.text || "(no output)",
+        ...(formatted?.fullOutputPath ? { full_output_path: formatted.fullOutputPath } : {}),
       };
     }
 
@@ -455,20 +472,21 @@ export class TaskRuntime {
     }
 
     if (task.kind === "shell") {
-      const pid = this.shellProcs.get(task.id)?.proc.pid ?? task.pid;
+      const procEntry = this.shellProcs.get(task.id);
+      const pid = procEntry?.proc.pid ?? task.pid;
       if (pid) {
-        killProcessGroup(pid, "SIGTERM");
-        const killTimer = setTimeout(() => {
-          if (isPidAlive(pid)) killProcessGroup(pid, "SIGKILL");
-        }, 2000);
-        killTimer.unref?.();
+        killProcessTree(pid);
       }
-      const tail = this.shellProcs.get(task.id)?.output || "";
+      const snap = procEntry ? procEntry.accumulator.snapshot({ maxBytes: 4000 }) : null;
+      const formatted = procEntry && snap ? formatShellOutput(procEntry.accumulator, snap) : null;
       this.completeTask(
         task,
         "cancelled",
         "Background shell command terminated by user",
-        { output_tail: truncateHeadTail(tail, 4000) },
+        {
+          output_tail: formatted?.text || "(no output)",
+          ...(formatted?.fullOutputPath ? { full_output_path: formatted.fullOutputPath } : {}),
+        },
         true
       );
       return { ok: true, task: { ...task } };
@@ -507,33 +525,135 @@ export class TaskRuntime {
     command: string;
     waitSeconds?: number;
     hardTimeoutSeconds?: number;
+    maxOutputBytes?: number;
     signal?: AbortSignal;
-    onOutputUpdate?: (tail: string) => void;
+    onOutputUpdate?: (update: {
+      text: string;
+      truncation?: TruncationResult;
+      fullOutputPath?: string;
+      fullOutputError?: string;
+    }) => void;
   }): Promise<ShellRunResult> {
     const startedAt = Date.now();
-    const waitMs = Math.min(60, Math.max(0, Number(opts.waitSeconds ?? 15))) * 1000;
-    const hardTimeoutMs = Math.min(3600, Math.max(30, Number(opts.hardTimeoutSeconds ?? 900))) * 1000;
+    const perfStart = performance.now();
+
+    const effectiveTimeoutSec = opts.hardTimeoutSeconds ?? 900;
+    let hardTimeoutMs: number;
+    try {
+      hardTimeoutMs = resolveTimeoutMs(effectiveTimeoutSec) ?? 900_000;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        background: false,
+        status: "error",
+        exit_code: null,
+        output: "",
+        error_reason: msg,
+        duration_ms: 0,
+        summary: msg,
+      };
+    }
+
+    if (opts.waitSeconds !== undefined && (!Number.isFinite(opts.waitSeconds) || opts.waitSeconds < 0)) {
+      const msg = "Invalid wait_seconds: must be a non-negative finite number of seconds";
+      return {
+        background: false,
+        status: "error",
+        exit_code: null,
+        output: "",
+        error_reason: msg,
+        duration_ms: 0,
+        summary: msg,
+      };
+    }
+    const waitMs = Math.min(60, opts.waitSeconds ?? 15) * 1000;
+
+    if (opts.signal?.aborted) {
+      return {
+        background: false,
+        status: "error",
+        exit_code: 130,
+        output: "",
+        error_reason: "Command aborted",
+        duration_ms: 0,
+        summary: "Command aborted",
+      };
+    }
+
+    let shellConfig: { shell: string; args: string[]; commandTransport?: "argv" | "stdin" };
+    try {
+      shellConfig = getShellConfig();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        background: false,
+        status: "error",
+        exit_code: null,
+        output: "",
+        error_reason: msg,
+        duration_ms: 0,
+        summary: msg,
+      };
+    }
+
+    try {
+      await fsAccess(this.workspaceRoot, fsConstants.F_OK);
+    } catch {
+      const msg = `Working directory does not exist: ${this.workspaceRoot}\nCannot execute bash commands.`;
+      return {
+        background: false,
+        status: "error",
+        exit_code: null,
+        output: "",
+        error_reason: msg,
+        duration_ms: 0,
+        summary: msg,
+      };
+    }
 
     const env = {
       ...this.sanitizeEnv(process.env),
       ...NON_INTERACTIVE_ENV,
     };
 
-    const proc = spawn("bash", ["-c", opts.command], {
-      cwd: this.workspaceRoot,
-      env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const commandFromStdin = shellConfig.commandTransport === "stdin";
+    const proc = spawn(
+      shellConfig.shell,
+      commandFromStdin ? shellConfig.args : [...shellConfig.args, opts.command],
+      {
+        cwd: this.workspaceRoot,
+        env,
+        detached: process.platform !== "win32",
+        stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
+        windowsHide: true,
+      }
+    );
+    if (commandFromStdin) {
+      proc.stdin?.on("error", () => {});
+      proc.stdin?.end(opts.command);
+    }
 
     const taskId = `task_${crypto.randomBytes(4).toString("hex")}`;
-    let output = "";
-    let exited = false;
-    let exitCode: number | null = null;
-    let spawnErr: string | null = null;
+    const accumulator = new OutputAccumulator({
+      maxBytes: opts.maxOutputBytes ?? 15_000,
+      tempFilePrefix: "pi-bash",
+    });
+
+    let acceptingOutput = true;
     let promoted = false;
     let registeredTask: BackgroundTaskRecord | null = null;
+    let shellExitedAfterMs: number | undefined;
+    let timedOut = false;
+    let aborted = false;
+    let exitedBeforeDeadlineAfterMs: number | undefined;
     let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    let updateTimer: ReturnType<typeof setTimeout> | undefined;
+    let updateDirty = false;
+    let lastUpdateAt = 0;
+
+    proc.once("exit", () => {
+      shellExitedAfterMs = performance.now() - perfStart;
+    });
 
     const clearHardTimer = () => {
       if (hardTimer) {
@@ -542,95 +662,178 @@ export class TaskRuntime {
       }
     };
 
-    const onChunk = (chunk: Buffer) => {
-      output = appendRollingTail(output, chunk.toString("utf8"));
-      const entry = this.shellProcs.get(taskId);
-      if (entry) entry.output = output;
-      if (!promoted && opts.onOutputUpdate) {
-        opts.onOutputUpdate(truncateHeadTail(output, 2000));
+    const clearUpdateTimer = () => {
+      if (updateTimer) {
+        clearTimeout(updateTimer);
+        updateTimer = undefined;
       }
+    };
+
+    const emitOutputUpdate = () => {
+      if (!opts.onOutputUpdate || promoted || !updateDirty) return;
+      updateDirty = false;
+      lastUpdateAt = Date.now();
+      const snapshot = accumulator.snapshot({ persistIfTruncated: true });
+      opts.onOutputUpdate({
+        text: snapshot.content || "",
+        truncation: snapshot.truncation.truncated ? snapshot.truncation : undefined,
+        ...outputFileDetails(snapshot),
+      });
+    };
+
+    const scheduleOutputUpdate = () => {
+      if (!opts.onOutputUpdate || promoted) return;
+      updateDirty = true;
+      const delay = BASH_UPDATE_THROTTLE_MS - (Date.now() - lastUpdateAt);
+      if (delay <= 0) {
+        clearUpdateTimer();
+        emitOutputUpdate();
+        return;
+      }
+      updateTimer ??= setTimeout(() => {
+        updateTimer = undefined;
+        emitOutputUpdate();
+      }, delay);
+    };
+
+    const onChunk = (chunk: Buffer) => {
+      if (!acceptingOutput) return;
+      accumulator.append(chunk);
+      scheduleOutputUpdate();
     };
 
     proc.stdout?.on("data", onChunk);
     proc.stderr?.on("data", onChunk);
 
-    let resolveExit: (() => void) | null = null;
-    const exitPromise = new Promise<void>((resolve) => {
-      resolveExit = resolve;
-    });
+    hardTimer = setTimeout(() => {
+      timedOut = true;
+      exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+      if (proc.pid) killProcessTree(proc.pid);
+    }, hardTimeoutMs);
+    hardTimer.unref?.();
 
-    const handleFinish = (code: number | null, errMsg?: string) => {
-      if (exited) return;
-      exited = true;
-      exitCode = code;
-      if (errMsg) spawnErr = errMsg;
-      clearHardTimer();
-      resolveExit?.();
+    const onAbort = () => {
+      if (!promoted) {
+        aborted = true;
+        if (proc.pid) killProcessTree(proc.pid);
+      }
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) onAbort();
+      else opts.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    let completed = false;
+    let finalResult: ShellRunResult | null = null;
+
+    const completionPromise = (async () => {
+      let rawExitCode: number | null = null;
+      let spawnErr: string | null = null;
+      try {
+        rawExitCode = await waitForChildProcess(proc);
+      } catch (err) {
+        spawnErr = err instanceof Error ? err.message : String(err);
+      } finally {
+        clearHardTimer();
+        clearUpdateTimer();
+      }
+
+      acceptingOutput = false;
+      accumulator.finish();
+      emitOutputUpdate();
+      // Trigger persistence for the background summary cap before closing the temp file so
+      // 6KB..15KB background outputs never open an unclosed WriteStream after closeTempFile().
+      if (promoted) {
+        accumulator.snapshot({ persistIfTruncated: true, maxBytes: 6000 });
+      }
+      await accumulator.closeTempFile();
+      const snapshot = accumulator.snapshot();
+
+      const signalCode = proc.signalCode;
+      const resolvedExitCode =
+        spawnErr !== null
+          ? null
+          : (rawExitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1));
+
+      let errorReason: string | undefined;
+      if (spawnErr !== null) {
+        errorReason = spawnErr;
+      } else if (aborted) {
+        errorReason = "Command aborted";
+      } else if (timedOut) {
+        errorReason = `Command timed out after ${effectiveTimeoutSec} seconds`;
+        if (exitedBeforeDeadlineAfterMs !== undefined) {
+          const afterSecs = Math.round(exitedBeforeDeadlineAfterMs / 100) / 10;
+          errorReason += `. The shell exited with code ${resolvedExitCode ?? 1} after ${afterSecs} seconds, but background processes it started kept writing output until the timeout.`;
+        }
+      }
+
+      const emptyFallback = errorReason ? "" : "(no output)";
+      const formatted = formatShellOutput(accumulator, snapshot, emptyFallback);
+      const ok = !errorReason && resolvedExitCode === 0;
+      const durationMs = Math.max(0, Date.now() - startedAt);
+
+      finalResult = {
+        background: false,
+        status: ok ? "done" : "error",
+        exit_code: aborted ? 130 : timedOut ? 124 : resolvedExitCode,
+        ...(signalCode ? { signal: signalCode } : {}),
+        output: formatted.text,
+        ...(errorReason ? { error_reason: errorReason } : {}),
+        ...(formatted.truncation ? { truncation: formatted.truncation } : {}),
+        ...(formatted.fullOutputPath ? { full_output_path: formatted.fullOutputPath } : {}),
+        ...(formatted.fullOutputError ? { full_output_error: formatted.fullOutputError } : {}),
+        duration_ms: durationMs,
+        summary: ok
+          ? "Command finished"
+          : (errorReason ?? `Command exited with code ${resolvedExitCode ?? "error"}`),
+      };
+      completed = true;
 
       if (promoted && registeredTask) {
-        const finalOut = truncateHeadTail(output.trim() || errMsg || "(no output)", 6000);
-        const ok = !errMsg && code === 0;
+        const bgSnap = accumulator.snapshot({ maxBytes: 6000 });
+        const bgFormatted = formatShellOutput(accumulator, bgSnap, errorReason ? "" : "(no output)");
+        const bgOutput = errorReason
+          ? appendShellStatus(bgFormatted.text, errorReason)
+          : bgFormatted.text;
         this.completeTask(
           registeredTask,
           ok ? "done" : "error",
           ok
             ? `Shell command finished (exit 0): ${opts.command.slice(0, 80)}`
-            : `Shell command failed (exit ${code ?? "err"}): ${opts.command.slice(0, 80)}`,
-          { exit_code: code, output: finalOut },
+            : `Shell command failed (exit ${finalResult.exit_code ?? "err"}): ${opts.command.slice(0, 80)}`,
+          {
+            exit_code: finalResult.exit_code,
+            output: bgOutput,
+            ...(bgFormatted.fullOutputPath ? { full_output_path: bgFormatted.fullOutputPath } : {}),
+            ...(signalCode ? { signal: signalCode } : {}),
+          },
           true
         );
       }
-    };
-
-    proc.on("error", (err) => handleFinish(1, err.message));
-    proc.on("close", (code) => handleFinish(code));
-
-    hardTimer = setTimeout(() => {
-      if (exited) return;
-      if (proc.pid) killProcessGroup(proc.pid, "SIGTERM");
-      const forceKill = setTimeout(() => {
-        if (proc.pid && isPidAlive(proc.pid)) killProcessGroup(proc.pid, "SIGKILL");
-      }, 2000);
-      forceKill.unref?.();
-      handleFinish(124, `Command timed out after ${Math.round(hardTimeoutMs / 1000)}s and was terminated`);
-    }, hardTimeoutMs);
-    hardTimer.unref?.();
-
-    const onAbort = () => {
-      if (!promoted && !exited) {
-        if (proc.pid) killProcessGroup(proc.pid, "SIGTERM");
-        handleFinish(130, "Command aborted");
-      }
-    };
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    })();
 
     try {
-      if (waitMs > 0 && !exited) {
+      if (waitMs > 0 && !completed) {
         await Promise.race([
-          exitPromise,
+          completionPromise,
           sleepAbortable(waitMs, opts.signal).catch(() => {}),
         ]);
+      }
+      if (aborted || opts.signal?.aborted) {
+        await completionPromise;
       }
     } finally {
       opts.signal?.removeEventListener("abort", onAbort);
     }
 
-    if (exited) {
-      const durationMs = Math.max(0, Date.now() - startedAt);
-      const finalOut = output.trim() || spawnErr || "(no output)";
-      const ok = !spawnErr && exitCode === 0;
-      return {
-        background: false,
-        status: ok ? "done" : "error",
-        exit_code: exitCode,
-        output: finalOut,
-        duration_ms: durationMs,
-        summary: ok ? "Command finished" : `Command exited with code ${exitCode ?? "error"}`,
-      };
+    if (completed && finalResult) {
+      return finalResult;
     }
 
     // Still running after sync wait window -> promote to tracked background task
     promoted = true;
+    clearUpdateTimer();
     const task: BackgroundTaskRecord = {
       id: taskId,
       session_id: opts.sessionId,
@@ -647,7 +850,7 @@ export class TaskRuntime {
     };
     registeredTask = task;
     this.tasks.set(taskId, task);
-    this.shellProcs.set(taskId, { proc, output });
+    this.shellProcs.set(taskId, { proc, accumulator });
     this.persist();
     if (!this.disposed) {
       try {
@@ -657,11 +860,14 @@ export class TaskRuntime {
       }
     }
 
+    const promoSnap = accumulator.snapshot({ persistIfTruncated: true, maxBytes: 3000 });
+    const promoFormatted = formatShellOutput(accumulator, promoSnap);
     return {
       background: true,
       task_id: taskId,
       status: "running",
-      output: truncateHeadTail(output.trim() || "(no output)", 3000),
+      output: promoFormatted.text,
+      ...(promoFormatted.fullOutputPath ? { full_output_path: promoFormatted.fullOutputPath } : {}),
       duration_ms: Math.max(0, Date.now() - startedAt),
       summary: `Promoted to background task (${taskId}) after ${Math.round(waitMs / 1000)}s; a notification will arrive on completion.`,
     };
@@ -881,7 +1087,14 @@ export class TaskRuntime {
       if (hit) {
         const imgs = Array.isArray(hit.images) ? hit.images : [];
         const names = imgs
-          .map((i: unknown) => (i && typeof i === "object" ? String((i as Record<string, unknown>).filename || "") : ""))
+          .map((i: unknown) => {
+            if (!i || typeof i !== "object") return "";
+            const rec = i as Record<string, unknown>;
+            const filename = String(rec.filename || "").trim();
+            if (!filename) return "";
+            const sub = String(rec.subfolder || "").trim().replace(/^\/+|\/+$/g, "");
+            return sub && !filename.includes("/") ? `${sub}/${filename}` : filename;
+          })
           .filter(Boolean);
         const rawStatus = typeof hit.status === "string" ? hit.status.toLowerCase() : "";
         const completedFlag = hit.completed !== false;
@@ -995,10 +1208,18 @@ export class TaskRuntime {
           result: compactHit,
         };
       }
+      const pct =
+        typeof hit.progress === "number" && Number.isFinite(hit.progress)
+          ? `${hit.progress}%`
+          : typeof hit.progress === "string" && hit.progress.trim()
+            ? hit.progress.trim().endsWith("%")
+              ? hit.progress.trim()
+              : `${hit.progress.trim()}%`
+            : "";
       return {
         terminal: false,
         status: "running",
-        summary: `Downloading (${st}) ${hit.progress ?? ""}`.trim(),
+        summary: `Downloading (${st}) ${pct}`.trim(),
         live: compactHit,
       };
     }
@@ -1022,6 +1243,8 @@ export class TaskRuntime {
           };
         }
         const needsRestart = Boolean(pResp?.data?.needs_restart);
+        let verifiedDirName: string | undefined;
+        let verifiedEntry: Record<string, unknown> | undefined;
         if (pluginExpect) {
           const instResp = await this.flask
             .requestJson<Record<string, Record<string, unknown>>>("GET", "/api/plugins/installed", { signal })
@@ -1036,12 +1259,21 @@ export class TaskRuntime {
             if (pluginExpect.action === "install") {
               if (!matched) {
                 verifyError = `Plugin install did not take effect (${targetLabel} not found in installed list after queue finished)`;
+              } else {
+                verifiedDirName = matched.dirName;
+                verifiedEntry = matched.entry;
               }
             } else if (pluginExpect.action === "install_git") {
               const beforeSet = new Set((pluginExpect.before_dirs || []).map((d) => d.toLowerCase()));
-              const hasNewDir = Object.keys(installedMap).some((d) => !beforeSet.has(d.toLowerCase()));
-              if (!matched && !hasNewDir) {
+              const newDir = Object.keys(installedMap).find((d) => !beforeSet.has(d.toLowerCase()));
+              if (!matched && !newDir) {
                 verifyError = "Git plugin install did not take effect (no new plugin directory detected after queue finished)";
+              } else if (matched) {
+                verifiedDirName = matched.dirName;
+                verifiedEntry = matched.entry;
+              } else if (newDir) {
+                verifiedDirName = newDir;
+                verifiedEntry = installedMap[newDir];
               }
             } else if (pluginExpect.action === "uninstall") {
               if (matched) {
@@ -1050,12 +1282,22 @@ export class TaskRuntime {
             } else if (pluginExpect.action === "disable") {
               if (!matched || matched.entry.enabled !== false) {
                 verifyError = `Plugin disable did not take effect (${targetLabel} is still enabled)`;
+              } else {
+                verifiedDirName = matched.dirName;
+                verifiedEntry = matched.entry;
               }
             } else if (pluginExpect.action === "enable") {
               if (!matched || matched.entry.enabled !== true) {
                 verifyError = `Plugin enable did not take effect (${targetLabel} is still disabled)`;
+              } else {
+                verifiedDirName = matched.dirName;
+                verifiedEntry = matched.entry;
               }
             } else if (pluginExpect.action === "update") {
+              if (matched) {
+                verifiedDirName = matched.dirName;
+                verifiedEntry = matched.entry;
+              }
               const logErrs = await this.fetchRecentManagerErrors(pluginExpect.before_log_total, signal);
               if (logErrs.length > 0) {
                 verifyError = `Plugin update failed: ${logErrs[logErrs.length - 1]}`;
@@ -1094,7 +1336,18 @@ export class TaskRuntime {
           terminal: true,
           status: "done",
           summary: needsRestart ? "Plugin queue finished; restart ComfyUI to apply changes" : "Plugin queue finished",
-          result: { queue_status: qData, pending_restart: pResp?.data, verified: Boolean(pluginExpect) },
+          result: {
+            queue_status: qData,
+            pending_restart: pResp?.data,
+            verified: Boolean(pluginExpect),
+            ...(verifiedDirName ? { dir_name: verifiedDirName } : {}),
+            ...(verifiedEntry
+              ? {
+                  enabled: verifiedEntry.enabled !== false,
+                  ...(typeof verifiedEntry.ver === "string" ? { ver: verifiedEntry.ver } : {}),
+                }
+              : {}),
+          },
         };
       }
       return {

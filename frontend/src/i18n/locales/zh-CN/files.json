@@ -14,6 +14,8 @@
     "chmod_failed": "设置文件权限失败：{detail}",
     "unsupported_type": "不支持的文件类型",
     "permission_denied": "权限不足",
-    "internal": "操作失败：{detail}"
+    "internal": "操作失败：{detail}",
+    "invalid_payload": "请求参数格式无效",
+    "too_many_paths": "单次请求路径数量过多"
   }
 }

@@ -323,6 +323,7 @@ export function useControlNet(
       preprocessStatus.value = 'done'
       // Auto-fill the reference image from preprocess output
       setImage(output)
+      void store.checkMissingFiles().catch(() => {})
       toast(t('generate.controlnet.generating', { label: t(video ? `generate.controlnet.video_${type}` : CN_LABEL_KEYS[type]!) }), 'success')
     } else {
       preprocessStatus.value = success ? 'done' : 'error'

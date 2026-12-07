@@ -82,15 +82,21 @@ export function useGenerateSubmit(
     return false
   }
 
-  async function validateDetailed(opts?: { skipConfirm?: boolean; silent?: boolean }): Promise<ValidateDetailedResult> {
+  async function validateDetailed(opts?: {
+    skipConfirm?: boolean
+    silent?: boolean
+    translate?: (key: string, params?: Record<string, unknown>) => string
+    rawModuleKeys?: boolean
+  }): Promise<ValidateDetailedResult> {
     const skipConfirm = opts?.skipConfirm ?? false
     const silent = opts?.silent ?? false
+    const tr = opts?.translate ?? ((key: string, params?: Record<string, unknown>) => (params ? t(key, params) : t(key)))
     const state = store.currentState
     const errors: string[] = []
     const warnings: string[] = []
 
     if (execState.value) {
-      const msg = t('generate.msg.wait_workflow')
+      const msg = tr('generate.msg.wait_workflow')
       if (!silent) toast(msg, 'warning')
       errors.push(msg)
       return { ok: false, errors, warnings }
@@ -99,7 +105,7 @@ export function useGenerateSubmit(
     const { activeConfig, selectedPackaging } = resolvePackaging()
 
     if (activeConfig) {
-      const readinessErr = validateBaseReadiness(state, activeConfig, selectedPackaging, t)
+      const readinessErr = validateBaseReadiness(state, activeConfig, selectedPackaging, tr)
       if (readinessErr) {
         if (!silent) fail(readinessErr)
         errors.push(readinessErr)
@@ -107,7 +113,7 @@ export function useGenerateSubmit(
       }
     }
     if (!state.positive.trim()) {
-      const msg = t('generate.error.no_prompt')
+      const msg = tr('generate.error.no_prompt')
       if (!silent) fail(msg)
       errors.push(msg)
       return { ok: false, errors, warnings }
@@ -122,15 +128,15 @@ export function useGenerateSubmit(
     const inactiveModules: string[] = []
     for (const [type, cn] of Object.entries(state.controlNets)) {
       if (isCnSupported(type) && !cn.enabled && cn.image) {
-        inactiveModules.push(t(`generate.modules.${type}`))
+        inactiveModules.push(opts?.rawModuleKeys ? type : tr(`generate.modules.${type}`))
       }
     }
     if (isI2iSupported && !state.i2i.enabled && state.i2i.image) {
-      inactiveModules.push(t('generate.modules.i2i'))
+      inactiveModules.push(opts?.rawModuleKeys ? 'i2i' : tr('generate.modules.i2i'))
     }
 
     if (inactiveModules.length > 0) {
-      const warnMsg = t('generate.confirm.modules_not_enabled.message', { modules: inactiveModules.join(', ') })
+      const warnMsg = tr('generate.confirm.modules_not_enabled.message', { modules: inactiveModules.join(', ') })
       warnings.push(warnMsg)
       if (!skipConfirm) {
         const proceed = await confirm({
@@ -146,13 +152,13 @@ export function useGenerateSubmit(
     for (const [type, cn] of Object.entries(state.controlNets)) {
       if (isCnSupported(type) && cn.enabled) {
         if (!cn.model) {
-          const msg = t('generate.error.cn_no_model', { type })
+          const msg = tr('generate.error.cn_no_model', { type })
           if (!silent) fail(msg)
           errors.push(msg)
           return { ok: false, errors, warnings }
         }
         if (!cn.image) {
-          const msg = t('generate.error.cn_no_ref', { type })
+          const msg = tr('generate.error.cn_no_ref', { type })
           if (!silent) fail(msg)
           errors.push(msg)
           return { ok: false, errors, warnings }
@@ -161,14 +167,14 @@ export function useGenerateSubmit(
     }
 
     if (isI2iSupported && state.i2i.enabled && !state.i2i.image) {
-      const msg = t('generate.error.i2i_no_ref')
+      const msg = tr('generate.error.i2i_no_ref')
       if (!silent) fail(msg)
       errors.push(msg)
       return { ok: false, errors, warnings }
     }
 
     if (isI2iSupported && state.i2i.enabled && state.i2i.image && state.i2i.mode === 'inpaint' && !state.i2i.mask) {
-      const warnMsg = t('generate.confirm.inpaint_no_mask.message')
+      const warnMsg = tr('generate.confirm.inpaint_no_mask.message')
       warnings.push(warnMsg)
       if (!skipConfirm) {
         const proceed = await confirm({
@@ -485,13 +491,21 @@ export function useGenerateSubmit(
     }
   }
 
-  async function submitDetailed(opts?: { skipConfirm?: boolean; silent?: boolean }): Promise<SubmitDetailedResult> {
+  async function submitDetailed(opts?: {
+    skipConfirm?: boolean
+    silent?: boolean
+    translate?: (key: string, params?: Record<string, unknown>) => string
+    rawModuleKeys?: boolean
+  }): Promise<SubmitDetailedResult> {
     if (submitting.value) {
       return { ok: false, errors: ['A submission is already in progress.'], warnings: [] }
     }
+    const tr = opts?.translate ?? ((key: string, params?: Record<string, unknown>) => (params ? t(key, params) : t(key)))
     const check = await validateDetailed({
       skipConfirm: opts?.skipConfirm ?? true,
       silent: opts?.silent ?? true,
+      translate: opts?.translate,
+      rawModuleKeys: opts?.rawModuleKeys,
     })
     if (!check.ok) {
       return {
@@ -507,11 +521,22 @@ export function useGenerateSubmit(
         silent: opts?.silent ?? true,
       })
       if (!res.ok || !res.data) {
-        const err = res.error || `HTTP ${res.status}`
+        let err = res.error || `HTTP ${res.status}`
+        if (opts?.translate && res.errorData && typeof res.errorData === 'object') {
+          const ed = res.errorData as Record<string, unknown>
+          const rawDetail = typeof ed.detail === 'string' && ed.detail.trim() ? ed.detail.trim() : ''
+          const rawKey = typeof ed.error_key === 'string' && ed.error_key.trim() ? ed.error_key.trim() : ''
+          const rawParams = ed.error_params && typeof ed.error_params === 'object'
+            ? (ed.error_params as Record<string, unknown>)
+            : undefined
+          if (rawDetail) err = rawKey ? `${opts.translate(rawKey, rawParams)}: ${rawDetail}` : rawDetail
+          else if (rawKey) err = opts.translate(rawKey, rawParams)
+          else if (typeof ed.error === 'string' && ed.error.trim()) err = ed.error.trim()
+        }
         return { ok: false, errors: [err], warnings: check.warnings, error: err }
       }
       if (!res.data.prompt_id) {
-        const err = t('generate.error.prompt_id_missing')
+        const err = tr('generate.error.prompt_id_missing')
         return { ok: false, errors: [err], warnings: check.warnings, error: err }
       }
       if (!opts?.silent) toast(t('generate.msg.queued'), 'success')

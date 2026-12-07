@@ -985,7 +985,7 @@ export class CatalogService {
     extra?: Record<string, string>;
     api?: CustomEndpointApi;
     custom_endpoint?: Partial<AgentCustomEndpoint>;
-  }): Promise<{ ok: boolean; latency_ms: number; reply?: string; error?: string }> {
+  }): Promise<{ ok: boolean; status?: number; latency_ms: number; reply?: string; error?: string }> {
     const started = Date.now();
     const tmpCredStore = new AgentMemoryCredentialStore();
     const tmpRuntime = await ModelRuntime.create({
@@ -1001,7 +1001,7 @@ export class CatalogService {
       const providerId = (payload.provider || ep?.id || "__test__").trim();
       const modelId = (payload.model || ep?.models?.[0]?.id || "").trim();
       if (!modelId) {
-        return { ok: false, latency_ms: Date.now() - started, error: "缺少模型 ID (model)" };
+        return { ok: false, status: 400, latency_ms: Date.now() - started, error: "缺少模型 ID (model)" };
       }
 
       const savedProvider = this.config.providers[providerId];
@@ -1049,6 +1049,7 @@ export class CatalogService {
         if (!baseUrl) {
           return {
             ok: false,
+            status: 400,
             latency_ms: Date.now() - started,
             error: "自定义或未知供应商缺少 base_url",
           };
@@ -1091,14 +1092,14 @@ export class CatalogService {
         ) {
           const parsed = parseGoogleServiceAccountJson(serviceAccountJson);
           if (!parsed.valid) {
-            return { ok: false, latency_ms: Date.now() - started, error: parsed.error };
+            return { ok: false, status: 400, latency_ms: Date.now() - started, error: parsed.error };
           }
           const written = writeTempGoogleVertexServiceAccountFile(
             this.env.dataDir,
             serviceAccountJson
           );
           if ("error" in written) {
-            return { ok: false, latency_ms: Date.now() - started, error: written.error };
+            return { ok: false, status: 400, latency_ms: Date.now() - started, error: written.error };
           }
           cleanupTempSa = written.cleanup;
           saInfo = { filePath: written.filePath, projectId: written.projectId };
@@ -1107,6 +1108,7 @@ export class CatalogService {
           if (!effectiveProject) {
             return {
               ok: false,
+              status: 400,
               latency_ms: Date.now() - started,
               error: "Google Vertex AI 服务账号模式缺少 Project ID (GOOGLE_CLOUD_PROJECT)",
             };
@@ -1116,6 +1118,7 @@ export class CatalogService {
         if (!hasProviderCredential(providerId, mergedCred)) {
           return {
             ok: false,
+            status: 400,
             latency_ms: Date.now() - started,
             error: `供应商 ${providerId} 缺少鉴权凭证`,
           };
@@ -1124,6 +1127,7 @@ export class CatalogService {
         if (providerId === "cloudflare-workers-ai" && !extra?.CLOUDFLARE_ACCOUNT_ID) {
           return {
             ok: false,
+            status: 400,
             latency_ms: Date.now() - started,
             error: "Cloudflare Workers AI 缺少 Account ID (CLOUDFLARE_ACCOUNT_ID)",
           };
@@ -1134,6 +1138,7 @@ export class CatalogService {
         ) {
           return {
             ok: false,
+            status: 400,
             latency_ms: Date.now() - started,
             error: "Cloudflare AI Gateway 缺少 Account ID 或 Gateway ID",
           };

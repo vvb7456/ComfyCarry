@@ -370,14 +370,32 @@ const { submitting, submit, submitDetailed, validate, validateDetailed, buildPay
   () => void activeTabRef()?.guideToProblem(),
 )
 
+function formatAgentValidationMessage(key: string, params?: Record<string, unknown>): string {
+  if (key === 'generate.confirm.modules_not_enabled.message') {
+    return `image_set_but_disabled(${String(params?.modules ?? '')})`
+  }
+  if (key === 'generate.msg.wait_workflow') {
+    return 'workflow_running: wait or interrupt current run'
+  }
+  if (key === 'generate.confirm.inpaint_no_mask.message') {
+    return 'inpaint_missing_mask'
+  }
+  const shortKey = key.replace(/^generate\.(?:err|error|errors|msg|confirm|gate)\./, '').replace(/\.message$/, '')
+  if (!params) return shortKey
+  const parts = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(([k, v]) => `${k}=${String(v)}`)
+  return parts.length > 0 ? `${shortKey}(${parts.join(', ')})` : shortKey
+}
+
 function getReadyState(): GenerateReadyState {
   const gs = gate.state.value
   const ready = gs === 'ready' && optionsReady.value && !stateFailed.value
   let reason: string | undefined
-  if (stateFailed.value) reason = t('generate.gate.state_failed_title')
-  else if (gs === 'offline') reason = t('generate.preview.offline_title')
-  else if (gs === 'starting') reason = t('generate.gate.starting')
-  else if (gs === 'error') reason = t('generate.gate.backend_error')
+  if (stateFailed.value) reason = 'Failed to load generate workspace state from server.'
+  else if (gs === 'offline') reason = 'ComfyUI is offline. Please start ComfyUI first.'
+  else if (gs === 'starting') reason = 'ComfyUI is still starting up. Please try again shortly.'
+  else if (gs === 'error') reason = 'Failed to check ComfyUI status.'
   return {
     ready,
     gateState: gs,
@@ -439,21 +457,40 @@ async function submitFromAgent(opts?: { mode?: 'normal' | 'background' | 'live' 
   const mode = opts?.mode ?? 'normal'
   if (mode === 'background') {
     stopLiveLoop()
-    const check = await validateDetailed({ skipConfirm: true, silent: true })
+    const check = await validateDetailed({
+      skipConfirm: true,
+      silent: true,
+      translate: formatAgentValidationMessage,
+      rawModuleKeys: true,
+    })
     if (!check.ok) {
       return { ok: false, mode, errors: check.errors, warnings: check.warnings, error: check.errors.join('; ') }
     }
     const payload = buildPayload({ randomSeedWriteback: false })
-    await bg.start(payload, { max_iterations: store.currentState.maxIterations }, { silent: true })
+    const startRes = await bg.start(payload, { max_iterations: store.currentState.maxIterations }, { silent: true })
+    if (startRes.httpError) {
+      const msg = startRes.error || 'Failed to start background generation.'
+      return { ok: false, mode, errors: [msg], warnings: check.warnings, error: msg }
+    }
     if (bg.state === 'running') {
       return { ok: true, mode, errors: [], warnings: check.warnings }
     }
-    return { ok: false, mode, errors: ['Failed to start background generation.'], warnings: check.warnings }
+    const reasonDetail =
+      bg.stopReason?.detail ||
+      (bg.stopReason?.error_key ? formatAgentValidationMessage(bg.stopReason.error_key) : '') ||
+      bg.stopReason?.code ||
+      'Failed to start background generation.'
+    return { ok: false, mode, errors: [reasonDetail], warnings: check.warnings, error: reasonDetail }
   }
 
   cancelLiveRerun()
   liveLoopActive = mode === 'live'
-  const res = await submitDetailed({ skipConfirm: true, silent: true })
+  const res = await submitDetailed({
+    skipConfirm: true,
+    silent: true,
+    translate: formatAgentValidationMessage,
+    rawModuleKeys: true,
+  })
   if (res.ok && res.prompt_id) {
     taskRegistry.registerTask(res.prompt_id, 'main', undefined, 'agent')
     preview.clearPreview()
@@ -475,6 +512,15 @@ const unregisterGenerateExecutor = registerGenerateExecutor({
   refreshOptions: async () => {
     await options.refresh()
     if (optionsReady.value) await store.checkMissingFiles()
+  },
+  getSamplingOptions: () => ({
+    samplers: options.samplers.value,
+    schedulers: options.schedulers.value,
+  }),
+  getDependencySnapshot: async (opts) => {
+    const tab = activeTabRef()
+    if (!tab?.getDependencySnapshot) return {}
+    return tab.getDependencySnapshot(opts)
   },
 })
 

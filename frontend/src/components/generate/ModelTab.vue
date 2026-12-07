@@ -8,7 +8,9 @@ import { needsVideoStartFrame, validateBaseReadiness, validateRefMedia } from '@
 import { useControlNetOrchestration } from '@/composables/generate/useControlNetOrchestration'
 import { CN_TYPES, PP_PARAMS_DEF } from '@/composables/generate/useControlNet'
 import { useModelModalManager } from '@/composables/generate/useModelModalManager'
-import { useDependencyStatus } from '@/composables/generate/useDependencyStatus'
+import { useDependencyStatus, type UseDependencyStatusReturn } from '@/composables/generate/useDependencyStatus'
+import { joinFilePath } from '@/utils/filePath'
+import type { AgentDepMissingRow, AgentDependencySnapshot } from '@/services/agentBridge'
 import { componentDepRows } from '@/composables/generate/depRows'
 import type { ExecState } from '@/composables/useExecTracker'
 import type { PreviewImage } from '@/composables/generate/useGeneratePreview'
@@ -657,7 +659,97 @@ async function onMaskApply(blob: Blob) {
   await i2i.uploadMask(blob)
 }
 
-defineExpose({ handlePreprocessDone, handleTagDone, guideToProblem })
+function serializeMissingDepRows(status: UseDependencyStatusReturn): AgentDepMissingRow[] | undefined {
+  if (!status.has.value || status.ready.value) return undefined
+  const rows = status.missing.value.map((item) => ({
+    id: item.row.id,
+    label: item.row.label,
+    ...(item.row.required ? { required: true } : {}),
+    ...(item.downloading ? { downloading: true } : {}),
+    files: item.row.files.map((f) => {
+      const sha256 = f.hf?.version.file.sha256
+      const bytes = f.hf?.version.file.sizeBytes
+      return {
+        filename: f.filename,
+        target_path: joinFilePath(f.directory, f.filename),
+        ...(sha256 ? { sha256 } : { url: f.url }),
+        ...(bytes ? { size_mb: Math.round(bytes / (1024 * 1024)) } : {}),
+      }
+    }),
+  }))
+  return rows.length > 0 ? rows : undefined
+}
+
+async function getDependencySnapshot(opts?: { includeFeatureReadiness?: boolean }): Promise<AgentDependencySnapshot> {
+  const includeReadiness = Boolean(opts?.includeFeatureReadiness)
+  const pendingRefreshes: Promise<void>[] = []
+  const ensureChecked = (status: UseDependencyStatusReturn | undefined) => {
+    if (status && status.has.value && !status.checked.value) {
+      pendingRefreshes.push(status.refresh())
+    }
+  }
+
+  ensureChecked(compStatus)
+  const cnTypes = config.value.controlNetEnabled
+    ? CN_TYPES.filter(t => !config.value.controlTypes || config.value.controlTypes.includes(t))
+    : []
+  for (const type of cnTypes) {
+    if (includeReadiness || state.value.controlNets[type]?.enabled) {
+      ensureChecked(depMap[type])
+    }
+  }
+  if (includeReadiness || state.value.upscale.enabled) ensureChecked(depUpscale)
+  if (includeReadiness || state.value.faceDetailer.enabled) ensureChecked(depFace)
+  if (includeReadiness) ensureChecked(depTagger)
+
+  if (pendingRefreshes.length > 0) {
+    await Promise.allSettled(pendingRefreshes)
+  }
+
+  const missing: NonNullable<AgentDependencySnapshot['missing']> = {}
+  const compMissing = serializeMissingDepRows(compStatus)
+  if (compMissing) missing.components = compMissing
+
+  const cnMissing: Record<string, AgentDepMissingRow[]> = {}
+  for (const type of cnTypes) {
+    if (!state.value.controlNets[type]?.enabled) continue
+    const dep = depMap[type]
+    if (!dep) continue
+    const rows = serializeMissingDepRows(dep)
+    if (rows) cnMissing[type] = rows
+  }
+  if (Object.keys(cnMissing).length > 0) missing.control_nets = cnMissing
+
+  if (state.value.upscale.enabled) {
+    const upMissing = serializeMissingDepRows(depUpscale)
+    if (upMissing) missing.upscale = upMissing
+  }
+  if (state.value.faceDetailer.enabled) {
+    const faceMissing = serializeMissingDepRows(depFace)
+    if (faceMissing) missing.face_detailer = faceMissing
+  }
+
+  const snapshot: AgentDependencySnapshot = {}
+  if (Object.keys(missing).length > 0) {
+    snapshot.missing = missing
+  }
+  if (includeReadiness) {
+    const cnReady: Record<string, boolean> = {}
+    for (const type of cnTypes) {
+      if (depMap[type]) cnReady[type] = depMap[type].ready.value
+    }
+    snapshot.feature_ready = {
+      components: compStatus.ready.value,
+      upscale: depUpscale.ready.value,
+      face_detailer: depFace.ready.value,
+      tagger: depTagger.ready.value,
+      ...(Object.keys(cnReady).length > 0 ? { control_nets: cnReady } : {}),
+    }
+  }
+  return snapshot
+}
+
+defineExpose({ handlePreprocessDone, handleTagDone, guideToProblem, getDependencySnapshot })
 </script>
 
 <template>

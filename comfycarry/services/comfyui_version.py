@@ -114,6 +114,10 @@ def switch_version(tag: str, install_deps: bool = False) -> dict:
             _git(["pull", "--ff-only"])
             log.info("ComfyUI switched to nightly (master HEAD)")
         else:
+            try:
+                _git(["rev-parse", "--verify", f"refs/tags/{tag}"])
+            except RuntimeError:
+                _git(["fetch", "--tags", "--quiet"], timeout=30)
             _git(["checkout", tag])
             log.info(f"ComfyUI switched to {tag}")
 

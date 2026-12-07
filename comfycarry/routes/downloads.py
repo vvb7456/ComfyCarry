@@ -7,7 +7,7 @@ import time
 
 from flask import Blueprint, Response, jsonify, request
 
-from ..config import COMFYUI_DIR, MODEL_DIRS, resolve_file_path, FilePathError
+from ..config import COMFYUI_DIR, MODEL_DIRS, resolve_file_path, resolve_workspace_path, FilePathError
 from ..utils import api_err
 from ..services.download_engine import get_engine, DownloadStatus
 from ..services import download_events
@@ -188,10 +188,11 @@ def api_downloads_submit():
     if not save_dir:
         return _err("dl_save_dir_or_model_type_required")
 
-    try:
-        save_dir = str(resolve_file_path(save_dir))
-    except FilePathError:
-        return _err("path_invalid")
+    target_dir, path_err = resolve_workspace_path(save_dir, allow_root=True)
+    if path_err:
+        err_key, err_params = path_err
+        return _err(err_key, **err_params)
+    save_dir = str(target_dir)
     if filename in (".", "..") or "/" in filename:
         return _err("dl_filename_required")
 
@@ -520,14 +521,18 @@ def _handle_whitelist_source(data: dict):
 
     target_path = data.get("target_path", "")
     if target_path:
-        try:
-            target = str(resolve_file_path(target_path))
-        except FilePathError:
-            return _err("path_invalid")
-        save_dir, filename = os.path.split(target)
+        resolved_target, path_err = resolve_workspace_path(target_path, allow_root=False)
+        if path_err:
+            err_key, err_params = path_err
+            return _err(err_key, **err_params)
+        save_dir, filename = os.path.split(str(resolved_target))
     else:
         rel_dir = MODEL_DIRS.get(model_type) or f"models/{model_type or 'other'}"
-        save_dir = os.path.join(COMFYUI_DIR, rel_dir)
+        resolved_dir, path_err = resolve_workspace_path(os.path.join(COMFYUI_DIR, rel_dir), allow_root=True)
+        if path_err:
+            err_key, err_params = path_err
+            return _err(err_key, **err_params)
+        save_dir = str(resolved_dir)
 
     if not filename or filename in (".", "..") or "/" in filename:
         return _err("dl_filename_required")

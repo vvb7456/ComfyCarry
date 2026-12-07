@@ -45,7 +45,7 @@ const BASH_MODE_POLICY = [
   "- Never stop, restart, or kill the `dashboard` service (`pm2 restart/stop/delete dashboard`) or the running Node agent process—doing so immediately severs this session. Always restart ComfyUI via `sys_comfy_control` or the panel API.",
   "- Never overwrite or upgrade the container's precompiled `torch`, `torchvision`, or `torchaudio` packages when installing custom node dependencies.",
   "- Never print, echo, log, or transmit secrets, tokens, or passwords from credential files such as `.dashboard_env` or `rclone.conf`, and do not read those files.",
-  "- Use `read`, `edit`, `write`, `grep`, and `find` for file inspection and edits instead of shell text hacks; read files before editing and keep changes strictly scoped.",
+  "- Use `read`, `edit`, `write`, `grep`, and `find` for file inspection and edits instead of shell text hacks (`read` can also inspect arbitrary workspace static images, while `view_media` handles ComfyUI output/input/temp, attachments, and videos); read files before editing and keep changes strictly scoped.",
 ].join("\n");
 
 export function buildModePolicySection(mode: AgentMode): string {
@@ -85,11 +85,11 @@ export function buildRuntimeContextSection(
     const label = cleanName || "current model";
     if (vision) {
       lines.push(
-        `- Active model: ${label} (vision enabled). You can visually inspect chat attachments and generated outputs via \`gen_view_media\`. After a generation completes, inspect the output when helpful to verify quality or iterate on issues.`
+        `- Active model: ${label} (vision enabled). You can visually inspect chat attachments and generated outputs via \`view_media\`. After a generation completes, inspect the output when helpful to verify quality or iterate on issues.`
       );
     } else {
       lines.push(
-        `- Active model: ${label} (vision unavailable). Do not call \`gen_view_media\` for image inspection.`
+        `- Active model: ${label} (vision unavailable). Do not call \`view_media\` for image inspection.`
       );
     }
   }

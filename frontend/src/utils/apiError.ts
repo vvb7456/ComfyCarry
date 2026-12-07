@@ -54,7 +54,6 @@ export function networkErrorText(err: unknown): string {
 export function apiErrorText(body: ApiErrorBody | null | undefined, fallback = ''): string {
   if (!body) return fallback
   if (body.error_key) return translate(body.error_key, body.error_params)
-  if (body.error === 'Invalid base_url') return translate('agent.config.custom.invalid_base_url')
   return body.error || body.message || fallback
 }
 

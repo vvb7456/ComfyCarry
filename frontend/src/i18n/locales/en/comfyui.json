@@ -367,7 +367,10 @@
     "switch_not_git": "ComfyUI is not a git repository, cannot switch version",
     "unreachable": "Cannot connect to ComfyUI",
     "unsupported_args": "Current ComfyUI version does not support launch arguments: {flags}",
-    "video_thumb_failed": "Failed to generate video thumbnail: {detail}"
+    "video_thumb_failed": "Failed to generate video thumbnail: {detail}",
+    "free_failed": "Failed to free ComfyUI VRAM",
+    "video_info_failed": "Failed to read video info: {detail}",
+    "invalid_param": "Invalid launch parameter: {detail}"
   },
   "msg": {
     "switched": "Switched to {version}",

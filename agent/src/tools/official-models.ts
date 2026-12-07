@@ -62,22 +62,56 @@ export function loadOfficialModels(): OfficialModelEntry[] {
   return [];
 }
 
+export function findOfficialModelVersionById(
+  versionId: number
+): { entry: OfficialModelEntry; version: OfficialModelVersion } | null {
+  const all = loadOfficialModels();
+  for (const entry of all) {
+    for (const version of entry.versions) {
+      if (version.id === versionId) {
+        return { entry, version };
+      }
+    }
+  }
+  return null;
+}
+
 export function findOfficialModelVersion(query: {
   sha256?: string;
   url?: string;
+  filename?: string;
+  target_path?: string;
 }): { entry: OfficialModelEntry; version: OfficialModelVersion } | null {
   const targetSha = (query.sha256 || "").trim().toLowerCase();
   const targetUrl = (query.url || "").trim();
+  const targetFile = (query.filename || "").trim();
+  const targetPath = (query.target_path || "").trim();
   if (!targetSha && !targetUrl) return null;
 
   const all = loadOfficialModels();
   if (targetSha) {
+    const shaMatches: Array<{ entry: OfficialModelEntry; version: OfficialModelVersion }> = [];
     for (const entry of all) {
       for (const version of entry.versions) {
         if ((version.sha256 || "").trim().toLowerCase() === targetSha) {
-          return { entry, version };
+          shaMatches.push({ entry, version });
         }
       }
+    }
+    if (shaMatches.length > 0) {
+      if (targetPath) {
+        const exactPath = shaMatches.find((m) => m.version.target_path === targetPath);
+        if (exactPath) return exactPath;
+      }
+      if (targetFile) {
+        const exactFile = shaMatches.find((m) => m.version.filename === targetFile);
+        if (exactFile) return exactFile;
+      }
+      if (targetUrl) {
+        const exactUrl = shaMatches.find((m) => (m.version.url || "").trim() === targetUrl);
+        if (exactUrl) return exactUrl;
+      }
+      return shaMatches[0]!;
     }
   }
   if (targetUrl) {

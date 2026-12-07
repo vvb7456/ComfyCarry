@@ -56,6 +56,8 @@ export interface ExportedConfig {
   ssh_pw_follow?: boolean
   cf_protocol?: string
   agent_config?: AgentConfig
+  agent_agents_md?: string
+  agent_skills?: Record<string, string>
   prompt_settings?: Record<string, unknown>
   civitai_nsfw_level?: number
   civitai_nsfw_blur?: boolean

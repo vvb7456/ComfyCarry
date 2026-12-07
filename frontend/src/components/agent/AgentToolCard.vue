@@ -493,19 +493,16 @@ async function copyOutput(kind: 'error' | 'output') {
 
 <style scoped>
 .tool-step {
-  --tool-muted: color-mix(in srgb, var(--t2) 60%, var(--t3));
-  --tool-hover: color-mix(in srgb, var(--bg4) 55%, transparent);
-  --tool-hairline: color-mix(in srgb, var(--bd) 60%, transparent);
-  --tool-accent: var(--ac2);
+  --tool-muted: var(--read-muted);
+  --tool-hover: var(--read-hover);
+  --tool-hairline: color-mix(in srgb, var(--read-bd) 75%, transparent);
+  --tool-accent: var(--read-link);
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
 :global([data-theme="light"]) .tool-step {
-  --tool-muted: var(--t3);
-  --tool-hover: var(--bg);
-  --tool-hairline: color-mix(in srgb, var(--bd) 72%, transparent);
   --tool-accent: var(--ac);
 }
 
@@ -651,7 +648,7 @@ async function copyOutput(kind: 'error' | 'output') {
 .tool-step-chevron {
   flex-shrink: 0;
   color: var(--tool-muted);
-  opacity: 0;
+  opacity: 0.75;
   transform: rotate(0deg);
   transition: transform 0.16s ease, opacity 0.14s ease, color 0.14s ease;
 }
@@ -663,14 +660,12 @@ async function copyOutput(kind: 'error' | 'output') {
   opacity: 1;
 }
 
-.tool-step-chevron.is-open {
-  transform: rotate(90deg);
+.tool-step-header:hover .tool-step-chevron {
+  color: var(--t2);
 }
 
-@media (hover: none) {
-  .tool-step-chevron {
-    opacity: 1;
-  }
+.tool-step-chevron.is-open {
+  transform: rotate(90deg);
 }
 
 .tool-step-actions {
@@ -742,7 +737,7 @@ async function copyOutput(kind: 'error' | 'output') {
 .tool-detail-panel {
   border-radius: var(--r-sm);
   border: 1px solid var(--tool-hairline);
-  background: var(--bg-in);
+  background: var(--read-code-bg);
   display: flex;
   flex-direction: column;
   min-width: 0;

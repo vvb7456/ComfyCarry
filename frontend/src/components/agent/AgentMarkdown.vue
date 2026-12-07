@@ -647,52 +647,29 @@ onBeforeUnmount(() => {
 <style>
 /* 将 vue-stream-markdown 的主题变量映射到 ComfyCarry 暗/亮色体系；
    不使用 scoped，确保 teleport 到 body 的浮层（Tooltip、下拉菜单、图片缩放）保持同一套配色。 */
-.stream-markdown.dark {
-  --background: var(--bg-in, #0e0e18);
-  --foreground: var(--t1, #e8e8f0);
-  --card: var(--bg2, #12121c);
-  --card-foreground: var(--t1, #e8e8f0);
-  --popover: var(--bg3, #1a1a28);
-  --popover-foreground: var(--t1, #e8e8f0);
-  --primary: var(--ac2, #7189f5);
-  --primary-foreground: var(--t-inv, #ffffff);
-  --secondary: var(--bg3, #1a1a28);
-  --secondary-foreground: var(--t1, #e8e8f0);
-  --muted: color-mix(in srgb, var(--bd, #2a2a3e) 42%, var(--bg3, #1a1a28));
-  --muted-foreground: var(--t2, #9898b0);
-  --accent: var(--bg4, #222236);
-  --accent-foreground: var(--t1, #e8e8f0);
-  --destructive: var(--red, #f87171);
-  --border: color-mix(in srgb, var(--bd, #2a2a3e) 72%, transparent);
-  --input: var(--bd, #2a2a3e);
-  --ring: var(--ac, #5470ea);
-  --font-mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Code', 'Segoe UI Mono', Menlo, Consolas, monospace;
-  --md-table-hdr-bg: color-mix(in srgb, var(--bg3, #1a1a28) 65%, var(--bg-in, #0e0e18));
-  --md-table-row-hover: color-mix(in srgb, var(--bg4, #222236) 45%, transparent);
-}
-
+.stream-markdown.dark,
 .stream-markdown.light {
-  --background: var(--bg-in, #f4f7fb);
-  --foreground: var(--t1, #0f172a);
-  --card: var(--bg3, #ffffff);
-  --card-foreground: var(--t1, #0f172a);
-  --popover: var(--bg3, #ffffff);
-  --popover-foreground: var(--t1, #0f172a);
-  --primary: var(--ac, #4f46e5);
-  --primary-foreground: var(--t-inv, #ffffff);
-  --secondary: var(--bg2, #e1e7ef);
-  --secondary-foreground: var(--t1, #0f172a);
-  --muted: var(--bg2, #e1e7ef);
-  --muted-foreground: var(--t2, #475569);
-  --accent: var(--bg, #ebf0f5);
-  --accent-foreground: var(--t1, #0f172a);
-  --destructive: var(--red, #dc2626);
-  --border: color-mix(in srgb, var(--bd, #cbd5e1) 82%, transparent);
-  --input: var(--bd, #cbd5e1);
-  --ring: var(--ac, #4f46e5);
+  --background: var(--read-code-bg);
+  --foreground: var(--read-fg);
+  --card: var(--read-bg);
+  --card-foreground: var(--read-fg);
+  --popover: var(--read-surface);
+  --popover-foreground: var(--read-fg);
+  --primary: var(--read-link);
+  --primary-foreground: var(--t-inv);
+  --secondary: var(--read-bubble);
+  --secondary-foreground: var(--read-fg);
+  --muted: var(--read-inline-code);
+  --muted-foreground: var(--t2);
+  --accent: var(--read-hover);
+  --accent-foreground: var(--t1);
+  --destructive: var(--red);
+  --border: var(--read-bd);
+  --input: var(--read-bd);
+  --ring: var(--ac);
   --font-mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Code', 'Segoe UI Mono', Menlo, Consolas, monospace;
-  --md-table-hdr-bg: color-mix(in srgb, var(--bg2, #e1e7ef) 55%, var(--bg-in, #f4f7fb));
-  --md-table-row-hover: color-mix(in srgb, var(--bg, #ebf0f5) 65%, transparent);
+  --md-table-hdr-bg: var(--read-code-hdr);
+  --md-table-row-hover: var(--read-hover);
 }
 
 /* 聊天气泡与窗口内最大化视图共用：所有字号层级均随 --agent-font-size 等比缩放 */
@@ -702,7 +679,7 @@ onBeforeUnmount(() => {
   --text-sm-fontSize: calc(var(--agent-font-size, var(--text-base)) * 0.9);
   --text-sm-lineHeight: 1.5;
   --text-base-fontSize: var(--agent-font-size, var(--text-base));
-  --text-base-lineHeight: 1.65;
+  --text-base-lineHeight: 1.72;
   --text-lg-fontSize: calc(var(--agent-font-size, var(--text-base)) * 1.06);
   --text-lg-lineHeight: 1.45;
   --text-xl-fontSize: calc(var(--agent-font-size, var(--text-base)) * 1.14);
@@ -713,12 +690,12 @@ onBeforeUnmount(() => {
   --text-3xl-lineHeight: 1.3;
 
   font-size: var(--agent-font-size, var(--text-base));
-  line-height: 1.65;
+  line-height: 1.72;
   white-space: normal;
 }
 
 .agent-markdown .stream-markdown p {
-  margin-block: 0.55em;
+  margin-block: 0.68em;
 }
 
 .agent-markdown .stream-markdown [data-stream-markdown="list-item-content"] > p:first-child,
@@ -734,7 +711,7 @@ onBeforeUnmount(() => {
 }
 
 .agent-markdown .stream-markdown [data-stream-markdown="list-marker"] {
-  line-height: 1.65;
+  line-height: 1.72;
 }
 
 .agent-markdown .stream-markdown h1,
@@ -743,8 +720,23 @@ onBeforeUnmount(() => {
 .agent-markdown .stream-markdown h4,
 .agent-markdown .stream-markdown h5,
 .agent-markdown .stream-markdown h6 {
-  margin-top: 1em;
+  margin-top: 1.15em;
   margin-bottom: 0.45em;
+  color: var(--t1);
+}
+
+.agent-markdown .stream-markdown strong {
+  color: var(--t1);
+}
+
+.agent-markdown .stream-markdown a:not(.agent-md-local-link):not(.agent-md-bare-path) {
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 2px;
+  transition: text-decoration-color 0.12s ease;
+}
+
+.agent-markdown .stream-markdown a:not(.agent-md-local-link):not(.agent-md-bare-path):hover {
+  text-decoration-color: currentColor;
 }
 
 .agent-markdown .stream-markdown blockquote {
@@ -759,12 +751,12 @@ onBeforeUnmount(() => {
 
 .agent-markdown .stream-markdown ul,
 .agent-markdown .stream-markdown ol {
-  margin-block: 0.45em;
-  line-height: 1.65;
+  margin-block: 0.55em;
+  line-height: 1.72;
 }
 
 .agent-markdown .stream-markdown li {
-  padding-block: 0.12em;
+  padding-block: 0.16em;
 }
 
 .agent-markdown .stream-markdown ul li::marker,

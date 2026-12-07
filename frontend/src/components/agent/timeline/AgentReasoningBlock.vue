@@ -203,9 +203,9 @@ const durationText = computed(() => {
   flex-shrink: 0;
   align-self: center;
   color: var(--msg-muted, var(--t3));
-  opacity: 0;
+  opacity: 0.75;
   transform: rotate(0deg);
-  transition: transform 0.15s ease, opacity 0.14s ease;
+  transition: transform 0.15s ease, opacity 0.14s ease, color 0.14s ease;
 }
 
 .reasoning-trigger:hover .reasoning-chevron,
@@ -214,14 +214,12 @@ const durationText = computed(() => {
   opacity: 1;
 }
 
-.reasoning-chevron.is-open {
-  transform: rotate(90deg);
+.reasoning-trigger:hover .reasoning-chevron {
+  color: var(--t2);
 }
 
-@media (hover: none) {
-  .reasoning-chevron {
-    opacity: 0.85;
-  }
+.reasoning-chevron.is-open {
+  transform: rotate(90deg);
 }
 
 .reasoning-body-wrap {
@@ -265,6 +263,10 @@ const durationText = computed(() => {
   line-height: 1.55;
   min-width: 0;
   word-break: break-word;
+}
+
+.reasoning-markdown {
+  --agent-font-size: 12.5px;
 }
 
 .reasoning-markdown :deep(.stream-markdown) {

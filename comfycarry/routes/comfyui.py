@@ -24,13 +24,14 @@ from ..services.comfyui_params import (
     COMFYUI_PARAM_GROUPS,
     parse_comfyui_args,
     build_comfyui_args,
+    extract_extra_args,
 )
 from ..services.comfyui_bridge import get_bridge
 from ..services.comfyui_version import get_versions, switch_version
 from ..services.deploy_engine import (
     _detect_python, _detect_gpu_info, supports_attention_accelerators,
 )
-from ..services.video_thumb import get_video_thumbnail, is_video_filename
+from ..services.video_thumb import get_video_info, get_video_thumbnail, is_video_filename
 
 bp = Blueprint("comfyui", __name__)
 
@@ -111,7 +112,12 @@ def api_comfyui_params_get():
                 schema[gk]["flag_map"] = gv["flag_map"]
             if "flag_prefix" in gv:
                 schema[gk]["flag_prefix"] = gv["flag_prefix"]
-        return jsonify({"schema": schema, "current": current, "raw_args": raw_args})
+        return jsonify({
+            "schema": schema,
+            "current": current,
+            "raw_args": raw_args,
+            "extra_args": extract_extra_args(raw_args),
+        })
     except Exception as e:
         return _err("internal", 500, detail=str(e))
 
@@ -170,7 +176,10 @@ def api_comfyui_params_update():
     data = request.get_json()
     params = data.get("params", {})
     extra_args = data.get("extra_args", "").strip()
-    args_str = build_comfyui_args(params)
+    try:
+        args_str = build_comfyui_args(params)
+    except ValueError as e:
+        return _err("invalid_param", 400, detail=str(e))
     if extra_args:
         try:
             tokens = shlex.split(extra_args)
@@ -214,7 +223,7 @@ def api_comfyui_free():
             return _err("free_failed", 502)
         return jsonify({"ok": True, **payload})
     except Exception:
-        return _err("unreachable", 502)
+        return _err("unreachable", 503)
 
 
 @bp.route("/api/comfyui/queue")
@@ -439,11 +448,42 @@ def api_comfyui_video_thumb():
     filename = request.args.get("filename", "")
     subfolder = request.args.get("subfolder", "")
     img_type = request.args.get("type", "output")
-    data, err, status = get_video_thumbnail(filename, subfolder, img_type)
+
+    frames_raw = (request.args.get("frames") or "").strip()
+    ts_raw = (request.args.get("timestamp") or "").strip()
+    frames: int | None = None
+    timestamp: float | None = None
+    if frames_raw:
+        try:
+            frames = int(frames_raw)
+        except ValueError:
+            return _err("video_thumb_failed", 400, detail="invalid frames")
+    if ts_raw:
+        try:
+            timestamp = float(ts_raw)
+            if timestamp < 0:
+                return _err("video_thumb_failed", 400, detail="timestamp must be >= 0")
+        except ValueError:
+            return _err("video_thumb_failed", 400, detail="invalid timestamp")
+
+    data, err, status = get_video_thumbnail(
+        filename, subfolder, img_type, frames=frames, timestamp=timestamp
+    )
     if data is None:
         return _err("video_thumb_failed", status, detail=err or "")
     return data, 200, {"Content-Type": "image/webp",
                        "Cache-Control": "public, max-age=86400"}
+
+
+@bp.route("/api/comfyui/video-info")
+def api_comfyui_video_info():
+    filename = request.args.get("filename", "")
+    subfolder = request.args.get("subfolder", "")
+    img_type = request.args.get("type", "output")
+    info, err, status = get_video_info(filename, subfolder, img_type)
+    if info is None:
+        return _err("video_info_failed", status, detail=err or "")
+    return jsonify(info)
 
 
 @bp.route("/api/comfyui/events")

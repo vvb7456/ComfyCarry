@@ -921,7 +921,11 @@
     "state_invalid_version": "Invalid workspace state version",
     "state_invalid_model_states": "Workspace state is missing model configs",
     "state_invalid_file_path": "Workspace files require root-marked or absolute paths",
-    "state_too_large": "Workspace state is too large to save"
+    "state_too_large": "Workspace state is too large to save",
+    "folder_not_empty": "Wildcard folder is not empty — delete files inside it first",
+    "folder_not_found": "Wildcard folder not found",
+    "invalid_param": "Invalid parameter",
+    "invalid_model_type": "Unsupported model architecture: {model_type}"
   },
   "tour": {
     "open_aria": "Feature tour",

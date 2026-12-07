@@ -170,22 +170,24 @@ onBeforeUnmount(() => {
   z-index: var(--z-takeover-glow);
   pointer-events: none;
   box-shadow:
-    inset 0 0 6px 1px color-mix(in srgb, var(--ac) 72%, transparent),
-    inset 0 0 22px 2px color-mix(in srgb, var(--ac) 34%, transparent),
-    inset 0 0 56px 0 color-mix(in srgb, var(--ac) 14%, transparent);
+    inset 0 0 0 2.5px color-mix(in srgb, var(--ac2) 78%, transparent),
+    inset 0 0 12px 3px color-mix(in srgb, var(--ac) 65%, transparent),
+    inset 0 0 32px 5px color-mix(in srgb, var(--ac) 32%, transparent),
+    inset 0 0 72px 2px color-mix(in srgb, var(--ac) 16%, transparent);
   animation: agent-takeover-breathe 4.6s ease-in-out infinite;
 }
 
 :global([data-theme="light"]) .agent-takeover-glow {
   box-shadow:
-    inset 0 0 6px 1px color-mix(in srgb, var(--ac) 60%, transparent),
-    inset 0 0 20px 2px color-mix(in srgb, var(--ac) 24%, transparent),
-    inset 0 0 48px 0 color-mix(in srgb, var(--ac) 10%, transparent);
+    inset 0 0 0 2.5px color-mix(in srgb, var(--ac) 72%, transparent),
+    inset 0 0 12px 3px color-mix(in srgb, var(--ac) 48%, transparent),
+    inset 0 0 28px 4px color-mix(in srgb, var(--ac) 24%, transparent),
+    inset 0 0 64px 2px color-mix(in srgb, var(--ac) 11%, transparent);
 }
 
 @keyframes agent-takeover-breathe {
   0%, 100% {
-    opacity: 0.62;
+    opacity: 0.72;
   }
   50% {
     opacity: 1;

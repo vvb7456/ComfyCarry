@@ -215,13 +215,13 @@ async function submit() {
 }
 
 .login-page {
-  --l-bg: #06060c;
-  --l-card: rgba(18, 18, 30, .75);
-  --l-card-bd: rgba(84, 112, 234, .15);
-  --l-input-bg: rgba(10, 10, 18, .7);
-  --l-input-bd: #2a2a3e;
+  --l-bg: #0a0a0e;
+  --l-card: rgba(21, 21, 27, .78);
+  --l-card-bd: rgba(84, 112, 234, .16);
+  --l-input-bg: rgba(14, 14, 18, .72);
+  --l-input-bd: #2a2a36;
   --l-t1: #e8e8f0;
-  --l-t3: #68688a;
+  --l-t3: #6c6c7c;
   --l-orb-op: .15;
   --l-shadow: rgba(0, 0, 0, .4);
   width: 100%;

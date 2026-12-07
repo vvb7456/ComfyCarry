@@ -11,7 +11,6 @@ import { createLeanCodeExtension } from '@/utils/shikiCodeExtension'
 import {
   LEFT_SIDEBAR_MAX,
   LEFT_SIDEBAR_MIN,
-  RIGHT_PANEL_MAX,
   RIGHT_PANEL_MIN,
   holdLandingWidth,
   provideAgentShellLayout,
@@ -679,7 +678,7 @@ defineExpose({
             :aria-label="t('agent.shell.resize_panel')"
             :aria-valuenow="Math.round(layout.effectiveRightWidth.value)"
             :aria-valuemin="RIGHT_PANEL_MIN"
-            :aria-valuemax="RIGHT_PANEL_MAX"
+            :aria-valuemax="layout.maxRightWidth.value"
             @pointerdown="layout.startResizeRight"
             @dblclick="layout.resetRightWidth"
           />
@@ -753,12 +752,8 @@ defineExpose({
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg2);
-  color: var(--t1);
-}
-
-:global([data-theme="light"]) .agent-shell {
-  background: var(--bg3);
+  background: var(--read-bg);
+  color: var(--read-fg);
 }
 
 /* ── Left Sidebar: wide squeeze vs narrow slide-in drawer ── */
@@ -778,7 +773,7 @@ defineExpose({
 
 .shell-sidebar.is-squeeze {
   overflow: visible;
-  border-right: 1px solid color-mix(in srgb, var(--bd) 65%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--read-bd) 85%, transparent);
   transition:
     width .22s cubic-bezier(.22, 1, .36, 1),
     border-color .18s ease;
@@ -860,13 +855,9 @@ defineExpose({
   align-items: center;
   gap: 6px;
   padding: 0 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
-  background: var(--bg2);
+  border-bottom: 1px solid color-mix(in srgb, var(--read-bd) 75%, transparent);
+  background: var(--read-bg);
   user-select: none;
-}
-
-:global([data-theme="light"]) .shell-header {
-  background: var(--bg3);
 }
 
 .shell-header.is-draggable {
@@ -993,12 +984,8 @@ defineExpose({
   align-items: stretch;
   height: 36px;
   padding: 0 4px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
-  background: var(--bg2);
-}
-
-:global([data-theme="light"]) .shell-mobile-tabs {
-  background: var(--bg3);
+  border-bottom: 1px solid color-mix(in srgb, var(--read-bd) 75%, transparent);
+  background: var(--read-bg);
 }
 
 .shell-mobile-tab {
@@ -1117,9 +1104,9 @@ defineExpose({
 }
 
 /* Single source of truth for timeline, composer, background-task capsule, and confirm/question docks.
-   Defined on direct children so cqw resolves against .shell-chat-hold rather than an outer ancestor. */
+   Capped at 780px for comfortable long-form reading measure while filling narrower panes naturally. */
 .shell-chat-hold > :deep(*) {
-  --agent-chat-max-w: clamp(780px, 72cqw, 1040px);
+  --agent-chat-max-w: 780px;
 }
 
 /* During squeeze open/close flight, hold center content at its landing width so messages do not rewrap per frame. */
@@ -1132,18 +1119,14 @@ defineExpose({
 .shell-panel {
   position: relative;
   min-height: 0;
-  background: var(--bg2);
-}
-
-:global([data-theme="light"]) .shell-panel {
-  background: var(--bg3);
+  background: var(--read-bg);
 }
 
 .shell-panel.is-squeeze {
   flex-shrink: 0;
   height: 100%;
   overflow: visible;
-  border-left: 1px solid color-mix(in srgb, var(--bd) 65%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--read-bd) 85%, transparent);
   transition:
     width .22s cubic-bezier(.22, 1, .36, 1),
     border-color .18s ease;

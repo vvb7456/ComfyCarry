@@ -19,9 +19,9 @@
  * 客户端 Tab: Companion Hero (主标题与色调只看客户端在线数; 副标题与第二按钮随面板
  *   公网地址是否可用切换; 下载客户端入口只由 Hero 承接) + 客户端 ListRow (区块头只留刷新)。
  */
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useApiFetch } from '@/composables/useApiFetch'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
 import { useToast } from '@/composables/useToast'
@@ -65,13 +65,24 @@ import type {
 defineOptions({ name: 'SyncPage' })
 
 const { t, te } = useI18n({ useScope: 'global' })
+const route = useRoute()
 const router = useRouter()
 const { get, post, put, del } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 const { copy } = useClipboard()
 
-const activeTab = ref('sync')
+const validTabs = new Set(['sync', 'clients'])
+const initialTab = validTabs.has(route.query.tab as string) ? (route.query.tab as string) : 'sync'
+const activeTab = ref(initialTab)
+
+watch(
+  () => route.query.tab,
+  (tab) => {
+    if (route.name !== 'sync') return
+    if (typeof tab === 'string' && validTabs.has(tab)) activeTab.value = tab
+  },
+)
 const tabs = computed<TabItem[]>(() => [
   { key: 'sync', label: t('sync.tabs.sync'), icon: 'cloud_sync' },
   { key: 'clients', label: t('sync.tabs.clients'), icon: 'devices' },

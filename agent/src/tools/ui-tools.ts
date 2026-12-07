@@ -56,16 +56,22 @@ function formatUiResult(res: { ok: boolean; result?: unknown; error?: string }) 
   };
 }
 
-const LoraItemSchema = Type.Object({
-  name: Type.String({ description: "Filename from gen_get_options" }),
-  strength: Type.Optional(Type.Number({ description: "Default: 1.0" })),
-  enabled: Type.Optional(Type.Boolean({ description: "Default: true" })),
-  apply: Type.Optional(
-    Type.Union([Type.Literal("high"), Type.Literal("low"), Type.Literal("both")], {
-      description: "Dual-UNet video stage (e.g. Wan 2.2 14B)",
-    })
-  ),
-});
+const createLoraItemSchema = (description?: string) =>
+  Type.Object(
+    {
+      name: Type.String({ description: "Filename from gen_get_options" }),
+      strength: Type.Optional(Type.Number({ description: "Default: 1.0" })),
+      enabled: Type.Optional(Type.Boolean({ description: "Default: true" })),
+      apply: Type.Optional(
+        Type.Union([Type.Literal("high"), Type.Literal("low"), Type.Literal("both")], {
+          description: "Dual-UNet video stage (e.g. Wan 2.2 14B)",
+        })
+      ),
+    },
+    description ? { description } : undefined
+  );
+
+const LoraItemSchema = createLoraItemSchema();
 
 const ControlNetSlotSchema = Type.Object({
   enabled: Type.Optional(Type.Boolean()),
@@ -104,7 +110,7 @@ export function createUiTools(
   const uiNavigate = defineTool({
     name: "ui_navigate",
     label: "切换面板页面",
-    description: "Navigate the browser to a ComfyCarry page, sub-tab, or drawer (call sequentially).",
+    description: "Navigate the browser to a ComfyCarry page, sub-tab, or drawer.",
     parameters: Type.Object({
       route: Type.Union([
         Type.Literal("dashboard"),
@@ -120,7 +126,11 @@ export function createUiTools(
         Type.Literal("agent"),
         Type.Literal("settings"),
       ], { description: "Target route ('plugins' opens ComfyUI Plugins tab; 'downloads' opens Models Downloads drawer)" }),
-      tab: Type.Optional(Type.String({ description: "Sub-tab (models: local|civitai|huggingface; comfyui: run|plugins; agent: overview|config)" })),
+      tab: Type.Optional(
+        Type.String({
+          description: "Sub-tab (models: local|civitai|huggingface; comfyui: run|plugins; agent: overview|config; sync: sync|clients)",
+        })
+      ),
       panel: Type.Optional(Type.String({ description: "Drawer panel (generate: queue|history; models: downloads)" })),
       query: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Extra URL query params" })),
     }),
@@ -169,21 +179,35 @@ export function createUiTools(
       seed: Type.Optional(Type.Number({ description: "-1 = random, >=0 = fixed" })),
       batch_size: Type.Optional(Type.Number({ minimum: 1, description: "Batch size" })),
       prefix: Type.Optional(Type.String({ description: "Output filename prefix" })),
-      format: Type.Optional(Type.String({ description: "Output format: png | webp | jpg" })),
+      format: Type.Optional(
+        Type.Union(
+          [
+            Type.Literal("png"),
+            Type.Literal("jpeg"),
+            Type.Literal("webp"),
+            Type.Literal("tiff"),
+            Type.Literal("bmp"),
+          ],
+          { description: "Output format" }
+        )
+      ),
       run_mode: Type.Optional(Type.Union([Type.Literal("normal"), Type.Literal("live"), Type.Literal("background")], { description: "Run mode" })),
       max_iterations: Type.Optional(Type.Number({ minimum: 0, description: "Background loop limit (0 = unlimited)" })),
       loras: Type.Optional(Type.Array(LoraItemSchema, { description: "Replaces full LoRA list" })),
-      add_lora: Type.Optional(LoraItemSchema),
+      add_lora: Type.Optional(createLoraItemSchema("Add or update a single LoRA")),
       remove_lora: Type.Optional(Type.String({ description: "LoRA filename to remove" })),
       i2i: Type.Optional(
-        Type.Object({
-          enabled: Type.Optional(Type.Boolean()),
-          mode: Type.Optional(Type.Union([Type.Literal("i2i"), Type.Literal("inpaint")])),
-          image: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "input/ filename; null clears" })),
-          mask: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "input/ mask; null clears" })),
-          denoise: Type.Optional(Type.Number({ description: "0-1" })),
-          grow_mask_by: Type.Optional(Type.Number()),
-        })
+        Type.Object(
+          {
+            enabled: Type.Optional(Type.Boolean()),
+            mode: Type.Optional(Type.Union([Type.Literal("i2i"), Type.Literal("inpaint")])),
+            image: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "input/ filename; null clears" })),
+            mask: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "input/ mask; null clears" })),
+            denoise: Type.Optional(Type.Number({ description: "0-1" })),
+            grow_mask_by: Type.Optional(Type.Number()),
+          },
+          { description: "Image-to-image / inpaint settings" }
+        )
       ),
       control_nets: Type.Optional(
         Type.Record(Type.String(), ControlNetSlotSchema, {
@@ -191,31 +215,100 @@ export function createUiTools(
         })
       ),
       hires: Type.Optional(
-        Type.Object({
-          enabled: Type.Optional(Type.Boolean()),
-          scale: Type.Optional(Type.Number()),
-          denoise: Type.Optional(Type.Number({ description: "0-1" })),
-          steps: Type.Optional(Type.Number()),
-          cfg: Type.Optional(Type.Number()),
-          sampler: Type.Optional(Type.String()),
-          scheduler: Type.Optional(Type.String()),
-        })
+        Type.Object(
+          {
+            enabled: Type.Optional(Type.Boolean()),
+            scale: Type.Optional(Type.Number()),
+            upscale_method: Type.Optional(
+              Type.Union([
+                Type.Literal("bislerp"),
+                Type.Literal("bicubic"),
+                Type.Literal("bilinear"),
+                Type.Literal("area"),
+                Type.Literal("nearest-exact"),
+              ])
+            ),
+            denoise: Type.Optional(Type.Number({ description: "0-1" })),
+            steps: Type.Optional(Type.Number()),
+            cfg: Type.Optional(Type.Number()),
+            sampler: Type.Optional(Type.String()),
+            scheduler: Type.Optional(Type.String()),
+            seed_mode: Type.Optional(Type.Union([Type.Literal("random"), Type.Literal("fixed")])),
+            seed_value: Type.Optional(Type.Number({ description: "Fixed hires seed (>=0)" })),
+            seed: Type.Optional(Type.Number({ description: "Shorthand: -1 = random, >=0 = fixed" })),
+          },
+          { description: "HiRes Fix settings" }
+        )
       ),
       upscale: Type.Optional(
-        Type.Object({
-          enabled: Type.Optional(Type.Boolean()),
-          engine: Type.Optional(Type.Union([Type.Literal("aurasr"), Type.Literal("seedvr2")])),
-          factor: Type.Optional(Type.Number()),
-          svr_model: Type.Optional(Type.String({ description: "SeedVR2 model filename" })),
-        })
+        Type.Object(
+          {
+            enabled: Type.Optional(Type.Boolean()),
+            engine: Type.Optional(Type.Union([Type.Literal("aurasr"), Type.Literal("seedvr2")])),
+            factor: Type.Optional(Type.Number()),
+            mode: Type.Optional(
+              Type.Union(
+                [
+                  Type.Literal("4x_overlapped_checkboard"),
+                  Type.Literal("4x_overlapped_constant"),
+                  Type.Literal("4x"),
+                ],
+                { description: "AuraSR mode" }
+              )
+            ),
+            tile: Type.Optional(Type.Number({ description: "AuraSR tile size" })),
+            downscale: Type.Optional(
+              Type.Union(
+                [
+                  Type.Literal("lanczos"),
+                  Type.Literal("bicubic"),
+                  Type.Literal("bilinear"),
+                  Type.Literal("area"),
+                  Type.Literal("nearest-exact"),
+                ],
+                { description: "AuraSR downscale method" }
+              )
+            ),
+            svr_model: Type.Optional(Type.String({ description: "SeedVR2 model filename" })),
+            svr_color_correction: Type.Optional(
+              Type.Union(
+                [
+                  Type.Literal("lab"),
+                  Type.Literal("wavelet"),
+                  Type.Literal("wavelet_adaptive"),
+                  Type.Literal("hsv"),
+                  Type.Literal("adain"),
+                  Type.Literal("none"),
+                ],
+                { description: "SeedVR2 color correction" }
+              )
+            ),
+            svr_input_noise: Type.Optional(Type.Number({ description: "SeedVR2 input noise" })),
+            svr_latent_noise: Type.Optional(Type.Number({ description: "SeedVR2 latent noise" })),
+            svr_tiled_vae: Type.Optional(Type.Boolean({ description: "SeedVR2 tiled VAE (saves VRAM)" })),
+          },
+          { description: "Standalone upscaler (AuraSR / SeedVR2)" }
+        )
       ),
       face_detailer: Type.Optional(
-        Type.Object({
-          enabled: Type.Optional(Type.Boolean()),
-          denoise: Type.Optional(Type.Number()),
-          steps: Type.Optional(Type.Number()),
-          prompt: Type.Optional(Type.String()),
-        })
+        Type.Object(
+          {
+            enabled: Type.Optional(Type.Boolean()),
+            detection_model: Type.Optional(Type.String({ description: "Detector filename (e.g. face_yolov8m.pt)" })),
+            use_sam: Type.Optional(Type.Boolean({ description: "Use SAM segmentation mask" })),
+            denoise: Type.Optional(Type.Number({ description: "0-1" })),
+            steps: Type.Optional(Type.Number()),
+            prompt: Type.Optional(Type.String({ description: "Override prompt ('' inherits main prompt)" })),
+            cfg: Type.Optional(Type.Number()),
+            sampler: Type.Optional(Type.String()),
+            scheduler: Type.Optional(Type.String()),
+            guide_size: Type.Optional(Type.Number()),
+            crop_factor: Type.Optional(Type.Number()),
+            bbox_threshold: Type.Optional(Type.Number({ description: "0-1" })),
+            feather: Type.Optional(Type.Number()),
+          },
+          { description: "Face Detailer settings" }
+        )
       ),
       refs: Type.Optional(
         Type.Array(
@@ -227,12 +320,30 @@ export function createUiTools(
         )
       ),
       video: Type.Optional(
-        Type.Object({
-          mode: Type.Optional(Type.Union([Type.Literal("t2v"), Type.Literal("i2v"), Type.Literal("ref")])),
-          ref_image: Type.Optional(Type.String({ description: "First frame in input/" })),
-          last_image: Type.Optional(Type.String({ description: "End frame in input/" })),
-          duration_s: Type.Optional(Type.Number({ description: "Duration in seconds" })),
-        })
+        Type.Object(
+          {
+            mode: Type.Optional(Type.Union([Type.Literal("t2v"), Type.Literal("i2v"), Type.Literal("ref")])),
+            ref_image: Type.Optional(
+              Type.Union([Type.String(), Type.Null()], { description: "First frame in input/; null clears" })
+            ),
+            last_image: Type.Optional(
+              Type.Union([Type.String(), Type.Null()], { description: "End frame in input/; null clears" })
+            ),
+            duration_s: Type.Optional(Type.Number({ description: "Duration in seconds" })),
+            resolution: Type.Optional(Type.String({ description: "Preset '<W>x<H>', 'custom', or 'ref'" })),
+            width: Type.Optional(Type.Number({ minimum: 64 })),
+            height: Type.Optional(Type.Number({ minimum: 64 })),
+            refs: Type.Optional(
+              Type.Array(
+                Type.Object({
+                  name: Type.String({ description: "Filename in input/" }),
+                  type: Type.Optional(Type.Union([Type.Literal("image"), Type.Literal("video"), Type.Literal("audio")])),
+                })
+              )
+            ),
+          },
+          { description: "Video generation settings" }
+        )
       ),
     }),
     async execute(toolCallId, params, signal) {
@@ -244,7 +355,8 @@ export function createUiTools(
   const uiGenerateSubmit = defineTool({
     name: "ui_generate_submit",
     label: "提交生图任务",
-    description: "Validate and submit the current Generate canvas (auto-navigates to Generate page; normal mode is async-tracked via bg_task, background/live return immediately).",
+    description:
+      "Validate and submit the current Generate canvas (auto-navigates to Generate page). Modes: normal = single tracked run; live = auto-rerun on param change; background = frozen-canvas random-seed loop.",
     parameters: Type.Object({
       mode: Type.Optional(
         Type.Union([Type.Literal("normal"), Type.Literal("background"), Type.Literal("live")], {
@@ -273,15 +385,16 @@ export function createUiTools(
           waitSeconds: params.wait_seconds ?? 0,
           signal,
         });
+        const failed = !tracked.background && (tracked.status === "error" || tracked.status === "cancelled");
         const merged = {
           ...rec,
+          ...(failed ? { ok: false, error: tracked.summary } : { ok: true }),
           background: tracked.background,
           ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
           status: tracked.status,
           summary: tracked.summary,
           ...(tracked.result && typeof tracked.result === "object" ? { task_result: tracked.result } : {}),
         };
-        const failed = !tracked.background && (tracked.status === "error" || tracked.status === "cancelled");
         return {
           content: [{ type: "text" as const, text: JSON.stringify(merged) }],
           details: merged,

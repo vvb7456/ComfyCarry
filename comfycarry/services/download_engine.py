@@ -867,8 +867,43 @@ class DownloadEngine:
                     break
             time.sleep(0.12)
 
+    def get_incomplete_paths(self) -> frozenset[str]:
+        """Return resolved paths of files currently queued, downloading, or paused."""
+        with self._lock:
+            return frozenset(
+                os.path.realpath(os.path.join(t.save_dir, t.filename))
+                for t in self._tasks.values()
+                if t.status in (
+                    DownloadStatus.QUEUED,
+                    DownloadStatus.ACTIVE,
+                    DownloadStatus.PAUSED,
+                )
+            )
+
 
 _engine: DownloadEngine | None = None
+
+
+def get_active_download_paths() -> frozenset[str]:
+    """Snapshot incomplete download target paths without spawning aria2c."""
+    return _engine.get_incomplete_paths() if _engine is not None else frozenset()
+
+
+def is_incomplete_download(
+    path: str | os.PathLike,
+    *,
+    active_paths: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """True when path has an aria2 control file or belongs to an active/queued/paused download."""
+    raw = os.fspath(path)
+    if os.path.exists(f"{raw}.aria2"):
+        return True
+    real = os.path.realpath(raw)
+    if real != raw and os.path.exists(f"{real}.aria2"):
+        return True
+    if active_paths is None:
+        active_paths = get_active_download_paths()
+    return real in active_paths
 
 
 def get_engine() -> DownloadEngine:

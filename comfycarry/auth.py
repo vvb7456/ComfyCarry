@@ -71,10 +71,10 @@ def register_auth_middleware(app):
         "/api/tunnel/validate",            # Tunnel 验证 (Wizard Step 2)
         "/api/tunnel/public/status",       # 公共节点容量 (Wizard Step 2)
         "/api/agent/models",               # AI 助手模型目录 (Wizard Step 6)
-        "/api/agent/custom-models",        # AI 助手自定义端点拉取模型 (Wizard Step 6)
+        "/api/agent/custom-models/fetch",  # AI 助手自定义端点拉取模型 (Wizard Step 6)
         "/api/agent/test",                 # AI 助手连通性测试 (Wizard Step 6)
         "/api/agent/config",               # AI 助手配置读写 (Wizard Step 6)
-        "/api/agent/health",               # AI 助手健康状态 (Wizard Step 6)
+        "/api/agent/status",               # AI 助手状态 (Wizard Step 6)
         "/api/sync/remotes/oauth/start",   # OAuth authorize 启动 (Wizard Step 4)
         "/api/sync/remotes/oauth/status",  # OAuth 状态轮询
         "/api/sync/remotes/oauth/paste",   # OAuth 回调 URL 提交

@@ -3,7 +3,42 @@ import { useGenerateQueueStore } from '@/stores/generateQueue'
 import { useBackgroundRunStore } from '@/stores/backgroundRun'
 import { useDownloadsStore } from '@/stores/downloads'
 import { MODEL_TYPES } from '@/config/model-types'
+import { HF_VERSION_INDEX, fileDirectory } from '@/config/huggingface-models'
+import { joinFilePath } from '@/utils/filePath'
 import router from '@/router'
+
+export interface AgentDepFileInfo {
+  filename: string
+  target_path: string
+  sha256?: string
+  url?: string
+  size_mb?: number
+}
+
+export interface AgentDepMissingRow {
+  id: string
+  label: string
+  required?: boolean
+  downloading?: boolean
+  files: AgentDepFileInfo[]
+}
+
+export interface AgentDependencySnapshot {
+  missing?: {
+    components?: AgentDepMissingRow[]
+    control_nets?: Record<string, AgentDepMissingRow[]>
+    upscale?: AgentDepMissingRow[]
+    face_detailer?: AgentDepMissingRow[]
+    tagger?: AgentDepMissingRow[]
+  }
+  feature_ready?: {
+    components: boolean
+    upscale: boolean
+    face_detailer: boolean
+    tagger: boolean
+    control_nets?: Record<string, boolean>
+  }
+}
 
 export interface GenerateReadyState {
   ready: boolean
@@ -29,6 +64,8 @@ export interface GenerateExecutor {
   submit: (opts?: { mode?: 'normal' | 'background' | 'live' }) => Promise<DetailedSubmitResult>
   interrupt: () => Promise<boolean>
   refreshOptions: () => Promise<void>
+  getSamplingOptions?: () => { samplers: string[]; schedulers: string[] }
+  getDependencySnapshot?: (opts?: { includeFeatureReadiness?: boolean }) => Promise<AgentDependencySnapshot>
 }
 
 export type RefreshHookScope = 'local_models' | 'wildcards'
@@ -130,7 +167,7 @@ async function ensureGenerateReady(timeoutMs = 10_000): Promise<{
   const deadline = Date.now() + timeoutMs
   const current = router.currentRoute.value
   if (current.name !== 'generate') {
-    await router.push('/generate/image')
+    await router.push('/generate')
   }
 
   const remainingForMount = Math.max(500, deadline - Date.now())
@@ -164,7 +201,22 @@ function describeNotReady(state: GenerateReadyState): string {
   return 'Generate page is still loading options and workspace state (timed out).'
 }
 
-function buildGenerateStateSummary() {
+function findWhitelistDownloadHint(path: string): { sha256?: string; url?: string; size_mb?: number } {
+  for (const entry of HF_VERSION_INDEX.values()) {
+    const f = entry.version.file
+    const dir = fileDirectory(f)
+    if (!dir) continue
+    if (joinFilePath(dir, f.filename) === path) {
+      return {
+        ...(f.sha256 ? { sha256: f.sha256 } : { url: f.url }),
+        ...(f.sizeBytes ? { size_mb: Math.round(f.sizeBytes / (1024 * 1024)) } : {}),
+      }
+    }
+  }
+  return {}
+}
+
+async function buildGenerateStateSummary(opts?: { includeFeatureReadiness?: boolean }) {
   const gen = useGenerateStore()
   const queue = useGenerateQueueStore()
   const bg = useBackgroundRunStore()
@@ -172,6 +224,12 @@ function buildGenerateStateSummary() {
   if (!state) {
     return null
   }
+  if (gen.missingRefs.some(m => m.arch === gen.activeModelType)) {
+    await gen.checkMissingFiles().catch(() => {})
+  }
+  const depSnap = generateExecutor?.getDependencySnapshot
+    ? await generateExecutor.getDependencySnapshot({ includeFeatureReadiness: opts?.includeFeatureReadiness }).catch(() => ({} as AgentDependencySnapshot))
+    : {}
   const activeCns: Record<string, unknown> = {}
   for (const [k, cn] of Object.entries(state.controlNets || {})) {
     if (cn.enabled || cn.image) {
@@ -186,10 +244,17 @@ function buildGenerateStateSummary() {
     }
   }
 
+  const modelCfg = MODEL_TYPES[gen.activeModelType]
+  const hasSubModes = Boolean(
+    (modelCfg?.modes && modelCfg.modes.length > 1) ||
+    (modelCfg?.videoModes && modelCfg.videoModes.length > 1) ||
+    state.video,
+  )
+
   return {
     active_task: gen.activeTask,
     active_model_type: gen.activeModelType,
-    mode: state.video?.mode ?? state.mode,
+    ...(hasSubModes ? { mode: state.video?.mode ?? state.mode } : {}),
     fast: state.fast,
     checkpoint: state.checkpoint,
     unet: state.unet,
@@ -227,14 +292,9 @@ function buildGenerateStateSummary() {
     video: state.video ? { ...state.video } : undefined,
     missing_refs: gen.missingRefs
       .filter(m => m.arch === gen.activeModelType)
-      .map(m => ({ arch: m.arch, field: m.field, name: m.name, path: m.path })),
-    ...(gen.missingRefs.some(m => m.arch !== gen.activeModelType)
-      ? {
-          other_arch_missing_refs: gen.missingRefs
-            .filter(m => m.arch !== gen.activeModelType)
-            .map(m => ({ arch: m.arch, field: m.field, name: m.name, path: m.path })),
-        }
-      : {}),
+      .map(m => ({ arch: m.arch, field: m.field, name: m.name, path: m.path, ...findWhitelistDownloadHint(m.path) })),
+    ...(depSnap.missing ? { missing_dependencies: depSnap.missing } : {}),
+    ...(depSnap.feature_ready ? { feature_ready: depSnap.feature_ready } : {}),
     queue_count: queue.queueCount,
     background_run: {
       state: bg.state,
@@ -270,8 +330,7 @@ const ROUTE_MAP: Record<string, string> = {
   overview: '/dashboard',
   comfyui: '/comfyui',
   plugins: '/comfyui',
-  generate: '/generate/image',
-  'generate/image': '/generate/image',
+  generate: '/generate',
   models: '/models',
   downloads: '/models',
   tunnel: '/tunnel',
@@ -303,7 +362,7 @@ async function handleGetContext(): Promise<UiToolExecutionResult> {
       },
       page_title: typeof document !== 'undefined' ? document.title : '',
       generate_ready: genReady,
-      generate: buildGenerateStateSummary(),
+      generate: await buildGenerateStateSummary({ includeFeatureReadiness: true }),
     },
   }
 }
@@ -365,6 +424,32 @@ async function handleNavigate(args: Record<string, unknown>): Promise<UiToolExec
   return next
 }
 
+const VALID_IMAGE_FORMATS = new Set(['png', 'jpeg', 'jpg', 'webp', 'tiff', 'bmp'])
+
+function matchResolutionPreset(
+  config: (typeof MODEL_TYPES)[string] | undefined,
+  width: number,
+  height: number,
+  isVideo: boolean,
+): string {
+  const candidate = `${width}x${height}`
+  if (!config) return 'custom'
+  if (isVideo) {
+    const presets = config.videoDefaults?.presets
+    if (presets) {
+      for (const tier of Object.values(presets)) {
+        for (const dims of Object.values(tier as Record<string, { width?: number; height?: number }>)) {
+          if (dims && dims.width === width && dims.height === height) {
+            return candidate
+          }
+        }
+      }
+    }
+    return 'custom'
+  }
+  return config.resolutions.some(r => r.value === candidate) ? candidate : 'custom'
+}
+
 async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promise<UiToolExecutionResult> {
   const extra = asRecord(rawArgs.extra)
   const args: Record<string, unknown> = extra ? { ...extra, ...rawArgs } : rawArgs
@@ -382,17 +467,61 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
   const gen = useGenerateStore()
   const updated: string[] = []
 
-  // 1. 切换架构/任务/模式
+  // 前置校验架构与枚举字段，避免非法值写入画布导致提交阶段才暴露错误
   const modelType = asString(args.model_type) ?? asString(args.arch)
+  if (modelType && !MODEL_TYPES[modelType]) {
+    return {
+      ok: false,
+      error: `Unknown model_type "${modelType}". Available: ${Object.keys(MODEL_TYPES).join(', ')}`,
+    }
+  }
+  const targetConfig = modelType ? MODEL_TYPES[modelType] : gen.currentConfig
+  const samplingOpts = generateExecutor?.getSamplingOptions?.()
+  const allowedSamplers = samplingOpts?.samplers ?? []
+  const allowedSchedulers = Array.from(new Set([
+    ...(targetConfig?.extraSchedulers ?? []),
+    ...(samplingOpts?.schedulers ?? []),
+  ]))
+
+  const validateEnum = (
+    field: string,
+    value: string | undefined,
+    allowed: readonly string[],
+    allowEmpty = false,
+  ): string | null => {
+    if (value === undefined) return null
+    if (allowEmpty && value === '') return null
+    if (allowed.length === 0) return null
+    if (!allowed.includes(value)) {
+      return `Invalid ${field} "${value}". Available: ${allowed.join(', ')}`
+    }
+    return null
+  }
+
+  const rawSampler = asString(args.sampler)
+  const rawScheduler = asString(args.scheduler)
+  const rawFormat = asString(args.format) ?? asString(args.output_format)
+  const rawHires = asRecord(args.hires)
+  const rawFaceDetailer = asRecord(args.face_detailer) ?? asRecord(args.faceDetailer)
+
+  const enumError =
+    validateEnum('sampler', rawSampler, allowedSamplers) ||
+    validateEnum('scheduler', rawScheduler, allowedSchedulers) ||
+    validateEnum('hires.sampler', asString(rawHires?.sampler), allowedSamplers, true) ||
+    validateEnum('hires.scheduler', asString(rawHires?.scheduler), allowedSchedulers, true) ||
+    validateEnum('face_detailer.sampler', asString(rawFaceDetailer?.sampler), allowedSamplers, true) ||
+    validateEnum('face_detailer.scheduler', asString(rawFaceDetailer?.scheduler), allowedSchedulers, true) ||
+    (rawFormat !== undefined && !VALID_IMAGE_FORMATS.has(rawFormat.toLowerCase())
+      ? `Invalid format "${rawFormat}". Available: png, jpeg, webp, tiff, bmp`
+      : null)
+  if (enumError) {
+    return { ok: false, error: enumError }
+  }
+
+  // 1. 切换架构/任务/模式
   const mode = asString(args.mode)
   const task = asString(args.task)?.toLowerCase()
   if (modelType) {
-    if (!MODEL_TYPES[modelType]) {
-      return {
-        ok: false,
-        error: `Unknown model_type "${modelType}". Available: ${Object.keys(MODEL_TYPES).join(', ')}`,
-      }
-    }
     gen.switchModelType(modelType, mode)
     updated.push('model_type')
     if (mode !== undefined) updated.push('mode')
@@ -498,8 +627,17 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
       }
       updated.push('video.resolution')
     }
-    if (width !== undefined) { state.video.width = Math.round(width); updated.push('video.width') }
-    if (height !== undefined) { state.video.height = Math.round(height); updated.push('video.height') }
+    if (width !== undefined) {
+      state.video.width = Math.round(width)
+      updated.push('video.width')
+    }
+    if (height !== undefined) {
+      state.video.height = Math.round(height)
+      updated.push('video.height')
+    }
+    if (resolution === undefined && (width !== undefined || height !== undefined)) {
+      state.video.resolution = matchResolutionPreset(gen.currentConfig, state.video.width, state.video.height, true)
+    }
   } else {
     if (resolution !== undefined) {
       state.resolution = resolution
@@ -512,13 +650,14 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
     }
     if (width !== undefined) {
       state.width = Math.round(width)
-      if (resolution === undefined) state.resolution = 'custom'
       updated.push('width')
     }
     if (height !== undefined) {
       state.height = Math.round(height)
-      if (resolution === undefined) state.resolution = 'custom'
       updated.push('height')
+    }
+    if (resolution === undefined && (width !== undefined || height !== undefined)) {
+      state.resolution = matchResolutionPreset(gen.currentConfig, state.width, state.height, false)
     }
   }
 
@@ -562,7 +701,11 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
   const prefix = asString(args.prefix) ?? asString(args.save_prefix)
   if (prefix !== undefined) { state.prefix = prefix; updated.push('prefix') }
   const format = asString(args.format) ?? asString(args.output_format)
-  if (format !== undefined) { state.format = format; updated.push('format') }
+  if (format !== undefined) {
+    const lowerFmt = format.toLowerCase()
+    state.format = lowerFmt === 'jpg' ? 'jpeg' : lowerFmt
+    updated.push('format')
+  }
   const runMode = asString(args.run_mode) ?? asString(args.runMode)
   if (runMode === 'normal' || runMode === 'live' || runMode === 'background') {
     state.runMode = runMode
@@ -644,11 +787,26 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
   if (hires) {
     if (asBoolean(hires.enabled) !== undefined) state.hires.enabled = asBoolean(hires.enabled)!
     if (asNumber(hires.scale) !== undefined) state.hires.scale = asNumber(hires.scale)!
+    const hiresMethod = asString(hires.upscale_method ?? hires.upscaleMethod)
+    if (hiresMethod !== undefined) state.hires.upscaleMethod = hiresMethod
     if (asNumber(hires.denoise) !== undefined) state.hires.denoise = asNumber(hires.denoise)!
     if (asNumber(hires.steps) !== undefined) state.hires.steps = Math.round(asNumber(hires.steps)!)
     if (asNumber(hires.cfg) !== undefined) state.hires.cfg = asNumber(hires.cfg)!
     if (asString(hires.sampler) !== undefined) state.hires.sampler = asString(hires.sampler)!
     if (asString(hires.scheduler) !== undefined) state.hires.scheduler = asString(hires.scheduler)!
+    const hiresSeedMode = asString(hires.seed_mode ?? hires.seedMode)
+    if (hiresSeedMode === 'random' || hiresSeedMode === 'fixed') {
+      state.hires.seedMode = hiresSeedMode
+    }
+    const hiresSeedVal = asNumber(hires.seed_value ?? hires.seedValue ?? hires.seed)
+    if (hiresSeedVal !== undefined) {
+      if (hiresSeedVal < 0) {
+        state.hires.seedMode = 'random'
+      } else {
+        state.hires.seedValue = Math.floor(hiresSeedVal)
+        if (hiresSeedMode === undefined) state.hires.seedMode = 'fixed'
+      }
+    }
     updated.push('hires')
   }
 
@@ -657,18 +815,43 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
     if (asBoolean(upscale.enabled) !== undefined) state.upscale.enabled = asBoolean(upscale.enabled)!
     if (asNumber(upscale.factor) !== undefined) state.upscale.factor = asNumber(upscale.factor)!
     if (upscale.engine === 'aurasr' || upscale.engine === 'seedvr2') state.upscale.engine = upscale.engine
+    if (asString(upscale.mode) !== undefined) state.upscale.mode = asString(upscale.mode)!
+    if (asNumber(upscale.tile) !== undefined) state.upscale.tile = Math.round(asNumber(upscale.tile)!)
+    if (asString(upscale.downscale) !== undefined) state.upscale.downscale = asString(upscale.downscale)!
     if (asString(upscale.svr_model ?? upscale.svrModel) !== undefined) {
       state.upscale.svrModel = asString(upscale.svr_model ?? upscale.svrModel)!
     }
+    const svrColor = asString(upscale.svr_color_correction ?? upscale.svrColorCorrection)
+    if (svrColor !== undefined) state.upscale.svrColorCorrection = svrColor
+    const svrInputNoise = asNumber(upscale.svr_input_noise ?? upscale.svrInputNoise)
+    if (svrInputNoise !== undefined) state.upscale.svrInputNoise = svrInputNoise
+    const svrLatentNoise = asNumber(upscale.svr_latent_noise ?? upscale.svrLatentNoise)
+    if (svrLatentNoise !== undefined) state.upscale.svrLatentNoise = svrLatentNoise
+    const svrTiledVae = asBoolean(upscale.svr_tiled_vae ?? upscale.svrTiledVae)
+    if (svrTiledVae !== undefined) state.upscale.svrTiledVae = svrTiledVae
     updated.push('upscale')
   }
 
   const faceDetailer = asRecord(args.face_detailer) ?? asRecord(args.faceDetailer)
   if (faceDetailer) {
     if (asBoolean(faceDetailer.enabled) !== undefined) state.faceDetailer.enabled = asBoolean(faceDetailer.enabled)!
+    const detModel = asString(faceDetailer.detection_model ?? faceDetailer.detectionModel)
+    if (detModel !== undefined) state.faceDetailer.detectionModel = detModel
+    const useSam = asBoolean(faceDetailer.use_sam ?? faceDetailer.useSam)
+    if (useSam !== undefined) state.faceDetailer.useSam = useSam
     if (asNumber(faceDetailer.denoise) !== undefined) state.faceDetailer.denoise = asNumber(faceDetailer.denoise)!
     if (asNumber(faceDetailer.steps) !== undefined) state.faceDetailer.steps = Math.round(asNumber(faceDetailer.steps)!)
     if (asString(faceDetailer.prompt) !== undefined) state.faceDetailer.prompt = asString(faceDetailer.prompt)!
+    if (asNumber(faceDetailer.cfg) !== undefined) state.faceDetailer.cfg = asNumber(faceDetailer.cfg)!
+    if (asString(faceDetailer.sampler) !== undefined) state.faceDetailer.sampler = asString(faceDetailer.sampler)!
+    if (asString(faceDetailer.scheduler) !== undefined) state.faceDetailer.scheduler = asString(faceDetailer.scheduler)!
+    const guideSize = asNumber(faceDetailer.guide_size ?? faceDetailer.guideSize)
+    if (guideSize !== undefined) state.faceDetailer.guideSize = Math.round(guideSize)
+    const cropFactor = asNumber(faceDetailer.crop_factor ?? faceDetailer.cropFactor)
+    if (cropFactor !== undefined) state.faceDetailer.cropFactor = cropFactor
+    const bboxThreshold = asNumber(faceDetailer.bbox_threshold ?? faceDetailer.bboxThreshold)
+    if (bboxThreshold !== undefined) state.faceDetailer.bboxThreshold = bboxThreshold
+    if (asNumber(faceDetailer.feather) !== undefined) state.faceDetailer.feather = Math.round(asNumber(faceDetailer.feather)!)
     updated.push('face_detailer')
   }
 
@@ -688,11 +871,17 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
   const video = asRecord(args.video)
   if (video && state.video) {
     if (video.mode === 't2v' || video.mode === 'i2v' || video.mode === 'ref') state.video.mode = video.mode
-    if (asString(video.ref_image ?? video.refImage) !== undefined) {
-      state.video.refImage = asString(video.ref_image ?? video.refImage)!
+    if (video.ref_image !== undefined || video.refImage !== undefined) {
+      const rawRef = video.ref_image !== undefined ? video.ref_image : video.refImage
+      const nextRef = typeof rawRef === 'string' ? rawRef : ''
+      state.video.refImage = nextRef
+      if (!nextRef && state.video.resolution === 'ref') {
+        state.video.resolution = 'custom'
+      }
     }
-    if (asString(video.last_image ?? video.lastImage) !== undefined) {
-      state.video.lastImage = asString(video.last_image ?? video.lastImage)!
+    if (video.last_image !== undefined || video.lastImage !== undefined) {
+      const rawLast = video.last_image !== undefined ? video.last_image : video.lastImage
+      state.video.lastImage = typeof rawLast === 'string' ? rawLast : ''
     }
     if (asNumber(video.duration_s ?? video.durationS) !== undefined) {
       state.video.durationS = asNumber(video.duration_s ?? video.durationS)!
@@ -707,8 +896,24 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
         state.video.height = Number(match[2])
       }
     }
-    if (asNumber(video.width) !== undefined) state.video.width = Math.round(asNumber(video.width)!)
-    if (asNumber(video.height) !== undefined) state.video.height = Math.round(asNumber(video.height)!)
+    if (asNumber(video.width) !== undefined) {
+      state.video.width = Math.round(asNumber(video.width)!)
+      if (videoRes === undefined && resolution === undefined) state.video.resolution = 'custom'
+    }
+    if (asNumber(video.height) !== undefined) {
+      state.video.height = Math.round(asNumber(video.height)!)
+      if (videoRes === undefined && resolution === undefined) state.video.resolution = 'custom'
+    }
+    if (Array.isArray(video.refs)) {
+      const refs: RefItem[] = []
+      for (const raw of video.refs) {
+        const r = asRecord(raw)
+        if (!r || typeof r.name !== 'string') continue
+        const type = r.type === 'video' || r.type === 'audio' ? r.type : 'image'
+        refs.push({ type, name: r.name })
+      }
+      state.video.refs = refs
+    }
     updated.push('video')
   }
 
@@ -716,7 +921,7 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
     ok: true,
     result: {
       updated_fields: [...new Set(updated)],
-      state: buildGenerateStateSummary(),
+      state: await buildGenerateStateSummary(),
     },
   }
 }
@@ -755,6 +960,7 @@ async function handleGenerateSubmit(args: Record<string, unknown>): Promise<UiTo
     }
   }
 
+  const bg = useBackgroundRunStore()
   return {
     ok: true,
     result: {
@@ -762,6 +968,15 @@ async function handleGenerateSubmit(args: Record<string, unknown>): Promise<UiTo
       mode: res.mode,
       prompt_id: res.prompt_id ?? null,
       warnings: res.warnings,
+      ...(res.mode === 'background'
+        ? {
+            background_run: {
+              state: bg.state,
+              iteration: bg.iteration,
+              max_iterations: bg.maxIterations,
+            },
+          }
+        : {}),
     },
   }
 }
@@ -785,7 +1000,11 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
 
   // 1. 若需要停止后台连跑，先置停 worker，避免它在清队列/中断期间继续提交新任务。
   if (target === 'background' || (target === 'auto' && bg.state === 'running')) {
-    stoppedBackground = await bg.stop()
+    const stopRes = await bg.stopDetailed()
+    stoppedBackground = stopRes.ok
+    if (stopRes.stoppedComfyui) {
+      stoppedComfyui = true
+    }
   }
 
   // 2. 清队列或删待执行项必须在 interrupt 之前，防止当前任务中断瞬间下一条 pending 抢跑进入运行态。
@@ -844,9 +1063,26 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
     }
   }
 
-  // 3. 最后中断当前正在运行的 ComfyUI 任务。
+  // 3. 最后中断当前正在运行的 ComfyUI 任务（空闲时不虚报 stopped_comfyui=true）。
+  let alreadyIdle = false
   if (target === 'comfyui' || (target === 'auto' && !stoppedBackground)) {
-    if (generateExecutor) {
+    let hasRunning: boolean | null = null
+    try {
+      const qRes = await fetch('/api/comfyui/queue')
+      if (qRes.ok) {
+        const qData = await qRes.json() as { queue_running?: unknown[]; error_key?: string }
+        if (!qData.error_key && Array.isArray(qData.queue_running)) {
+          hasRunning = qData.queue_running.length > 0
+        }
+      }
+    } catch {
+      // 队列检查失败时回退直接发送中断请求
+    }
+
+    if (hasRunning === false) {
+      stoppedComfyui = false
+      alreadyIdle = !stoppedBackground && !clearedQueue && deletedPromptIds.length === 0
+    } else if (generateExecutor) {
       stoppedComfyui = await generateExecutor.interrupt()
     } else {
       const res = await fetch('/api/comfyui/interrupt', { method: 'POST' })
@@ -854,12 +1090,12 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
     }
   }
 
-  if (clearQueue || deleteIds.length > 0 || stoppedComfyui) {
+  if (clearQueue || deleteIds.length > 0 || stoppedComfyui || stoppedBackground) {
     void queue.loadQueue().catch(() => {})
   }
 
   const anyActionRequested = target !== 'none' || clearQueue || deleteIds.length > 0
-  const anySucceeded = stoppedBackground || stoppedComfyui || clearedQueue || deletedPromptIds.length > 0
+  const anySucceeded = stoppedBackground || stoppedComfyui || clearedQueue || deletedPromptIds.length > 0 || alreadyIdle
   const ok = anyActionRequested ? (anySucceeded && Object.keys(deleteErrors).length === 0) : true
 
   const errorMessage = runningPromptIds.length > 0
@@ -872,6 +1108,7 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
       stopped_background: stoppedBackground,
       stopped_comfyui: stoppedComfyui,
       cleared_queue: clearedQueue,
+      ...(alreadyIdle ? { already_idle: true } : {}),
       ...(deletedPromptIds.length > 0 ? { deleted_prompt_ids: deletedPromptIds } : {}),
       ...(runningPromptIds.length > 0 ? { running_prompt_ids: runningPromptIds } : {}),
       ...(notFoundPromptIds.length > 0 ? { not_found_prompt_ids: notFoundPromptIds } : {}),

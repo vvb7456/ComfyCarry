@@ -194,11 +194,15 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
       }
 
       // === Fetch models from custom endpoint ===
-      if (method === "POST" && pathname === "/custom-models") {
+      if (method === "POST" && pathname === "/custom-models/fetch") {
         const body = await readJsonBody<FetchCustomModelsRequest>(req);
         const result = await catalog.fetchCustomModels(body);
         if (!result.ok) {
-          sendJson(res, result.status, { ok: false, error: result.error });
+          sendJson(res, result.status, {
+            ok: false,
+            error: result.error,
+            ...(result.error_key ? { error_key: result.error_key } : {}),
+          });
           return;
         }
         sendJson(res, 200, result);
@@ -218,7 +222,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
           custom_endpoint?: Record<string, unknown>;
         }>(req);
         const result = await catalog.testConnection(body);
-        sendJson(res, result.ok ? 200 : 502, result);
+        const { status: testStatus, ...publicResult } = result;
+        sendJson(res, result.ok ? 200 : (testStatus ?? 502), publicResult);
         return;
       }
 
@@ -378,8 +383,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
       }
 
       // === Clear steering / follow-up queue ===
-      const queueClearMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/queue\/clear$/);
-      if (queueClearMatch && method === "POST") {
+      const queueClearMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/queue$/);
+      if (queueClearMatch && method === "DELETE") {
         const [sessionId] = queueClearMatch;
         const clearRes = runManager.clearQueue(sessionId);
         if (!clearRes.ok) {
@@ -391,8 +396,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
       }
 
       // === Remove or promote a single queued item ===
-      const queueRemoveMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/queue\/([^/]+)\/remove$/);
-      if (queueRemoveMatch && method === "POST") {
+      const queueRemoveMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/queue\/([^/]+)$/);
+      if (queueRemoveMatch && method === "DELETE") {
         const [sessionId, itemId] = queueRemoveMatch;
         const removeRes = await runManager.removeQueueItem(sessionId, itemId);
         if (!removeRes.ok) {
@@ -499,7 +504,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
           behavior?: "steer" | "followUp";
         }>(req);
         const steerRes = await runManager.steer(sessionId, body);
-        sendJson(res, steerRes.status, steerRes);
+        const { status: steerStatus, ...steerBody } = steerRes;
+        sendJson(res, steerStatus, steerBody);
         return;
       }
 
@@ -522,7 +528,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
           error?: string;
         }>(req);
         const resObj = runManager.submitToolResult(callId, body);
-        sendJson(res, resObj.status, resObj);
+        const { status: resStatus, ...resBody } = resObj;
+        sendJson(res, resStatus, resBody);
         return;
       }
 
@@ -535,7 +542,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
           reason?: string;
         }>(req);
         const resObj = runManager.submitConfirmation(callId, body);
-        sendJson(res, resObj.status, resObj);
+        const { status: resStatus, ...resBody } = resObj;
+        sendJson(res, resStatus, resBody);
         return;
       }
 
@@ -549,7 +557,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
           cancelled?: boolean;
         }>(req);
         const resObj = runManager.submitQuestionAnswer(callId, body);
-        sendJson(res, resObj.status, resObj);
+        const { status: resStatus, ...resBody } = resObj;
+        sendJson(res, resStatus, resBody);
         return;
       }
 

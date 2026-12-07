@@ -340,7 +340,7 @@ function onHeaderDblClick(event: MouseEvent) {
 
 <style scoped>
 .session-sidebar {
-  --sidebar-bg: color-mix(in srgb, var(--bg) 35%, var(--bg2));
+  --sidebar-bg: var(--read-sidebar);
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -349,16 +349,7 @@ function onHeaderDblClick(event: MouseEvent) {
   min-height: 0;
   overflow: hidden;
   background: var(--sidebar-bg);
-  color: var(--t1);
-}
-
-:global([data-theme="light"]) .session-sidebar {
-  --sidebar-bg: color-mix(in srgb, var(--bg2) 55%, var(--bg3));
-}
-
-.session-sidebar.is-drawer,
-:global([data-theme="light"]) .session-sidebar.is-drawer {
-  --sidebar-bg: var(--bg3);
+  color: var(--read-fg);
 }
 
 .sidebar-header {
@@ -370,7 +361,7 @@ function onHeaderDblClick(event: MouseEvent) {
   justify-content: space-between;
   gap: 8px;
   padding: 0 8px 0 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--read-bd) 75%, transparent);
   user-select: none;
 }
 

@@ -236,10 +236,21 @@ def build_export_config_dict(*, include_timestamp: bool = True) -> dict:
         config["cf_protocol"] = cf_protocol
 
     # AI 助手配置 (完整导出未脱敏配置，用于本地导出与托管云端备份还原)
-    from .agent import DEFAULT_AGENT_CONFIG, get_agent_config
+    from .agent import (
+        DEFAULT_AGENT_CONFIG,
+        export_user_agent_skills,
+        get_agent_config,
+        read_user_agents_md,
+    )
     agent_cfg = get_agent_config(mask_secrets=False)
     if agent_cfg != DEFAULT_AGENT_CONFIG:
         config["agent_config"] = agent_cfg
+    agents_md = read_user_agents_md()
+    if agents_md.strip():
+        config["agent_agents_md"] = agents_md
+    agent_skills = export_user_agent_skills()
+    if agent_skills:
+        config["agent_skills"] = agent_skills
 
     prompt_settings = _get_config("prompt_settings", {})
     if prompt_settings:
@@ -416,6 +427,23 @@ def api_settings_import_config():
             applied.append("AI 助手配置")
         except Exception as e:
             errors.append(f"AI 助手配置: {e}")
+
+    if "agent_agents_md" in data:
+        try:
+            from .agent import write_user_agents_md
+            write_user_agents_md(data["agent_agents_md"])
+            applied.append("AI 助手持久指令")
+        except Exception as e:
+            errors.append(f"AI 助手持久指令: {e}")
+
+    if isinstance(data.get("agent_skills"), dict):
+        try:
+            from .agent import import_user_agent_skills
+            count = import_user_agent_skills(data["agent_skills"])
+            if count > 0:
+                applied.append(f"AI 助手自定义技能 ({count})")
+        except Exception as e:
+            errors.append(f"AI 助手自定义技能: {e}")
 
     try:
         state = _load_setup_state()

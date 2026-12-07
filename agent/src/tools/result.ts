@@ -71,6 +71,14 @@ const KNOWN_ERROR_HINTS: Record<string, { message: string; hint?: string }> = {
     message: "Invalid or out-of-bounds target path",
     hint: "Prefer model_type over manually constructing paths.",
   },
+  path_outside: {
+    message: "Target path is outside the allowed workspace",
+    hint: "Save files inside {workspace} or {ComfyUI}, or pass model_type.",
+  },
+  path_is_root: {
+    message: "Target path cannot be the workspace root directory",
+    hint: "Provide a file or subdirectory path inside {workspace} or {ComfyUI}.",
+  },
   dl_probe_auth: {
     message: "Download requires additional authorization or payment",
     hint: "Inform the user that this file is gated and cannot be downloaded automatically.",
@@ -163,7 +171,7 @@ const KNOWN_ERROR_HINTS: Record<string, { message: string; hint?: string }> = {
   },
   missing_parent: {
     message: "Missing required parent parameter",
-    hint: "Pass parent group name (from prompt_library(action='tree')) when action='tags'.",
+    hint: "Pass numeric subgroup ID (from prompt_library(action='tree')) when action='tags'.",
   },
   unsupported_preprocess_type: {
     message: "Unsupported ControlNet preprocessor type",
@@ -201,7 +209,68 @@ const KNOWN_ERROR_HINTS: Record<string, { message: string; hint?: string }> = {
     message: "Missing Git repository URL",
     hint: "Provide an http:// or https:// git_url for install_git.",
   },
+  invalid_extra_args: {
+    message: "Invalid extra CLI arguments",
+    hint: "Check quoting/syntax in extra_args and avoid reserved flags.",
+  },
+  unsupported_args: {
+    message: "ComfyUI does not support one or more startup flags",
+    hint: "Remove unsupported flags via sys_comfy_control(action='set_params') and restart.",
+  },
+  args_check_failed: {
+    message: "Failed to validate ComfyUI startup flags",
+    hint: "Check ComfyUI status or inspect sys_logs(service='comfy').",
+  },
+  switch_not_git: {
+    message: "ComfyUI directory is not a Git repository",
+    hint: "Version switching requires a Git-managed ComfyUI installation.",
+  },
+  switch_failed: {
+    message: "Failed to switch ComfyUI version",
+    hint: "Verify the tag via sys_inspect(sections=['comfyui']) and check detail.",
+  },
+  switch_restart: {
+    message: "ComfyUI version switched, but automatic restart failed",
+    hint: "Check sys_logs(service='comfy') and retry sys_comfy_control(action='restart').",
+  },
+  invalid_model_type: {
+    message: "Unsupported model_type architecture",
+    hint: "Call gen_get_options without model_type to inspect available architectures.",
+  },
+  invalid_param: {
+    message: "Invalid parameter value",
+  },
+  attachment_not_found: {
+    message: "Attachment file not found",
+    hint: "Verify the exact attachment filename from the user message.",
+  },
+  invalid_file: {
+    message: "Invalid or unsupported file path",
+    hint: "Verify the relative path contains no traversal and matches an allowed media/file type.",
+  },
+  missing_param: {
+    message: "Missing required parameter",
+  },
+  upstream_error: {
+    message: "Upstream service returned an error",
+    hint: "Check service status or logs and retry later.",
+  },
+  missing_version: {
+    message: "Missing target version",
+    hint: "Provide a git tag, 'latest', or 'nightly'.",
+  },
+  invalid_hash: {
+    message: "Invalid SHA256 hash",
+    hint: "Provide a valid 64-character hex SHA256 digest.",
+  },
 };
+
+export function lookupKnownErrorHint(rawKey?: string): { message: string; hint?: string } | undefined {
+  if (!rawKey) return undefined;
+  const lastDot = rawKey.lastIndexOf(".");
+  const key = lastDot >= 0 ? rawKey.slice(lastDot + 1) : rawKey;
+  return KNOWN_ERROR_HINTS[key];
+}
 
 function extractErrorKey(data: unknown): string | undefined {
   if (!data || typeof data !== "object") return undefined;
@@ -270,12 +339,13 @@ export function toolError(
   opts: {
     status?: number;
     error?: string;
+    error_code?: string;
     hint?: string;
     data?: unknown;
   },
   maxChars = 16_000
 ): ToolTextResult {
-  const errorKey = extractErrorKey(opts.data);
+  const errorKey = opts.error_code || extractErrorKey(opts.data);
   const known = errorKey ? KNOWN_ERROR_HINTS[errorKey] : undefined;
   const rawDetail = extractRawDetail(opts.data);
   const message =

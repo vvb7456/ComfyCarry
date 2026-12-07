@@ -87,7 +87,14 @@ export function hasProviderCredential(cred?: AgentProviderCredential | null): bo
   const secretSet = cred.extra_secret_set ?? {}
   const hasAwsAk = Boolean(extra.AWS_ACCESS_KEY_ID?.trim())
   const hasAwsSk = Boolean(extra.AWS_SECRET_ACCESS_KEY?.trim()) || Boolean(secretSet.AWS_SECRET_ACCESS_KEY)
-  if (hasAwsAk && hasAwsSk) return true
+  if ((hasAwsAk && hasAwsSk) || Boolean(extra.AWS_PROFILE?.trim())) return true
+  if (
+    Boolean(extra.GOOGLE_APPLICATION_CREDENTIALS?.trim()) &&
+    Boolean(extra.GOOGLE_CLOUD_PROJECT?.trim()) &&
+    Boolean(extra.GOOGLE_CLOUD_LOCATION?.trim())
+  ) {
+    return true
+  }
   return false
 }
 

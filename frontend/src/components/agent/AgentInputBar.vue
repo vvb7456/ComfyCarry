@@ -1941,20 +1941,15 @@ onBeforeUnmount(() => {
   max-width: var(--agent-chat-max-w, 100%);
   margin: 0 auto -10px;
   padding: 6px 8px 14px;
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
+  border: 1px solid var(--read-bd);
   border-bottom: 0;
   border-radius: var(--r-lg) var(--r-lg) 0 0;
-  background: color-mix(in srgb, var(--bg-in) 78%, var(--bg3));
+  background: var(--read-code-hdr);
   display: flex;
   flex-direction: column;
   gap: 2px;
   max-height: 156px;
   overflow-y: auto;
-}
-
-:global([data-theme="light"]) .queue-panel {
-  border-color: var(--bd);
-  background: var(--bg-in);
 }
 
 .queue-panel__head {
@@ -2119,9 +2114,9 @@ onBeforeUnmount(() => {
   width: 100%;
   max-width: var(--agent-chat-max-w, 100%);
   margin: 0 auto;
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
+  border: 1px solid var(--read-bd);
   border-radius: var(--r-lg);
-  background: var(--bg3);
+  background: var(--read-surface);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
   display: flex;
   flex-direction: column;
@@ -2129,8 +2124,6 @@ onBeforeUnmount(() => {
 }
 
 :global([data-theme="light"]) .composer-box {
-  border-color: var(--bd);
-  background: var(--bg3);
   box-shadow: var(--sh);
 }
 

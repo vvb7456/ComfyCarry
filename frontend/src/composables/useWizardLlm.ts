@@ -247,7 +247,7 @@ export function useWizardLlm() {
         body.api_key = customApiKey.value.trim()
       }
       const res = await postResult<AgentCustomModelsResponse, AgentCustomModelsResponse>(
-        '/api/agent/custom-models',
+        '/api/agent/custom-models/fetch',
         body,
         { silent: true },
       )

@@ -15,16 +15,29 @@
         }
 
         :root {
-            --bg: #0a0a0f;
-            --bg2: #12121c;
-            --bg3: #1a1a28;
-            --bg4: #222236;
-            --bg-in: #0e0e18;
-            --bd: #2a2a3e;
+            --bg: #0d0d11;
+            --bg2: #15151b;
+            --bg3: #1d1d25;
+            --bg4: #252530;
+            --bg-in: #111116;
+            --bd: #2a2a36;
             --bd-f: #5470ea;
             --t1: #e8e8f0;
-            --t2: #9898b0;
-            --t3: #5a5a72;
+            --t2: #9a9aa8;
+            --t3: #60606e;
+            /* 长文阅读/对话工作区语义色：暗色侧栏用 --bg2、主区沉到 --bg-in（与主站明暗层级一致），其余表面复用全局阶梯 */
+            --read-bg: var(--bg-in);
+            --read-sidebar: var(--bg2);
+            --read-surface: var(--bg2);
+            --read-bubble: var(--bg3);
+            --read-code-bg: var(--bg2);
+            --read-code-hdr: var(--bg3);
+            --read-inline-code: var(--bg3);
+            --read-hover: var(--bg4);
+            --read-bd: var(--bd);
+            --read-fg: #d4d4de;
+            --read-muted: #7e7e8f;
+            --read-link: #859af5;
             /* 主色: 靛蓝。取代旧的 #7c5cfc — 冷一档、饱和低一档,
                与语义色 (green/amber/red/blue) 拉开距离, 不再与"信息蓝"混淆。
                白字对比度 4.3:1, 与旧值持平。 */
@@ -127,6 +140,18 @@
             --t1: #0f172a;
             --t2: #475569;
             --t3: #64748b;
+            --read-bg: #f8f9fb;
+            --read-sidebar: #f2f4f7;
+            --read-surface: #ffffff;
+            --read-bubble: #eef1f6;
+            --read-code-bg: #f2f4f8;
+            --read-code-hdr: #eaedf3;
+            --read-inline-code: #eceff4;
+            --read-hover: #edf0f5;
+            --read-bd: #d5dce6;
+            --read-fg: #141923;
+            --read-muted: #8b95a5;
+            --read-link: #4f46e5;
             --ac: #4f46e5;
             --ac2: #6366f1;
             --acg: rgba(79, 70, 229, 0.12);

@@ -231,7 +231,8 @@
     "search_timeout": "CivitAI search timed out, please try again later",
     "search_unavailable": "CivitAI search service unavailable: {detail}",
     "civitai_key_required": "CivitAI API Key is not configured — set it in CivitAI settings first",
-    "dl_civitai_key_required": "CivitAI API Key is not configured — set it in CivitAI settings first"
+    "dl_civitai_key_required": "CivitAI API Key is not configured — set it in CivitAI settings first",
+    "path_is_root": "Cannot save directly to the {root} root directory"
   },
   "msg": {
     "dl_already_exists": "File already exists: {filename}",

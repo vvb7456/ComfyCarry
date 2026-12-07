@@ -13,8 +13,8 @@ export const PIERRE_THEME_LIGHT = 'comfycarry-light'
 // 使用自定义 CSS 变量主题同时兼容 @pierre/highlights (Zed) 与 Shiki，
 // 并按 dark/light 双主题注册，切换 data-theme 时零重新分词。
 const DARK_TOKEN_DEFAULTS: Record<string, string> = {
-  foreground: '#e8e8f0',
-  background: '#0e0e18',
+  foreground: '#d4d4de',
+  background: '#15151b',
   'token-comment': '#6e7681',
   'token-string': '#a5d6ff',
   'token-string-expression': '#a5d6ff',
@@ -22,15 +22,15 @@ const DARK_TOKEN_DEFAULTS: Record<string, string> = {
   'token-constant': '#79c0ff',
   'token-parameter': '#ffa657',
   'token-function': '#d2a8ff',
-  'token-punctuation': '#9898b0',
-  'token-link': '#7189f5',
+  'token-punctuation': '#9a9aa8',
+  'token-link': '#859af5',
   'token-inserted': '#4ade80',
   'token-deleted': '#f87171',
 }
 
 const LIGHT_TOKEN_DEFAULTS: Record<string, string> = {
-  foreground: '#0f172a',
-  background: '#f4f7fb',
+  foreground: '#141923',
+  background: '#f2f4f8',
   'token-comment': '#64748b',
   'token-string': '#0a3069',
   'token-string-expression': '#0a3069',
@@ -101,38 +101,38 @@ export const PIERRE_STYLE_VARIABLES: Record<string, string | number> = {
 
 export const PIERRE_UNSAFE_CSS = `
 :host {
-  --diffs-bg: var(--bg-in, #0e0e18);
-  --diffs-fg: var(--t1, #e8e8f0);
-  --diffs-bg-separator-override: color-mix(in srgb, var(--bg2, #12121c) 82%, var(--bg-in, #0e0e18));
-  --diffs-fg-number-override: var(--t3, #5a5a72);
-  --diffs-fg-number-addition-override: var(--green, #4ade80);
-  --diffs-fg-number-deletion-override: var(--red, #f87171);
-  --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--green, #4ade80) 28%, transparent);
-  --diffs-bg-deletion-emphasis-override: color-mix(in srgb, var(--red, #f87171) 28%, transparent);
+  --diffs-bg: var(--read-code-bg);
+  --diffs-fg: var(--read-fg);
+  --diffs-bg-separator-override: var(--read-code-hdr);
+  --diffs-fg-number-override: var(--t3);
+  --diffs-fg-number-addition-override: var(--green);
+  --diffs-fg-number-deletion-override: var(--red);
+  --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--green) 28%, transparent);
+  --diffs-bg-deletion-emphasis-override: color-mix(in srgb, var(--red) 28%, transparent);
   text-wrap-style: auto;
 }
 
 :host([data-theme-scheme="light"]) {
-  --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--green, #10b981) 22%, transparent);
-  --diffs-bg-deletion-emphasis-override: color-mix(in srgb, var(--red, #dc2626) 20%, transparent);
+  --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--green) 22%, transparent);
+  --diffs-bg-deletion-emphasis-override: color-mix(in srgb, var(--red) 20%, transparent);
 }
 
 [data-diff],
 [data-file] {
-  --diffs-bg-addition-override: color-mix(in srgb, var(--green, #4ade80) 11%, transparent);
+  --diffs-bg-addition-override: color-mix(in srgb, var(--green) 11%, transparent);
   --diffs-bg-addition-number-override: var(--diffs-bg-addition-override);
-  --diffs-bg-deletion-override: color-mix(in srgb, var(--red, #f87171) 12%, transparent);
+  --diffs-bg-deletion-override: color-mix(in srgb, var(--red) 12%, transparent);
   --diffs-bg-deletion-number-override: var(--diffs-bg-deletion-override);
-  --diffs-selection-base: var(--ac, #5470ea);
-  --diffs-selection-number-fg: var(--ac2, #7189f5);
-  --diffs-bg-selection: color-mix(in srgb, var(--ac, #5470ea) 18%, transparent);
+  --diffs-selection-base: var(--ac);
+  --diffs-selection-number-fg: var(--ac2);
+  --diffs-bg-selection: color-mix(in srgb, var(--ac) 18%, transparent);
   --diffs-bg-selection-number: var(--diffs-bg-selection);
 }
 
 :host([data-theme-scheme="light"]) [data-diff],
 :host([data-theme-scheme="light"]) [data-file] {
-  --diffs-bg-addition-override: color-mix(in srgb, var(--green, #10b981) 10%, transparent);
-  --diffs-bg-deletion-override: color-mix(in srgb, var(--red, #dc2626) 9%, transparent);
+  --diffs-bg-addition-override: color-mix(in srgb, var(--green) 10%, transparent);
+  --diffs-bg-deletion-override: color-mix(in srgb, var(--red) 9%, transparent);
 }
 
 [data-background]
@@ -146,21 +146,21 @@ export const PIERRE_UNSAFE_CSS = `
 
 [data-indicators="bars"] [data-column-number][data-line-type="change-addition"]::before {
   width: 2px;
-  background-color: var(--green, #4ade80);
+  background-color: var(--green);
 }
 
 [data-indicators="bars"] [data-column-number][data-line-type="change-deletion"]::before {
   width: 2px;
   background-image: none;
-  background-color: var(--red, #f87171);
+  background-color: var(--red);
 }
 
 :is([data-separator-content], [data-expand-button]) {
-  color: var(--t3, #5a5a72);
+  color: var(--t3);
 }
 
 [data-expand-button]:hover {
-  color: var(--t1, #e8e8f0);
+  color: var(--t1);
 }
 
 [data-diff-type="split"] [data-additions],

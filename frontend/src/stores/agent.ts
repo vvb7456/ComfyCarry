@@ -709,6 +709,8 @@ export const useAgentStore = defineStore('agent', () => {
 
   let globalEventSource: EventSource | null = null
   let globalEventReconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let globalEventReconnectDelayMs = 1000
+  let globalEventHadDisconnect = false
   let globalEventsWanted = false
   let lastGlobalEventActivityAt = 0
   let pageLifecycleInstalled = false
@@ -1553,8 +1555,15 @@ export const useAgentStore = defineStore('agent', () => {
 
     es.onopen = () => {
       lastGlobalEventActivityAt = Date.now()
+      globalEventReconnectDelayMs = 1000
+      const wasDisconnected = globalEventHadDisconnect
+      globalEventHadDisconnect = false
       if (activeSessionId.value) {
         void syncSessionTasks(activeSessionId.value)
+        // 断线期间可能漏掉 session_wakeup；重连成功后立即补同步并挂回会话流
+        if (wasDisconnected && !hasActiveRunStream(activeSessionId.value)) {
+          void resyncSession(activeSessionId.value)
+        }
       }
     }
 
@@ -1606,17 +1615,22 @@ export const useAgentStore = defineStore('agent', () => {
         es.close()
         globalEventSource = null
       }
+      globalEventHadDisconnect = true
       if (globalEventsWanted && !globalEventReconnectTimer) {
+        const delay = globalEventReconnectDelayMs
+        globalEventReconnectDelayMs = Math.min(4000, globalEventReconnectDelayMs * 2)
         globalEventReconnectTimer = setTimeout(() => {
           globalEventReconnectTimer = null
           if (globalEventsWanted) connectGlobalEvents()
-        }, 4000)
+        }, delay)
       }
     }
   }
 
   function disconnectGlobalEvents() {
     globalEventsWanted = false
+    globalEventReconnectDelayMs = 1000
+    globalEventHadDisconnect = false
     if (globalEventReconnectTimer) {
       clearTimeout(globalEventReconnectTimer)
       globalEventReconnectTimer = null
@@ -1727,7 +1741,7 @@ export const useAgentStore = defineStore('agent', () => {
 
   // ── 健康 / 服务控制 / 配置 / 模型目录 / 提示词 / 工具 ───────
   async function loadHealth(): Promise<AgentHealthResponse | null> {
-    const res = await getResult<AgentHealthResponse>('/api/agent/health', { silent: true })
+    const res = await getResult<AgentHealthResponse>('/api/agent/status', { silent: true })
     if (res.ok && res.data) {
       health.value = res.data
       return res.data
@@ -1795,7 +1809,7 @@ export const useAgentStore = defineStore('agent', () => {
   async function saveConfig(
     nextConfig: Partial<AgentConfig>,
   ): Promise<{ ok: boolean; config?: AgentConfig; error?: string }> {
-    const res = await putResult<AgentConfig | { ok?: boolean; config?: AgentConfig; data?: AgentConfig }>(
+    const res = await patchResult<AgentConfig | { ok?: boolean; config?: AgentConfig; data?: AgentConfig }>(
       '/api/agent/config',
       nextConfig as Record<string, unknown>,
       { silent: true },
@@ -3571,9 +3585,8 @@ export const useAgentStore = defineStore('agent', () => {
 
   async function clearSessionQueue(sessionId = activeSessionId.value): Promise<boolean> {
     if (!sessionId) return false
-    const res = await postResult<{ ok?: boolean }>(
-      `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue/clear`,
-      {},
+    const res = await delResult<{ ok?: boolean }>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
       { silent: true },
     )
     if (!res.ok) {
@@ -3589,7 +3602,7 @@ export const useAgentStore = defineStore('agent', () => {
     sessionId = activeSessionId.value,
   ): Promise<{ ok: boolean; removed?: { text: string; images: AgentImageAttachment[] }; error?: string }> {
     if (!sessionId || !itemId) return { ok: false }
-    const res = await postResult<{
+    const res = await delResult<{
       ok?: boolean
       removed?: {
         text?: string
@@ -3604,8 +3617,7 @@ export const useAgentStore = defineStore('agent', () => {
         }>
       }
     }>(
-      `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/remove`,
-      {},
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
       { silent: true },
     )
     if (!res.ok || !res.data?.ok) {

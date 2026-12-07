@@ -3,6 +3,8 @@ import { computed, inject, onMounted, ref, useSlots } from 'vue'
 import { useContext } from 'vue-stream-markdown'
 import { getDocumentBody, getOverlayContainer } from '@stream-markdown/core'
 import { useEscapeLayer } from '@/composables/useEscapeStack'
+import { useAgentStore } from '@/stores/agent'
+import { resolveAgentFontSizePx } from '@/utils/agentConfig'
 import { AGENT_MODAL_HOST_KEY } from './agentMarkdownContext'
 
 defineOptions({ name: 'AgentMarkdownModal' })
@@ -28,6 +30,7 @@ const emit = defineEmits<{
 const slots = useSlots()
 const { isDark, rootStyle } = useContext()
 const agentHostRef = inject(AGENT_MODAL_HOST_KEY, null)
+const agentStore = useAgentStore()
 
 const fallbackTarget = ref<HTMLElement | undefined>(undefined)
 
@@ -54,6 +57,7 @@ const resolvedZIndex = computed<string | number>(() => {
 
 const containerStyle = computed(() => ({
   ...rootStyle.value,
+  '--agent-font-size': `${resolveAgentFontSizePx(agentStore.config.ui)}px`,
   ...props.modalStyle,
   zIndex: resolvedZIndex.value,
 }))
@@ -137,11 +141,7 @@ onMounted(() => {
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg2);
-}
-
-:global([data-theme="light"]) .agent-markdown-modal-root.is-contained {
-  background: var(--bg3);
+  background: var(--read-bg);
 }
 
 .agent-markdown-modal-root.is-viewport {
