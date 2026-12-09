@@ -161,9 +161,11 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
     description: "查询本地已扫描模型清单与详情、联网补全元数据触发词，或删除本地模型文件。",
     destructive: (args) => args.action === "delete",
     refreshScopes: (args) =>
-      args.action === "enrich" || args.action === "delete"
-        ? ["local_models", "generate_options"]
-        : [],
+      args.action === "delete"
+        ? ["local_models", "generate_options", "downloads"]
+        : args.action === "enrich"
+          ? ["local_models", "generate_options"]
+          : [],
     describeAction: (args) => {
       const id = String(args.local_model_id || "");
       if (args.action === "delete") return `删除本地模型 #${id}`;

@@ -1718,18 +1718,60 @@ export function createNativeTools(
       wait_seconds: Type.Optional(Type.Number({ description: "Sync wait in seconds before backgrounding (0-60, default: 15)" })),
     }),
     async execute(toolCallId, params, signal) {
+      const inputName = (params.input_name || "").trim();
+      if (!inputName) {
+        return toolError(
+          {
+            status: 400,
+            error_code: "missing_input_name",
+            error: "input_name is required",
+            hint: "Provide an existing file path relative to ComfyUI input/.",
+          },
+          maxOutputChars
+        );
+      }
+      if (
+        inputName.startsWith("/") ||
+        inputName.startsWith("\\") ||
+        inputName.split(/[\\/]/).includes("..")
+      ) {
+        return toolError(
+          {
+            status: 400,
+            error_code: "invalid_file",
+            error: `Invalid input_name '${inputName}'`,
+            hint: "Pass a relative path inside ComfyUI input/ without leading slashes or '..'.",
+          },
+          maxOutputChars
+        );
+      }
+
       const reqVersionIds = getRequiredPreprocessorVersionIds(params.type, params.lineart_anime);
       if (reqVersionIds.length > 0) {
         const reqSpecs = reqVersionIds
           .map((vid) => findOfficialModelVersionById(vid))
           .filter((hit): hit is NonNullable<typeof hit> => Boolean(hit && hit.version.target_path));
         if (reqSpecs.length > 0) {
-          const depResults = await checkOfficialWeights(
+          // Batch input file existence check together with preprocessor weights in a single roundtrip.
+          const inputCheckPath = `{ComfyUI}/input/${inputName.replace(/\\/g, "/")}`;
+          const checkResults = await checkOfficialWeights(
             flask,
-            reqSpecs.map((s) => s.version.target_path),
+            [inputCheckPath, ...reqSpecs.map((s) => s.version.target_path)],
             signal
           );
-          if (depResults) {
+          if (checkResults) {
+            const [inputStatus, ...depResults] = checkResults;
+            if (inputStatus?.installed === false) {
+              return toolError(
+                {
+                  status: 404,
+                  error_code: "file_not_found",
+                  error: `Input file '${inputName}' not found in ComfyUI input/`,
+                  hint: "Call gen_media(action='list', dir='input') to verify available input filenames.",
+                },
+                maxOutputChars
+              );
+            }
             const missingFiles: Array<Record<string, unknown>> = [];
             let anyDownloading = false;
             reqSpecs.forEach((spec, idx) => {
@@ -1768,7 +1810,7 @@ export function createNativeTools(
       }
 
       const form = new FormData();
-      form.append("input_name", params.input_name);
+      form.append("input_name", inputName);
       form.append("type", params.type);
       const ppParams: Record<string, unknown> = {};
       if (params.resolution !== undefined) ppParams.resolution = params.resolution;
@@ -2344,7 +2386,7 @@ export function createNativeTools(
           Type.Literal("delete"),
         ], { description: "Default: detail if local_model_id is set, else list" })
       ),
-      category: Type.Optional(Type.String({ description: "list category (default: all; e.g. checkpoints, loras, vae)" })),
+      category: Type.Optional(Type.String({ description: "list category (default: all, excludes auxiliary; e.g. checkpoints, loras, vae, or 'auxiliary' for tagger/preprocessor weights)" })),
       search: Type.Optional(Type.String({ description: "list substring filter" })),
       limit: Type.Optional(Type.Number({ description: "list limit (1-150, default: 60)" })),
       local_model_id: Type.Optional(Type.Number({ description: "Required for detail, enrich, delete" })),
@@ -2679,6 +2721,17 @@ export function createNativeTools(
           target_path: rawTargetPath,
         });
         const resolvedUrl = (params.url || officialHit?.version.url || "").trim();
+        if (params.sha256 && !resolvedUrl) {
+          return toolError(
+            {
+              status: 404,
+              error_code: "sha256_not_found",
+              error: `SHA256 '${params.sha256}' was not found in the official model catalog`,
+              hint: "Use model_search(source='official') for catalog entries, model_get_remote(sha256=...) for CivitAI models, or provide a direct url.",
+            },
+            maxOutputChars
+          );
+        }
         const target = resolveDownloadTarget({
           targetPath: params.target_path,
           filename: params.filename,
@@ -2780,7 +2833,16 @@ export function createNativeTools(
             signal,
           },
           maxOutputChars,
-          { buildExtra: () => ({ data: dlData }) }
+          {
+            buildExtra: (tracked) => {
+              const trackedObj =
+                !tracked.background && tracked.result && typeof tracked.result === "object"
+                  ? (tracked.result as Record<string, unknown>)
+                  : null;
+              const finalData = trackedObj && trackedObj.found !== false ? trackedObj : dlData;
+              return { data: finalData };
+            },
+          }
         );
       }
       return toolOk({ ok: true, data: dlData }, maxOutputChars);
@@ -3433,17 +3495,62 @@ export function createNativeTools(
       const offset = Math.max(0, Math.floor(Number(params.offset || 0)));
 
       if (params.action === "status") {
-        const [queueResp, pendingResp] = await Promise.all([
+        const queryId = (params.plugin_id || "").trim();
+        const [queueResp, pendingResp, installedResp] = await Promise.all([
           flask.requestJson("GET", "/api/plugins/queue-status", { signal }),
-          flask.requestJson("GET", "/api/plugins/pending-restart", { signal }),
+          flask.requestJson<{
+            needs_restart?: boolean;
+            packs?: Array<{ id: string; change: string; cnr_id?: string; aux_id?: string }>;
+          }>("GET", "/api/plugins/pending-restart", { signal }),
+          queryId
+            ? flask
+                .requestJson<Record<string, InstalledPluginRaw>>("GET", "/api/plugins/installed", { signal })
+                .catch(() => null)
+            : Promise.resolve(null),
         ]);
         if (!queueResp.ok && !pendingResp.ok) {
           return formatFlaskError(queueResp, maxOutputChars);
+        }
+        let pluginStatus: Record<string, unknown> | undefined;
+        if (queryId) {
+          const installedMap =
+            installedResp?.ok && installedResp.data && typeof installedResp.data === "object"
+              ? installedResp.data
+              : {};
+          const found = resolveInstalledEntry(installedMap, queryId);
+          const pendingPacks = Array.isArray(pendingResp.data?.packs) ? pendingResp.data!.packs : [];
+          const queryLower = queryId.toLowerCase();
+          const pendingHit = pendingPacks.find((p) => {
+            if (found && p.id === found.dirName) return true;
+            return (
+              p.id.toLowerCase() === queryLower ||
+              (p.cnr_id || "").toLowerCase() === queryLower ||
+              (p.aux_id || "").toLowerCase() === queryLower
+            );
+          });
+          pluginStatus = found
+            ? {
+                query: queryId,
+                installed: true,
+                id: found.entry.cnr_id || found.dirName,
+                dir_name: found.dirName,
+                ...(found.entry.cnr_id ? { cnr_id: found.entry.cnr_id } : {}),
+                ...(found.entry.aux_id ? { aux_id: found.entry.aux_id } : {}),
+                ver: found.entry.ver || "unknown",
+                enabled: found.entry.enabled !== false,
+                ...(pendingHit ? { pending_change: pendingHit.change } : {}),
+              }
+            : {
+                query: queryId,
+                installed: false,
+                ...(pendingHit ? { pending_change: pendingHit.change } : {}),
+              };
         }
         return toolOk(
           {
             queue_status: queueResp.data,
             pending_restart: pendingResp.data,
+            ...(pluginStatus ? { plugin: pluginStatus } : {}),
           },
           maxOutputChars
         );
@@ -3670,7 +3777,13 @@ export function createNativeTools(
           timeoutMs: 40_000,
           signal,
         });
-        if (!resp.ok) return formatFlaskError(resp, maxOutputChars);
+        if (!resp.ok) {
+          return formatFlaskError(
+            resp,
+            maxOutputChars,
+            "ComfyUI-Manager rejects Git URL installs under its default security policy (e.g. when ComfyUI runs with --listen 0.0.0.0). Prefer sys_plugins(action='search') and sys_plugins(action='install', plugin_id=...) from the Registry instead."
+          );
+        }
         if (taskCtx) {
           return runAndTrackPluginJob(
             taskCtx,

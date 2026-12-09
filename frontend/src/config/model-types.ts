@@ -981,3 +981,29 @@ export function checkArchCompat(
   if (rule.unknown?.includes(ia)) return 'unknown'
   return 'incompatible'
 }
+
+export interface ResolutionLimits {
+  min: number
+  max: number
+  step: number
+  maxPixels?: number
+}
+
+const DEFAULT_VIDEO_MAX_PIXELS = 921600
+
+export function getResolutionLimits(config?: ModelTypeConfig | null): ResolutionLimits {
+  if (config?.mediaType === 'video' && config.videoDefaults) {
+    const vd = config.videoDefaults
+    return {
+      min: vd.divisor,
+      max: 4096,
+      step: vd.divisor,
+      maxPixels: vd.maxPixels ?? DEFAULT_VIDEO_MAX_PIXELS,
+    }
+  }
+  return {
+    min: 64,
+    max: config?.maxResolution ?? 4096,
+    step: config?.resolutionStep ?? 8,
+  }
+}

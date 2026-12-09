@@ -513,9 +513,15 @@ const unregisterGenerateExecutor = registerGenerateExecutor({
     await options.refresh()
     if (optionsReady.value) await store.checkMissingFiles()
   },
-  getSamplingOptions: () => ({
+  getGenerateOptions: () => ({
+    loaded: options.loaded.value,
     samplers: options.samplers.value,
     schedulers: options.schedulers.value,
+    checkpoints: options.checkpoints.value.map(m => m.name),
+    unets: options.unets.value.map(m => m.name),
+    clips: options.clips.value.map(m => m.name),
+    vaes: options.vaes.value.map(m => m.name),
+    loras: options.loras.value.map(m => m.name),
   }),
   getDependencySnapshot: async (opts) => {
     const tab = activeTabRef()

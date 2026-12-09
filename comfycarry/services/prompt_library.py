@@ -45,6 +45,14 @@ def get_subgroups(group_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def subgroup_exists(subgroup_id: int) -> bool:
+    row = db.fetch_one(
+        f"SELECT 1 FROM {T_SUBGROUPS} WHERE id = ? LIMIT 1",
+        (subgroup_id,),
+    )
+    return row is not None
+
+
 def get_tags(subgroup_id: int) -> list[dict]:
     rows = db.fetch_all(
         f"SELECT pt.id, pt.text, pt.translate,"
@@ -76,7 +84,14 @@ def resolve_tags(texts: list[str]) -> dict[str, dict]:
     result: dict[str, dict] = {}
     remaining: list[str] = []
 
-    placeholders = ",".join("?" * len(texts))
+    tag_lookup: dict[str, list[str]] = {}
+    for t in texts:
+        tag_lookup.setdefault(t, []).append(t)
+        spaced = t.replace("_", " ")
+        if spaced != t:
+            tag_lookup.setdefault(spaced, []).append(t)
+
+    placeholders = ",".join("?" * len(tag_lookup))
     rows = db.fetch_all(
         f"SELECT pt.text,"
         f"  COALESCE(NULLIF(pt.color,''), NULLIF(ps.color,''), NULLIF(pg.color,''), '') AS color,"
@@ -85,22 +100,25 @@ def resolve_tags(texts: list[str]) -> dict[str, dict]:
         f"JOIN {T_SUBGROUPS} ps ON ps.id = pt.subgroup_id "
         f"JOIN {T_GROUPS} pg ON pg.id = ps.group_id "
         f"WHERE pt.text IN ({placeholders})",
-        texts,
+        list(tag_lookup.keys()),
     )
     for r in rows:
-        result[r["text"]] = {"color": r["color"], "translate": r["translate"]}
+        info = {"color": r["color"], "translate": r["translate"]}
+        for original in tag_lookup.get(r["text"], (r["text"],)):
+            if original not in result:
+                result[original] = info
 
     for t in texts:
         if t not in result:
             remaining.append(t)
 
     if remaining:
-        lookup = {}
+        lookup: dict[str, list[str]] = {}
         for t in remaining:
-            lookup[t] = t
+            lookup.setdefault(t, []).append(t)
             underscore = t.replace(" ", "_")
             if underscore != t:
-                lookup[underscore] = t
+                lookup.setdefault(underscore, []).append(t)
 
         placeholders2 = ",".join("?" * len(lookup))
         rows2 = db.fetch_all(
@@ -109,9 +127,10 @@ def resolve_tags(texts: list[str]) -> dict[str, dict]:
             list(lookup.keys()),
         )
         for r in rows2:
-            original = lookup.get(r["tag"], r["tag"])
-            if original not in result:
-                result[original] = {"color": r["color"], "translate": r["translate"]}
+            info = {"color": r["color"], "translate": r["translate"]}
+            for original in lookup.get(r["tag"], (r["tag"],)):
+                if original not in result:
+                    result[original] = info
 
     return result
 

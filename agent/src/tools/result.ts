@@ -173,6 +173,10 @@ const KNOWN_ERROR_HINTS: Record<string, { message: string; hint?: string }> = {
     message: "Missing required parent parameter",
     hint: "Pass numeric subgroup ID (from prompt_library(action='tree')) when action='tags'.",
   },
+  subgroup_not_found: {
+    message: "Prompt library subgroup not found",
+    hint: "Call prompt_library(action='tree') to verify valid 2nd-level subgroup IDs.",
+  },
   unsupported_preprocess_type: {
     message: "Unsupported ControlNet preprocessor type",
     hint: "Use one of: pose, canny, depth, lineart.",

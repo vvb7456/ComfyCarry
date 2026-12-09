@@ -56,7 +56,10 @@ def api_pl_tags():
     if parent is None:
         return _err("missing_parent")
     try:
-        return jsonify({"data": pl.get_tags(parent)}), 200
+        tags = pl.get_tags(parent)
+        if not tags and pl.get_status()["initialized"] and not pl.subgroup_exists(parent):
+            return _err("subgroup_not_found", 404)
+        return jsonify({"data": tags}), 200
     except Exception as e:
         logger.error("prompt-library tags error: %s", e)
         return _err("internal", 500, detail=str(e))

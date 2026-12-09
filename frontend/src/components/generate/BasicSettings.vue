@@ -11,6 +11,7 @@ import RangeField from '@/components/form/RangeField.vue'
 import HelpTip from '@/components/ui/HelpTip.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import { localModelPreviewUrl } from '@/utils/modelPreview'
+import { getResolutionLimits } from '@/config/model-types'
 
 defineOptions({ name: 'BasicSettings' })
 
@@ -38,6 +39,7 @@ const options = inject(GenerateOptionsKey)!
 const fixedSteps = computed(() => ['qwen_image21_turbo', 'flux2_turbo'].includes(state.value.scheduler) ? 8 : undefined)
 
 const isVideo = computed(() => config.value.mediaType === 'video')
+const resLimits = computed(() => getResolutionLimits(config.value))
 
 /**
  * 双 UNet 架构 (Wan 2.2 14B) 渲染**两个独立选择槽**, 不再配对折叠。
@@ -203,9 +205,9 @@ function onResolutionChange(v: string) {
                 <div v-if="isCustomRes" class="custom-size">
                   <NumberInput
                     :model-value="state.width"
-                    :min="64"
-                    :max="config.maxResolution ?? 4096"
-                    :step="config.resolutionStep ?? 8"
+                    :min="resLimits.min"
+                    :max="resLimits.max"
+                    :step="resLimits.step"
                     :disabled="disabled"
                     :placeholder="t('generate.basic.width')"
                     center
@@ -214,9 +216,9 @@ function onResolutionChange(v: string) {
                   <span class="custom-size__x">×</span>
                   <NumberInput
                     :model-value="state.height"
-                    :min="64"
-                    :max="config.maxResolution ?? 4096"
-                    :step="config.resolutionStep ?? 8"
+                    :min="resLimits.min"
+                    :max="resLimits.max"
+                    :step="resLimits.step"
                     :disabled="disabled"
                     :placeholder="t('generate.basic.height')"
                     center

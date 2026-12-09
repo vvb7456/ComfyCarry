@@ -214,7 +214,13 @@ def api_plugins_install():
     if r is None:
         return _err("no_comfyui", 502)
     if r.status_code not in (200, 201):
-        return _err("install_failed", _safe_upstream_code(r.status_code), code=r.status_code)
+        detail = (r.text or "").strip()[:300]
+        return _err(
+            "install_failed",
+            _safe_upstream_code(r.status_code),
+            _extra={"detail": detail} if detail else None,
+            code=r.status_code,
+        )
     start_err = _start_plugin_queue()
     if start_err is not None:
         return start_err
@@ -375,7 +381,13 @@ def api_plugins_install_git():
     if r is None:
         return _err("no_comfyui", 502)
     if r.status_code not in (200, 201):
-        return _err("install_failed", _safe_upstream_code(r.status_code), code=r.status_code)
+        detail = (r.text or "").strip()[:300]
+        return _err(
+            "install_failed",
+            _safe_upstream_code(r.status_code),
+            _extra={"detail": detail} if detail else None,
+            code=r.status_code,
+        )
     start_err = _start_plugin_queue()
     if start_err is not None:
         return start_err

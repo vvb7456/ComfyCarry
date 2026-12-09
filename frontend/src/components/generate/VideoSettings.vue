@@ -6,6 +6,7 @@ import BaseSelect from '@/components/form/BaseSelect.vue'
 import NumberInput from '@/components/form/NumberInput.vue'
 import RangeField from '@/components/form/RangeField.vue'
 import HelpTip from '@/components/ui/HelpTip.vue'
+import { getResolutionLimits } from '@/config/model-types'
 
 defineOptions({ name: 'VideoSettings' })
 
@@ -26,9 +27,8 @@ const { state, config } = inject(GenerateModelKey)!
 const video = computed(() => state.value.video!)
 const vd = computed(() => config.value.videoDefaults!)
 
-/* ── 像素预算 (W×H): 架构可覆盖 (minimax_h3.maxPixels); 缺省 921600 (Wan 720p) ── */
-const PIXEL_BUDGET = 921600
-const pixelBudget = computed(() => vd.value.maxPixels ?? PIXEL_BUDGET)
+const resLimits = computed(() => getResolutionLimits(config.value))
+const pixelBudget = computed(() => resLimits.value.maxPixels ?? 921600)
 
 /** 哨兵值 — 与图像页 state.resolution 的 'custom' 同构 */
 const RES_FIT = 'ref'
@@ -191,9 +191,9 @@ const durationMarkFormat = (v: number) => `${v}s`
         <div v-if="isCustom" class="custom-size">
           <NumberInput
             :model-value="video.width"
-            :min="vd.divisor"
-            :max="4096"
-            :step="vd.divisor"
+            :min="resLimits.min"
+            :max="resLimits.max"
+            :step="resLimits.step"
             :disabled="disabled"
             :placeholder="t('generate.basic.width')"
             center
@@ -202,9 +202,9 @@ const durationMarkFormat = (v: number) => `${v}s`
           <span class="custom-size__x">×</span>
           <NumberInput
             :model-value="video.height"
-            :min="vd.divisor"
-            :max="4096"
-            :step="vd.divisor"
+            :min="resLimits.min"
+            :max="resLimits.max"
+            :step="resLimits.step"
             :disabled="disabled"
             :placeholder="t('generate.basic.height')"
             center

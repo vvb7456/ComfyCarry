@@ -622,11 +622,12 @@ def enrich_model(
 
 
 def list_models(category: str | None = None) -> list[dict]:
-    sql = _list_select_sql() + " WHERE category != 'auxiliary'"
-    params: tuple[Any, ...] = ()
     if category and category != "all":
-        sql += " AND category = ?"
-        params = (_text(category),)
+        sql = _list_select_sql() + " WHERE category = ?"
+        params: tuple[Any, ...] = (_text(category),)
+    else:
+        sql = _list_select_sql() + " WHERE category != 'auxiliary'"
+        params = ()
     sql += " ORDER BY updated_at DESC, id DESC"
     rows = db.fetch_all(sql, params)
     primary_roots = _primary_roots()
