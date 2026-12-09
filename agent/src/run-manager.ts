@@ -30,7 +30,7 @@ import {
 import {
   BG_TASK_FINISH_CUSTOM_TYPE,
   buildTreeResponse,
-  extractUploadedAttachmentImages,
+  extractUserMessageContent,
   formatAttachmentPromptLines,
   formatTurnContextBlock,
   isImageAttachmentMeta,
@@ -40,7 +40,12 @@ import {
   type BgTaskFinishDetails,
   type SessionStore,
 } from "./session-store.js";
-import { TaskRuntime, type BackgroundTaskRecord } from "./task-runtime.js";
+import { escapeXmlAttr } from "./skills.js";
+import {
+  extractComfyOutputImagePaths,
+  TaskRuntime,
+  type BackgroundTaskRecord,
+} from "./task-runtime.js";
 import { createManagedBashTool } from "./tools/bash-tool.js";
 import { extractFileDiff } from "./tools/file-diff.js";
 import { getToolLabel, resolveActiveToolNames } from "./tools/metadata.js";
@@ -50,10 +55,11 @@ import {
   BASH_MODE_EXTRA_TOOLS,
   describeToolAction,
   getToolCategory,
+  getToolRefreshScopes,
+  isNonIdempotentTool,
   isTakeoverTool,
   requiresConfirmation,
-} from "./tools/permissions.js";
-import { getToolRefreshScopes, isNonIdempotentTool } from "./tools/registry.js";
+} from "./tools/registry.js";
 import { isFailedToolDetails } from "./tools/result.js";
 import {
   isConcreteThinkingLevel,
@@ -71,14 +77,21 @@ import type {
   AgentSseEnvelope,
   AgentThinkingLevel,
   CatalogModel,
+  NavigateTreeAction,
+  PendingConfirmationSnapshot,
+  PendingQuestionSnapshot,
   RunInputAttachment,
   RunInputImage,
-  RunRequestBody,
   RunTurnContext,
+  SerializedImage,
   SessionContextUsage,
   SessionMeta,
   SessionQueuedMessages,
+  SessionRetryInfo,
+  SessionStatus,
   SessionUsageStats,
+  SubmitMessageBody,
+  TakeoverSnapshot,
 } from "./types.js";
 
 const BASH_STRIPPED_ENV_VARS: readonly string[] = [
@@ -108,10 +121,9 @@ const TRANSIENT_INTERACTIVE_EVENTS = new Set<string>([
   "view_refresh",
 ]);
 
-const SSE_KEEPALIVE_INTERVAL_MS = 5_000;
+const SSE_HEARTBEAT_INTERVAL_MS = 10_000;
 const DEFAULT_FINISHED_RUN_RETENTION_MS = 90_000;
 const DEFAULT_LIVE_SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
-const TITLE_SSE_GRACE_MS = 500;
 const PROVIDER_WAIT_LOG_INTERVAL_MS = 30_000;
 const SLOW_TOOL_LOG_MS = 10_000;
 
@@ -122,7 +134,6 @@ const retryLog = getAgentLogger("retry");
 
 interface PendingUiCall {
   callId: string;
-  sessionId: string;
   tool: string;
   args: Record<string, unknown>;
   dispatched: boolean;
@@ -134,7 +145,6 @@ interface PendingUiCall {
 
 interface PendingConfirm {
   callId: string;
-  sessionId: string;
   tool: string;
   label: string;
   category: string;
@@ -145,15 +155,15 @@ interface PendingConfirm {
 
 interface PendingQuestion {
   callId: string;
-  sessionId: string;
   request: AskUserRequest;
   resolve: (answer: AskUserAnswer) => void;
   cleanupAbort?: () => void;
 }
 
-interface SseSubscriber {
+interface SseConnection {
+  id: string;
   res: ServerResponse;
-  keepaliveTimer: NodeJS.Timeout;
+  heartbeatTimer: NodeJS.Timeout;
 }
 
 interface ActiveRun {
@@ -167,7 +177,8 @@ interface ActiveRun {
   seq: number;
   persistedSeq: number;
   events: AgentSseEnvelope[];
-  subscriber: SseSubscriber | null;
+  ownerConnId: string | null;
+  retryInfo?: SessionRetryInfo;
   pendingUiCalls: Map<string, PendingUiCall>;
   pendingConfirmations: Map<string, PendingConfirm>;
   pendingQuestions: Map<string, PendingQuestion>;
@@ -180,12 +191,6 @@ interface ActiveRun {
   assistantTurnStartAt: number | null;
   assistantFirstTokenAt: number | null;
   initialUserDelivered: boolean;
-  isFirstTurn: boolean;
-  initialUserText: string;
-  titleGenStarted: boolean;
-  titlePromise?: Promise<void>;
-  closeSubscribersTimer?: NodeJS.Timeout;
-  closeSubscribers?: () => void;
   cleanupTimer?: NodeJS.Timeout;
   promptError: boolean;
   lastAssistantStopReason: string;
@@ -417,19 +422,51 @@ function estimateTokensFromManager(sm: SessionManager): number {
       estimated += estimateTokens(msg);
     }
     return Math.max(0, Math.round(estimated));
-  } catch {
+  } catch (err) {
+    runLog.debug`token estimation failed error=${clipLogText(err instanceof Error ? err.message : String(err))}`;
     return 0;
   }
 }
 
 interface LiveSessionHandle {
-  sessionId: string;
   session: AgentSession;
   sessionManager: SessionManager;
   mode: AgentMode;
   nativeToolNames: string[];
   modelVision: boolean;
+  stateRef: { mode: AgentMode; vision: boolean; modelName: string };
   lastUsedAt: number;
+}
+
+function serializeConfirmSnapshot(c: PendingConfirm): PendingConfirmationSnapshot {
+  return {
+    call_id: c.callId,
+    tool: c.tool,
+    label: c.label,
+    category: c.category,
+    arguments: c.args,
+    summary: c.summary,
+  };
+}
+
+function serializeQuestionSnapshot(q: PendingQuestion): PendingQuestionSnapshot {
+  return {
+    call_id: q.callId,
+    question: q.request.question,
+    options: q.request.options,
+    multi_select: Boolean(q.request.multi_select),
+    allow_custom: q.request.allow_custom !== false,
+  };
+}
+
+function serializeTakeoverSnapshot(run: ActiveRun): TakeoverSnapshot | null {
+  if (!run.takeoverActive) return null;
+  return {
+    active: true,
+    ...(run.takeoverSummary ? { summary: run.takeoverSummary } : {}),
+    ...(run.takeoverTool ? { tool: run.takeoverTool } : {}),
+    ...(run.takeoverCallId ? { call_id: run.takeoverCallId } : {}),
+  };
 }
 
 function writeSseFrame(res: ServerResponse, envelope: AgentSseEnvelope): void {
@@ -457,7 +494,7 @@ function writeEphemeralSseFrame(
   }
 }
 
-export function initSseResponse(res: ServerResponse): void {
+function initSseResponse(res: ServerResponse): void {
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
@@ -485,50 +522,96 @@ function normalizeImages(images?: RunInputImage[]): ImageContent[] {
   return out;
 }
 
-function extractUserMessageContent(content: unknown): {
-  text: string;
-  images: Array<{
-    data: string;
-    mime_type: string;
-    name?: string;
-    uploaded_filename?: string;
-    size?: number;
-    path?: string;
-  }>;
-} {
-  const textParts: string[] = [];
-  const images: Array<{
-    data: string;
-    mime_type: string;
-    name?: string;
-    uploaded_filename?: string;
-    size?: number;
-    path?: string;
-  }> = [];
-  if (typeof content === "string") {
-    textParts.push(content);
-  } else if (Array.isArray(content)) {
-    for (const part of content) {
-      if (!part || typeof part !== "object") continue;
-      const p = part as Record<string, unknown>;
-      if (p.type === "text" && typeof p.text === "string") {
-        textParts.push(p.text);
-      } else if (p.type === "image" && typeof p.data === "string" && p.data) {
-        const mimeType =
-          typeof p.mimeType === "string" && p.mimeType.trim()
-            ? p.mimeType.trim()
-            : typeof p.mime_type === "string" && p.mime_type.trim()
-              ? p.mime_type.trim()
-              : "image/png";
-        images.push({
-          data: p.data,
-          mime_type: mimeType,
-        });
-      }
-    }
-  }
-  const fromMarkers = extractUploadedAttachmentImages(textParts.join(""));
-  return { text: fromMarkers.text, images: [...images, ...fromMarkers.images] };
+type EditorRestoredImage = SerializedImage;
+
+function buildUserPromptText(
+  text: string,
+  attachments: RunInputAttachment[],
+  turnContext: RunTurnContext | undefined,
+  workspaceRoot: string
+): string {
+  const attachmentBlock = formatAttachmentPromptLines(attachments, workspaceRoot);
+  const turnContextBlock = formatTurnContextBlock(turnContext);
+  const allImageAttachments =
+    attachments.length > 0 && attachments.every((a) => isImageAttachmentMeta(a));
+  const fallbackCaption =
+    attachments.length > 0
+      ? allImageAttachments
+        ? "请查看我上传的图片。"
+        : "请查看我上传的附件。"
+      : "请分析这张图片。";
+  return [text || fallbackCaption, attachmentBlock, turnContextBlock]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function buildRestoredAttachmentImage(att: RunInputAttachment): EditorRestoredImage {
+  const previewUrl = `/api/agent/attachments/${encodeURIComponent(att.filename)}`;
+  return {
+    data: previewUrl,
+    mime_type: att.mime_type || "application/octet-stream",
+    name: att.name || att.filename,
+    uploaded_filename: att.filename,
+    preview_url: previewUrl,
+    ...(att.size !== undefined ? { size: att.size } : {}),
+    ...(att.path ? { path: att.path } : {}),
+  };
+}
+
+function buildRestoredMessageImage(img: SerializedImage): EditorRestoredImage {
+  const isUploaded = img.data.startsWith("/api/agent/attachments/");
+  const uploadedFilename =
+    img.uploaded_filename ||
+    (isUploaded ? decodeURIComponent(img.data.slice("/api/agent/attachments/".length)) : undefined);
+  return {
+    data: img.data,
+    mime_type: img.mime_type,
+    ...(img.name ? { name: img.name } : {}),
+    ...(img.size !== undefined ? { size: img.size } : {}),
+    ...(img.path ? { path: img.path } : {}),
+    ...(uploadedFilename
+      ? { uploaded_filename: uploadedFilename, preview_url: img.data }
+      : img.data.startsWith("/")
+        ? { preview_url: img.data }
+        : {}),
+  };
+}
+
+function createActiveRun(opts: {
+  sessionId: string;
+  provider: string;
+  model: string;
+  initialUserDelivered: boolean;
+  ownerConnId?: string | null;
+}): ActiveRun {
+  return {
+    runId: crypto.randomUUID(),
+    sessionId: opts.sessionId,
+    startedAt: Date.now(),
+    provider: opts.provider,
+    model: opts.model,
+    providerReqStartAt: null,
+    seq: 0,
+    persistedSeq: 0,
+    events: [],
+    ownerConnId: opts.ownerConnId ?? null,
+    pendingUiCalls: new Map(),
+    pendingConfirmations: new Map(),
+    pendingQuestions: new Map(),
+    toolStartTimes: new Map(),
+    toolCallArgs: new Map(),
+    takeoverActive: false,
+    takeoverSummary: "",
+    takeoverTool: "",
+    takeoverCallId: "",
+    assistantTurnStartAt: null,
+    assistantFirstTokenAt: null,
+    initialUserDelivered: opts.initialUserDelivered,
+    promptError: false,
+    lastAssistantStopReason: "",
+    aborted: false,
+    finished: false,
+  };
 }
 
 interface QueuedItemRecord {
@@ -538,6 +621,13 @@ interface QueuedItemRecord {
   effectiveText: string;
   images: ImageContent[];
   attachments: RunInputAttachment[];
+}
+
+interface TaskFinishCustomMessage {
+  customType: string;
+  content: string;
+  display: boolean;
+  details: BgTaskFinishDetails;
 }
 
 export class RunManager {
@@ -550,6 +640,10 @@ export class RunManager {
 
   private readonly liveSessions = new Map<string, LiveSessionHandle>();
   private readonly pendingSessionOps = new Set<string>();
+  private readonly pendingWakeupsBySession = new Map<string, TaskFinishCustomMessage[]>();
+  private readonly drainingWakeups = new Set<string>();
+  private readonly disposedSessions = new Set<string>();
+  private readonly compactingSessions = new Set<string>();
   private readonly runs = new Map<string, ActiveRun>();
   private readonly uiCallToSession = new Map<string, string>();
   private readonly confirmCallToSession = new Map<string, string>();
@@ -559,7 +653,7 @@ export class RunManager {
   private readonly shadowQueues = new Map<string, QueuedItemRecord[]>();
   private readonly rebuildingQueueSessions = new Set<string>();
   private queueItemSeq = 0;
-  private readonly globalEventClients = new Set<{ res: ServerResponse; hb: ReturnType<typeof setInterval> }>();
+  private readonly connections = new Map<string, SseConnection>();
   private idleSweepTimer?: NodeJS.Timeout;
 
   constructor(
@@ -584,50 +678,112 @@ export class RunManager {
     this.startIdleSessionSweep();
   }
 
-  subscribeGlobalEvents(res: ServerResponse): void {
-    res.writeHead(200, {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    });
-    res.write(": connected\n\n");
-    const hb = setInterval(() => {
-      if (!res.writableEnded && !res.destroyed) {
-        try {
-          res.write(": ping\n\n");
-        } catch {
-          // cleaned up on close
+  private getLiveConnection(connId: string | null | undefined): SseConnection | null {
+    if (!connId) return null;
+    const conn = this.connections.get(connId);
+    if (!conn || conn.res.writableEnded || conn.res.destroyed) {
+      return null;
+    }
+    return conn;
+  }
+
+  private getOwnerConnection(run: ActiveRun): SseConnection | null {
+    return this.getLiveConnection(run.ownerConnId);
+  }
+
+  private releaseConnection(conn: SseConnection): void {
+    clearInterval(conn.heartbeatTimer);
+    if (this.connections.get(conn.id) !== conn) return;
+    this.connections.delete(conn.id);
+    for (const run of this.runs.values()) {
+      if (run.ownerConnId === conn.id) {
+        run.ownerConnId = null;
+        if (!run.finished) {
+          this.startDisconnectGraceForPendingUi(run);
         }
       }
-    }, 25_000);
-    hb.unref?.();
-    const entry = { res, hb };
-    this.globalEventClients.add(entry);
-    const cleanup = () => {
-      clearInterval(hb);
-      this.globalEventClients.delete(entry);
+    }
+  }
+
+  subscribeEventsStream(res: ServerResponse): SseConnection {
+    initSseResponse(res);
+    const id = `conn_${crypto.randomUUID()}`;
+    const conn: SseConnection = {
+      id,
+      res,
+      heartbeatTimer: setInterval(() => {
+        if (res.writableEnded || res.destroyed) {
+          this.releaseConnection(conn);
+          return;
+        }
+        try {
+          writeEphemeralSseFrame(res, "heartbeat", { ts: Date.now() });
+        } catch {
+          this.releaseConnection(conn);
+          try {
+            res.destroy();
+          } catch {
+            // ignore
+          }
+        }
+      }, SSE_HEARTBEAT_INTERVAL_MS),
     };
+    conn.heartbeatTimer.unref?.();
+    this.connections.set(id, conn);
+
+    const activeSessions: string[] = [];
+    for (const [sid, run] of this.runs.entries()) {
+      if (!run.finished) activeSessions.push(sid);
+    }
+    writeEphemeralSseFrame(res, "connected", {
+      conn_id: id,
+      active_sessions: activeSessions,
+      compacting_sessions: Array.from(this.compactingSessions),
+    });
+
+    const cleanup = () => this.releaseConnection(conn);
     res.on("close", cleanup);
     res.on("error", cleanup);
+    return conn;
   }
 
   private broadcastGlobalEvent(event: string, data: Record<string, unknown>): void {
-    if (this.globalEventClients.size === 0) return;
+    if (this.connections.size === 0) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const entry of Array.from(this.globalEventClients)) {
-      if (entry.res.writableEnded || entry.res.destroyed) {
-        clearInterval(entry.hb);
-        this.globalEventClients.delete(entry);
+    for (const conn of Array.from(this.connections.values())) {
+      if (conn.res.writableEnded || conn.res.destroyed) {
+        this.releaseConnection(conn);
         continue;
       }
       try {
-        entry.res.write(frame);
+        conn.res.write(frame);
       } catch {
-        clearInterval(entry.hb);
-        this.globalEventClients.delete(entry);
+        this.releaseConnection(conn);
       }
     }
+  }
+
+  getSessionStatus(sessionId: string): SessionStatus {
+    if (this.compactingSessions.has(sessionId)) return "compacting";
+    if (this.isSessionRunning(sessionId)) return "running";
+    return "idle";
+  }
+
+  isSessionCompacting(sessionId: string): boolean {
+    if (this.compactingSessions.has(sessionId)) return true;
+    const live = this.liveSessions.get(sessionId);
+    return Boolean(live?.session.isCompacting);
+  }
+
+  private emitSessionStatus(sessionId: string): void {
+    const status = this.getSessionStatus(sessionId);
+    const run = this.runs.get(sessionId);
+    this.broadcastGlobalEvent("session_status", {
+      session_id: sessionId,
+      status,
+      ...(status === "running" && run ? { run_id: run.runId } : {}),
+      ...(status === "running" && run?.retryInfo ? { retry: run.retryInfo } : {}),
+    });
   }
 
   private handleTaskStarted(task: BackgroundTaskRecord): void {
@@ -646,10 +802,6 @@ export class RunManager {
       summary: task.summary,
     };
 
-    const activeRun = this.runs.get(task.session_id);
-    if (activeRun && !activeRun.finished) {
-      this.emitEvent(activeRun, "task_start", startPayload);
-    }
     this.broadcastGlobalEvent("task_start", startPayload);
   }
 
@@ -663,7 +815,12 @@ export class RunManager {
     return this.taskRuntime.getLiveTaskStatus(taskId);
   }
 
-  async cancelBackgroundTask(taskId: string): Promise<{ ok: boolean; error?: string; task?: BackgroundTaskRecord }> {
+  async cancelBackgroundTask(taskId: string): Promise<{
+    ok: boolean;
+    status?: number;
+    error?: string;
+    task?: BackgroundTaskRecord;
+  }> {
     return this.taskRuntime.cancelTask(taskId);
   }
 
@@ -711,16 +868,7 @@ export class RunManager {
 
     if (task.kind === "generation" && typeof res === "object") {
       const rec = res as Record<string, unknown>;
-      const imgs = Array.isArray(rec.images) ? (rec.images as Array<Record<string, unknown>>) : [];
-      const names = imgs
-        .map((i) => {
-          if (!i || typeof i !== "object") return "";
-          const filename = String(i.filename || "").trim();
-          if (!filename) return "";
-          const sub = String(i.subfolder || "").trim().replace(/^\/+|\/+$/g, "");
-          return sub && !filename.includes("/") ? `${sub}/${filename}` : filename;
-        })
-        .filter(Boolean);
+      const names = extractComfyOutputImagePaths(rec.images);
       const parts: string[] = [];
       if (names.length > 0) {
         const shown = names.slice(0, 5).join(", ");
@@ -758,25 +906,11 @@ export class RunManager {
     return undefined;
   }
 
-  private escapeXmlAttr(value: string): string {
-    return value
-      .replace(/&/g, "&amp;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&apos;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-  }
-
-  private buildTaskFinishCustomMessage(task: BackgroundTaskRecord): {
-    customType: string;
-    content: string;
-    display: boolean;
-    details: BgTaskFinishDetails;
-  } {
+  private buildTaskFinishCustomMessage(task: BackgroundTaskRecord): TaskFinishCustomMessage {
     const digest = this.formatWakeupDigest(task);
     const sec = task.duration_ms !== undefined ? `${(task.duration_ms / 1000).toFixed(1)}s` : "";
     const content = [
-      `<task-notification task_id="${this.escapeXmlAttr(task.id)}" label="${this.escapeXmlAttr(task.label)}" status="${this.escapeXmlAttr(task.status)}"${sec ? ` elapsed="${this.escapeXmlAttr(sec)}"` : ""}>`,
+      `<task-notification task_id="${escapeXmlAttr(task.id)}" label="${escapeXmlAttr(task.label)}" status="${escapeXmlAttr(task.status)}"${sec ? ` elapsed="${escapeXmlAttr(sec)}"` : ""}>`,
       "System event (not a user message).",
       `Summary: ${task.summary}`,
       ...(digest ? [`Details: ${digest}`] : []),
@@ -822,10 +956,6 @@ export class RunManager {
       ...(resultPreview !== undefined ? { result: resultPreview } : {}),
     };
 
-    const activeRun = this.runs.get(task.session_id);
-    if (activeRun && !activeRun.finished) {
-      this.emitEvent(activeRun, "task_finish", finishPayload);
-    }
     this.broadcastGlobalEvent("task_finish", finishPayload);
 
     if (task.status === "cancelled" || task.status === "lost") {
@@ -833,62 +963,134 @@ export class RunManager {
     }
 
     const customMsg = this.buildTaskFinishCustomMessage(task);
-    void this.deliverTaskFinishNotification(task.session_id, customMsg);
+    this.enqueuePendingWakeup(task.session_id, customMsg);
+    void this.drainPendingWakeups(task.session_id).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      runLog.warning`task wakeup delivery failed session=${shortSessionId(task.session_id)} task=${task.id} error=${clipLogText(msg)}`;
+    });
   }
 
-  private async deliverTaskFinishNotification(
-    sessionId: string,
-    customMsg: {
-      customType: string;
-      content: string;
-      display: boolean;
-      details: BgTaskFinishDetails;
-    },
-    retriesLeft = 10
-  ): Promise<void> {
-    if (!this.store.getMeta(sessionId)) return;
+  private enqueuePendingWakeup(sessionId: string, customMsg: TaskFinishCustomMessage): void {
+    if (this.disposedSessions.has(sessionId) || !this.store.getMeta(sessionId)) return;
+    const queue = this.pendingWakeupsBySession.get(sessionId) ?? [];
+    const taskId = customMsg.details.task_id;
+    const existingIdx = queue.findIndex((item) => item.details.task_id === taskId);
+    if (existingIdx >= 0) {
+      queue[existingIdx] = customMsg;
+    } else {
+      queue.push(customMsg);
+    }
+    this.pendingWakeupsBySession.set(sessionId, queue);
+  }
 
-    if (this.pendingSessionOps.has(sessionId)) {
-      if (retriesLeft > 0) {
-        const timer = setTimeout(() => {
-          void this.deliverTaskFinishNotification(sessionId, customMsg, retriesLeft - 1);
-        }, 50);
-        timer.unref?.();
-      }
+  private releaseSessionOp(sessionId: string): void {
+    this.pendingSessionOps.delete(sessionId);
+    this.scheduleDrainPendingWakeups(sessionId);
+  }
+
+  private scheduleDrainPendingWakeups(sessionId: string): void {
+    const queue = this.pendingWakeupsBySession.get(sessionId);
+    if (!queue || queue.length === 0) return;
+    queueMicrotask(() => {
+      void this.drainPendingWakeups(sessionId).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        runLog.warning`drainPendingWakeups failed session=${shortSessionId(sessionId)} error=${clipLogText(msg)}`;
+      });
+    });
+  }
+
+  private async drainPendingWakeups(sessionId: string): Promise<void> {
+    if (this.drainingWakeups.has(sessionId)) return;
+    if (this.pendingSessionOps.has(sessionId)) return;
+    if (this.disposedSessions.has(sessionId) || !this.store.getMeta(sessionId)) {
+      this.pendingWakeupsBySession.delete(sessionId);
       return;
     }
+    const initialQueue = this.pendingWakeupsBySession.get(sessionId);
+    if (!initialQueue || initialQueue.length === 0) return;
 
-    if (this.isSessionRunning(sessionId)) {
-      const live = this.liveSessions.get(sessionId);
-      if (live) {
-        // Use steer (inner-loop queue) so completed background tasks inject immediately before
-        // the next LLM call instead of stalling behind ongoing tool loops in followUp.
-        runLog.info`task notification queued session=${shortSessionId(sessionId)} task=${customMsg.details.task_id} via=steer`;
-        await live.session.sendCustomMessage(customMsg, {
-          triggerTurn: true,
-          deliverAs: "steer",
-        });
+    this.drainingWakeups.add(sessionId);
+    try {
+      while (true) {
+        if (this.disposedSessions.has(sessionId) || !this.store.getMeta(sessionId)) {
+          this.pendingWakeupsBySession.delete(sessionId);
+          return;
+        }
+        if (this.pendingSessionOps.has(sessionId)) {
+          return;
+        }
+        const currentQueue = this.pendingWakeupsBySession.get(sessionId);
+        if (!currentQueue || currentQueue.length === 0) {
+          this.pendingWakeupsBySession.delete(sessionId);
+          return;
+        }
+
+        if (this.compactingSessions.has(sessionId)) {
+          return;
+        }
+        if (this.isSessionRunning(sessionId)) {
+          const activeRun = this.runs.get(sessionId);
+          const live = this.liveSessions.get(sessionId);
+          if (!live || !activeRun || activeRun.aborted) return;
+          // If the run has not entered streaming yet (or is in post-stream teardown),
+          // wait for agent_start or finalizeRun to re-trigger draining.
+          if (live.session.isStreaming === false) {
+            return;
+          }
+          const nextMsg = currentQueue.shift()!;
+          if (currentQueue.length === 0) {
+            this.pendingWakeupsBySession.delete(sessionId);
+          }
+          runLog.info`task notification queued session=${shortSessionId(sessionId)} task=${nextMsg.details.task_id} via=steer`;
+          try {
+            await live.session.sendCustomMessage(nextMsg, {
+              triggerTurn: true,
+              deliverAs: "steer",
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            runLog.warning`failed to steer task notification session=${shortSessionId(sessionId)} task=${nextMsg.details.task_id} error=${clipLogText(msg)}`;
+          }
+          continue;
+        }
+
+        const nextMsg = currentQueue.shift()!;
+        if (currentQueue.length === 0) {
+          this.pendingWakeupsBySession.delete(sessionId);
+        }
+        runLog.info`task notification wakeup session=${shortSessionId(sessionId)} task=${nextMsg.details.task_id}`;
+        await this.startBackgroundRun(sessionId, nextMsg);
+        if (this.isSessionRunning(sessionId) || this.pendingSessionOps.has(sessionId)) {
+          return;
+        }
       }
-      return;
+    } finally {
+      this.drainingWakeups.delete(sessionId);
+      const remaining = this.pendingWakeupsBySession.get(sessionId);
+      const activeRun = this.runs.get(sessionId);
+      if (
+        remaining &&
+        remaining.length > 0 &&
+        !this.pendingSessionOps.has(sessionId) &&
+        !this.compactingSessions.has(sessionId) &&
+        !this.disposedSessions.has(sessionId) &&
+        (!this.isSessionRunning(sessionId) ||
+          (!activeRun?.aborted && this.liveSessions.get(sessionId)?.session.isStreaming !== false))
+      ) {
+        this.scheduleDrainPendingWakeups(sessionId);
+      }
     }
-
-    runLog.info`task notification wakeup session=${shortSessionId(sessionId)} task=${customMsg.details.task_id}`;
-    await this.startBackgroundRun(sessionId, customMsg);
   }
 
   private async startBackgroundRun(
     sessionId: string,
-    customMsg: {
-      customType: string;
-      content: string;
-      display: boolean;
-      details: BgTaskFinishDetails;
-    }
+    customMsg: TaskFinishCustomMessage
   ): Promise<void> {
+    if (this.disposedSessions.has(sessionId)) return;
     const meta = this.store.getMeta(sessionId);
     if (!meta) return;
     if (this.isSessionRunning(sessionId) || this.pendingSessionOps.has(sessionId)) {
-      await this.deliverTaskFinishNotification(sessionId, customMsg);
+      this.enqueuePendingWakeup(sessionId, customMsg);
       return;
     }
     const cfg = this.catalog.getConfig();
@@ -902,52 +1104,28 @@ export class RunManager {
     let run: ActiveRun;
     try {
       ensured = await this.ensureLiveSession(sessionId, mode, provider, model, thinking);
-      if ("error" in ensured) return;
+      if ("error" in ensured) {
+        runLog.warning`wakeup ensureLiveSession failed session=${shortSessionId(sessionId)} error=${clipLogText(ensured.error)}`;
+        return;
+      }
+      if (this.disposedSessions.has(sessionId) || !this.store.getMeta(sessionId)) {
+        this.disposeLiveHandle(sessionId, ensured.handle);
+        return;
+      }
       const effectiveThinking = ensured.thinking;
       const effectiveProvider = ensured.resolvedMeta.provider || ensured.handle.session.model?.provider || provider;
       const effectiveModel = ensured.resolvedMeta.id || ensured.handle.session.model?.id || model;
 
-      const prevRun = this.runs.get(sessionId);
-      if (prevRun) {
-        if (prevRun.cleanupTimer) {
-          clearTimeout(prevRun.cleanupTimer);
-          prevRun.cleanupTimer = undefined;
-        }
-        prevRun.closeSubscribers?.();
-      }
+      this.disposePreviousRun(sessionId);
 
-      run = {
-        runId: crypto.randomUUID(),
+      run = createActiveRun({
         sessionId,
-        startedAt: Date.now(),
         provider: effectiveProvider,
         model: effectiveModel,
-        providerReqStartAt: null,
-        seq: 0,
-        persistedSeq: 0,
-        events: [],
-        subscriber: null,
-        pendingUiCalls: new Map(),
-        pendingConfirmations: new Map(),
-        pendingQuestions: new Map(),
-        toolStartTimes: new Map(),
-        toolCallArgs: new Map(),
-        takeoverActive: false,
-        takeoverSummary: "",
-        takeoverTool: "",
-        takeoverCallId: "",
-        assistantTurnStartAt: null,
-        assistantFirstTokenAt: null,
         initialUserDelivered: true,
-        isFirstTurn: false,
-        initialUserText: "",
-        titleGenStarted: true,
-        promptError: false,
-        lastAssistantStopReason: "",
-        aborted: false,
-        finished: false,
-      };
+      });
       this.runs.set(sessionId, run);
+      this.emitSessionStatus(sessionId);
       this.emitEvent(run, "run_start", {
         mode,
         provider: effectiveProvider,
@@ -961,7 +1139,7 @@ export class RunManager {
         run_id: run.runId,
       });
     } finally {
-      this.pendingSessionOps.delete(sessionId);
+      this.releaseSessionOp(sessionId);
     }
 
     const session = ensured.handle.session;
@@ -986,7 +1164,10 @@ export class RunManager {
         unsub();
         this.finalizeRun(run, session, sm);
       }
-    })();
+    })().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      runLog.warning`wakeup run lifecycle error session=${shortSessionId(sessionId)} error=${clipLogText(msg)}`;
+    });
   }
 
   private get liveSessionIdleTtlMs(): number {
@@ -1015,12 +1196,7 @@ export class RunManager {
       if (now - handle.lastUsedAt < ttl) continue;
       if (this.isSessionRunning(sessionId) || this.pendingSessionOps.has(sessionId)) continue;
       if (handle.session.isCompacting) continue;
-      try {
-        handle.session.dispose();
-      } catch {
-        // ignore
-      }
-      this.liveSessions.delete(sessionId);
+      this.disposeLiveHandle(sessionId, handle);
       evicted += 1;
     }
     return evicted;
@@ -1047,16 +1223,53 @@ export class RunManager {
     return count;
   }
 
-  private hasLiveSubscriber(run: ActiveRun): boolean {
-    const sub = run.subscriber;
-    return Boolean(sub && !sub.res.writableEnded && !sub.res.destroyed);
+  private disposePreviousRun(sessionId: string): void {
+    const prevRun = this.runs.get(sessionId);
+    if (!prevRun) return;
+    if (prevRun.cleanupTimer) {
+      clearTimeout(prevRun.cleanupTimer);
+      prevRun.cleanupTimer = undefined;
+    }
+    prevRun.ownerConnId = null;
   }
 
-  private releaseSubscriber(run: ActiveRun, sub: SseSubscriber): void {
-    clearInterval(sub.keepaliveTimer);
-    if (run.subscriber === sub) {
-      run.subscriber = null;
+  private clearPendingInteractions(run: ActiveRun, reason: string): void {
+    for (const callId of Array.from(run.pendingUiCalls.keys())) {
+      this.settleUiCallError(run, callId, reason);
     }
+    const clearedConfirms: string[] = [];
+    for (const [callId, pending] of run.pendingConfirmations) {
+      this.confirmCallToSession.delete(callId);
+      clearedConfirms.push(callId);
+      pending.resolve({ decision: "deny", reason });
+    }
+    run.pendingConfirmations.clear();
+    if (clearedConfirms.length > 0) {
+      this.broadcastGlobalEvent("interaction_resolved", {
+        session_id: run.sessionId,
+        kind: "confirm",
+        call_ids: clearedConfirms,
+        reason,
+      });
+    }
+    const clearedQuestions: string[] = [];
+    for (const [callId, pending] of Array.from(run.pendingQuestions.entries())) {
+      clearedQuestions.push(callId);
+      pending.resolve({ cancelled: true, selected: [] });
+    }
+    run.pendingQuestions.clear();
+    if (clearedQuestions.length > 0) {
+      this.broadcastGlobalEvent("interaction_resolved", {
+        session_id: run.sessionId,
+        kind: "question",
+        call_ids: clearedQuestions,
+        reason,
+      });
+    }
+  }
+
+  private hasOwnerConnection(run: ActiveRun): boolean {
+    return this.getOwnerConnection(run) !== null;
   }
 
   private emitEvent(run: ActiveRun, event: string, data: Record<string, unknown>): AgentSseEnvelope {
@@ -1070,8 +1283,9 @@ export class RunManager {
     if (run.events.length > 2000) {
       run.events.splice(0, run.events.length - 1500);
     }
-    if (this.hasLiveSubscriber(run) && run.subscriber) {
-      writeSseFrame(run.subscriber.res, envelope);
+    const owner = this.getOwnerConnection(run);
+    if (owner) {
+      writeSseFrame(owner.res, envelope);
     }
     return envelope;
   }
@@ -1090,120 +1304,143 @@ export class RunManager {
     });
   }
 
-  private replayMissedEvents(run: ActiveRun, res: ServerResponse, afterSeq: number): void {
+  private replayMissedEvents(run: ActiveRun, res: ServerResponse, afterSeq: number): boolean {
+    if (afterSeq > 0 && run.events.length > 0 && afterSeq < run.events[0].seq - 1) {
+      return true;
+    }
     // Replay missed non-transient events; active interactive state is re-emitted once below from live state.
     for (const ev of run.events) {
       if (ev.seq <= afterSeq) continue;
       if (TRANSIENT_INTERACTIVE_EVENTS.has(ev.event)) continue;
       writeSseFrame(res, ev);
     }
+    return false;
   }
 
-  private attachSubscriber(run: ActiveRun, res: ServerResponse, afterSeq: number): SseSubscriber {
-    initSseResponse(res);
-    this.replayMissedEvents(run, res, afterSeq);
-
-    const handleDisconnect = (sub: SseSubscriber) => {
-      const wasActive = run.subscriber === sub;
-      this.releaseSubscriber(run, sub);
-      if (wasActive && !run.finished && !this.hasLiveSubscriber(run)) {
-        this.startDisconnectGraceForPendingUi(run);
+  private flushLiveInteractiveState(run: ActiveRun, res: ServerResponse): void {
+    if (run.finished) return;
+    for (const pending of Array.from(run.pendingUiCalls.values())) {
+      if (pending.graceTimer) {
+        clearTimeout(pending.graceTimer);
+        pending.graceTimer = undefined;
       }
-    };
-
-    const sub: SseSubscriber = {
-      res,
-      keepaliveTimer: setInterval(() => {
-        if (res.writableEnded || res.destroyed) {
-          handleDisconnect(sub);
-          return;
-        }
-        try {
-          res.write(": keepalive\n\n");
-        } catch {
-          handleDisconnect(sub);
-          try {
-            res.destroy();
-          } catch {
-            // ignore
-          }
-        }
-      }, SSE_KEEPALIVE_INTERVAL_MS),
-    };
-    sub.keepaliveTimer.unref();
-
-    run.subscriber = sub;
-
-    if (!run.finished) {
-      for (const pending of Array.from(run.pendingUiCalls.values())) {
-        if (pending.graceTimer) {
-          clearTimeout(pending.graceTimer);
-          pending.graceTimer = undefined;
-        }
-        if (pending.dispatched && isNonIdempotentTool(pending.tool)) {
-          this.settleUiCallError(
-            run,
-            pending.callId,
-            "Browser disconnected before confirming submission; check generation queue or history first"
-          );
-          continue;
-        }
-        pending.dispatched = true;
-        writeEphemeralSseFrame(res, "ui_tool_call", {
-          call_id: pending.callId,
-          tool: pending.tool,
-          args: pending.args,
-          session_id: run.sessionId,
-          run_id: run.runId,
-        });
+      if (pending.dispatched && isNonIdempotentTool(pending.tool)) {
+        this.settleUiCallError(
+          run,
+          pending.callId,
+          "Browser disconnected before confirming submission; check generation queue or history first"
+        );
+        continue;
       }
-      for (const c of run.pendingConfirmations.values()) {
-        writeEphemeralSseFrame(res, "confirm_request", {
-          call_id: c.callId,
-          tool: c.tool,
-          label: c.label,
-          category: c.category,
-          arguments: c.args,
-          summary: c.summary,
-          session_id: run.sessionId,
-          run_id: run.runId,
-        });
-      }
-      for (const q of run.pendingQuestions.values()) {
-        writeEphemeralSseFrame(res, "question_request", {
-          call_id: q.callId,
-          question: q.request.question,
-          options: q.request.options,
-          multi_select: Boolean(q.request.multi_select),
-          allow_custom: q.request.allow_custom !== false,
-          session_id: run.sessionId,
-          run_id: run.runId,
-        });
-      }
-      if (run.takeoverActive) {
-        writeEphemeralSseFrame(res, "takeover_state", {
-          active: true,
-          ...(run.takeoverSummary ? { summary: run.takeoverSummary } : {}),
-          ...(run.takeoverTool ? { tool: run.takeoverTool } : {}),
-          ...(run.takeoverCallId ? { call_id: run.takeoverCallId } : {}),
-          session_id: run.sessionId,
-          run_id: run.runId,
-        });
-      }
+      pending.dispatched = true;
+      writeEphemeralSseFrame(res, "ui_tool_call", {
+        call_id: pending.callId,
+        tool: pending.tool,
+        args: pending.args,
+        session_id: run.sessionId,
+        run_id: run.runId,
+      });
     }
+    for (const c of run.pendingConfirmations.values()) {
+      writeEphemeralSseFrame(res, "confirm_request", {
+        ...serializeConfirmSnapshot(c),
+        session_id: run.sessionId,
+        run_id: run.runId,
+      });
+    }
+    for (const q of run.pendingQuestions.values()) {
+      writeEphemeralSseFrame(res, "question_request", {
+        ...serializeQuestionSnapshot(q),
+        session_id: run.sessionId,
+        run_id: run.runId,
+      });
+    }
+    const takeover = serializeTakeoverSnapshot(run);
+    if (takeover) {
+      writeEphemeralSseFrame(res, "takeover_state", {
+        ...takeover,
+        session_id: run.sessionId,
+        run_id: run.runId,
+      });
+    }
+  }
 
-    res.on("close", () => {
-      handleDisconnect(sub);
-    });
-
-    return sub;
+  attachSession(
+    sessionId: string,
+    connId: string,
+    afterSeq = 0
+  ): {
+    ok: boolean;
+    status: number;
+    code?: string;
+    error?: string;
+    session_status?: SessionStatus;
+    attached?: boolean;
+    run_id?: string;
+    last_seq?: number;
+    resync_required?: boolean;
+  } {
+    const conn = this.getLiveConnection((connId || "").trim());
+    if (!conn) {
+      return {
+        ok: false,
+        status: 400,
+        code: "invalid_connection",
+        error: "事件连接未就绪或已断开，请重连后重试",
+      };
+    }
+    if (!this.store.getMeta(sessionId)) {
+      return { ok: false, status: 404, error: "会话不存在" };
+    }
+    const run = this.runs.get(sessionId);
+    if (!run) {
+      return {
+        ok: true,
+        status: 200,
+        session_status: this.getSessionStatus(sessionId),
+        attached: false,
+        last_seq: 0,
+      };
+    }
+    if (run.finished) {
+      const resyncRequired = afterSeq < run.seq ? this.replayMissedEvents(run, conn.res, afterSeq) : false;
+      return {
+        ok: true,
+        status: 200,
+        session_status: this.getSessionStatus(sessionId),
+        attached: false,
+        run_id: run.runId,
+        last_seq: run.seq,
+        ...(resyncRequired ? { resync_required: true } : {}),
+      };
+    }
+    if (run.ownerConnId && run.ownerConnId !== conn.id && this.getLiveConnection(run.ownerConnId)) {
+      return {
+        ok: false,
+        status: 409,
+        code: "session_in_use",
+        error: "该会话正在其他窗口运行中",
+      };
+    }
+    run.ownerConnId = conn.id;
+    const resyncRequired = this.replayMissedEvents(run, conn.res, afterSeq);
+    this.flushLiveInteractiveState(run, conn.res);
+    return {
+      ok: true,
+      status: 200,
+      session_status: "running",
+      attached: true,
+      run_id: run.runId,
+      last_seq: run.seq,
+      ...(resyncRequired ? { resync_required: true } : {}),
+    };
   }
 
   private startDisconnectGraceForPendingUi(run: ActiveRun): void {
     for (const pending of run.pendingUiCalls.values()) {
       if (pending.graceTimer) continue;
       pending.graceTimer = setTimeout(() => {
-        if (this.hasLiveSubscriber(run)) return;
+        if (this.hasOwnerConnection(run)) return;
         this.settleUiCallError(run, pending.callId, "Browser is not connected");
       }, this.env.uiReconnectGraceMs);
       pending.graceTimer.unref();
@@ -1253,10 +1490,9 @@ export class RunManager {
       }, this.env.uiToolTimeoutMs);
       timeoutTimer.unref();
 
-      const dispatched = this.hasLiveSubscriber(run);
+      const dispatched = this.hasOwnerConnection(run);
       const pending: PendingUiCall = {
         callId,
-        sessionId,
         tool: toolName,
         args,
         dispatched,
@@ -1346,6 +1582,12 @@ export class RunManager {
     }
 
     pending.resolve({ decision, reason: payload.reason });
+    this.broadcastGlobalEvent("interaction_resolved", {
+      session_id: run.sessionId,
+      kind: "confirm",
+      call_ids: [callId, ...autoAllowedCallIds],
+      decision: allowAlways ? "allow_always" : decision,
+    });
     return {
       ok: true,
       status: 200,
@@ -1378,7 +1620,6 @@ export class RunManager {
 
       const pending: PendingQuestion = {
         callId,
-        sessionId,
         request,
         resolve: settle,
       };
@@ -1427,6 +1668,12 @@ export class RunManager {
       selected,
       ...(customText ? { custom_text: customText } : {}),
     });
+    this.broadcastGlobalEvent("interaction_resolved", {
+      session_id: run.sessionId,
+      kind: "question",
+      call_ids: [callId],
+      cancelled: Boolean(payload.cancelled),
+    });
     return { ok: true, status: 200 };
   }
 
@@ -1440,6 +1687,9 @@ export class RunManager {
     | { handle: LiveSessionHandle; modelVision: boolean; resolvedMeta: CatalogModel; thinking: AgentThinkingLevel }
     | { error: string; status: number }
   > {
+    if (this.disposedSessions.has(sessionId) || !this.store.getMeta(sessionId)) {
+      return { error: "会话不存在", status: 404 };
+    }
     const resolved = this.catalog.resolveModel(providerId, modelId);
     if ("error" in resolved) {
       return { error: resolved.error, status: 400 };
@@ -1481,7 +1731,8 @@ export class RunManager {
         (callId, toolName, args, signal) =>
           this.dispatchUiTool(sessionId, callId, toolName, args, signal),
         (callId, req, signal) => this.dispatchQuestion(sessionId, callId, req, signal),
-        taskCtx
+        taskCtx,
+        this.env.maxToolOutputChars
       );
       const allCustomTools = [...nativeTools, ...uiTools];
       const nativeToolNames = allCustomTools.map((t) => t.name);
@@ -1532,33 +1783,32 @@ export class RunManager {
         customTools: [...allCustomTools, managedBashTool, writeDiffTool],
       });
 
+      if (this.disposedSessions.has(sessionId) || !this.store.getMeta(sessionId)) {
+        try {
+          session.dispose();
+        } catch {
+          // ignore
+        }
+        return { error: "会话不存在", status: 404 };
+      }
+
       handle = {
-        sessionId,
         session,
         sessionManager: sm,
         mode,
         nativeToolNames,
         modelVision: resolved.meta.vision,
+        stateRef,
         lastUsedAt: Date.now(),
       };
 
-      // Bind dynamic stateRef onto handle via closure sync
-      const origHandle = handle;
-      Object.defineProperty(origHandle, "_stateRef", { value: stateRef, enumerable: false });
-      this.liveSessions.set(sessionId, origHandle);
-      this.applyActiveMode(origHandle, mode);
+      this.liveSessions.set(sessionId, handle);
+      this.applyActiveMode(handle, mode);
     } else {
       handle.lastUsedAt = Date.now();
       handle.modelVision = resolved.meta.vision;
-      const stateRef = (
-        handle as unknown as {
-          _stateRef?: { mode: AgentMode; vision: boolean; modelName: string };
-        }
-      )._stateRef;
-      if (stateRef) {
-        stateRef.vision = Boolean(resolved.meta.vision);
-        stateRef.modelName = resolved.meta.name || resolved.meta.id;
-      }
+      handle.stateRef.vision = Boolean(resolved.meta.vision);
+      handle.stateRef.modelName = resolved.meta.name || resolved.meta.id;
       this.applyActiveMode(handle, mode);
       handle.session.setAutoCompactionEnabled(this.catalog.getConfig().auto_compaction !== false);
       const curModel = handle.session.model as (Model<Api> & { thinkingLevelMap?: unknown }) | undefined;
@@ -1577,11 +1827,15 @@ export class RunManager {
       if (modelChanged) {
         try {
           await handle.session.setModel(nextModel);
-        } catch {
+        } catch (err) {
+          runLog.debug`setModel failed, recreating session=${shortSessionId(sessionId)} error=${clipLogText(err instanceof Error ? err.message : String(err))}`;
           // Fallback: dispose and recreate if model switch requires fresh runtime binding
-          handle.session.dispose();
-          this.liveSessions.delete(sessionId);
+          this.disposeLiveHandle(sessionId, handle);
           return this.ensureLiveSession(sessionId, mode, providerId, modelId, thinking);
+        }
+        if (this.disposedSessions.has(sessionId) || !this.store.getMeta(sessionId)) {
+          this.disposeLiveHandle(sessionId, handle);
+          return { error: "会话不存在", status: 404 };
         }
       }
       const nextPiThinking = toPiThinkingLevel(effectiveThinking);
@@ -1600,22 +1854,19 @@ export class RunManager {
 
   refreshActiveSessionsConfig(): void {
     const autoCompaction = this.catalog.getConfig().auto_compaction !== false;
-    for (const handle of this.liveSessions.values()) {
+    for (const [sessionId, handle] of this.liveSessions.entries()) {
       try {
         this.applyActiveMode(handle, handle.mode);
         handle.session.setAutoCompactionEnabled(autoCompaction);
-      } catch {
-        // Non-fatal; next run will also reapply config
+      } catch (err) {
+        runLog.warning`failed to refresh active session config session=${shortSessionId(sessionId)} error=${clipLogText(err instanceof Error ? err.message : String(err))}`;
       }
     }
   }
 
   private applyActiveMode(handle: LiveSessionHandle, mode: AgentMode): void {
     handle.mode = mode;
-    const stateRef = (handle as unknown as { _stateRef?: { mode: AgentMode } })._stateRef;
-    if (stateRef) {
-      stateRef.mode = mode;
-    }
+    handle.stateRef.mode = mode;
     const allRegisteredNames = [...handle.nativeToolNames, ...BASH_MODE_EXTRA_TOOLS];
     const activeNames = resolveActiveToolNames(allRegisteredNames, mode, this.catalog.getConfig());
     handle.session.setActiveToolsByName(activeNames);
@@ -1739,7 +1990,6 @@ export class RunManager {
             (resolve) => {
               const pending: PendingConfirm = {
                 callId: event.toolCallId,
-                sessionId,
                 tool: event.toolName,
                 label,
                 category,
@@ -1749,14 +1999,7 @@ export class RunManager {
               };
               run.pendingConfirmations.set(event.toolCallId, pending);
               this.confirmCallToSession.set(event.toolCallId, sessionId);
-              this.emitEvent(run, "confirm_request", {
-                call_id: event.toolCallId,
-                tool: event.toolName,
-                label,
-                category,
-                arguments: event.input || {},
-                summary,
-              });
+              this.emitEvent(run, "confirm_request", serializeConfirmSnapshot(pending) as unknown as Record<string, unknown>);
             }
           );
 
@@ -1812,40 +2055,173 @@ export class RunManager {
     };
   }
 
-  async startRun(
+  private extractRetryPromptInput(
+    entry: SessionEntry
+  ): { text: string; images: ImageContent[] } | null {
+    if (entry.type !== "message") return null;
+    const msg = entry.message as unknown as Record<string, unknown>;
+    if (msg?.role !== "user") return null;
+    const content = msg.content;
+    if (typeof content === "string") {
+      return { text: content, images: [] };
+    }
+    if (!Array.isArray(content)) return null;
+    const textParts: string[] = [];
+    const images: ImageContent[] = [];
+    for (const block of content as Array<Record<string, unknown>>) {
+      if (!block || typeof block !== "object") continue;
+      if (block.type === "text" && typeof block.text === "string") {
+        textParts.push(block.text);
+      } else if (block.type === "image" && typeof block.data === "string") {
+        images.push({
+          type: "image",
+          data: block.data,
+          mimeType: typeof block.mimeType === "string" && block.mimeType ? block.mimeType : "image/png",
+        });
+      }
+    }
+    return { text: textParts.join("\n"), images };
+  }
+
+  async submitMessage(
     sessionId: string,
-    body: RunRequestBody,
-    res: ServerResponse
-  ): Promise<{ handled: boolean; status?: number; error?: string }> {
+    body: SubmitMessageBody
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    code?: string;
+    error?: string;
+    result_status?: "started" | "queued";
+    behavior?: "steer" | "followUp";
+    run_id?: string;
+    session_id?: string;
+    queued?: SessionQueuedMessages;
+  }> {
     const meta = this.store.getMeta(sessionId);
     if (!meta) {
-      return { handled: false, status: 404, error: "会话不存在" };
+      return { ok: false, status: 404, error: "会话不存在" };
     }
-    const existingLive = this.liveSessions.get(sessionId);
-    if (existingLive?.session.isCompacting) {
-      return { handled: false, status: 409, error: "会话正在压缩上下文，请稍候" };
+    if (this.isSessionCompacting(sessionId)) {
+      return {
+        ok: false,
+        status: 409,
+        code: "session_compacting",
+        error: "会话正在压缩上下文，请稍候",
+      };
     }
-    if (this.isSessionRunning(sessionId) || this.pendingSessionOps.has(sessionId)) {
-      return { handled: false, status: 409, error: "该会话正在运行中，请使用插话 (steer) 或等待结束" };
+    if (this.pendingSessionOps.has(sessionId)) {
+      return {
+        ok: false,
+        status: 409,
+        code: "session_busy",
+        error: "会话正在处理其他操作，请稍候重试",
+      };
     }
 
+    const connId = typeof body.conn_id === "string" ? body.conn_id.trim() : "";
+    const liveConn = this.getLiveConnection(connId);
     const isRetry = Boolean(body.retry);
     const text = typeof body.text === "string" ? body.text.trim() : "";
     const images = normalizeImages(body.images);
     const attachments = normalizeAttachments(body.attachments);
-    if (!isRetry && !text && images.length === 0 && attachments.length === 0) {
-      return { handled: false, status: 400, error: "消息内容不能为空" };
+
+    // Running session: queue via Pi native prompt(streamingBehavior) so template expansion rules match idle turns.
+    const existingRun = this.runs.get(sessionId);
+    if (existingRun && !existingRun.finished) {
+      if (isRetry) {
+        return { ok: false, status: 409, code: "session_running", error: "会话正在运行中，无法重试" };
+      }
+      if (
+        existingRun.ownerConnId &&
+        connId &&
+        existingRun.ownerConnId !== connId &&
+        this.getLiveConnection(existingRun.ownerConnId)
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          code: "session_in_use",
+          error: "该会话正在其他窗口运行中",
+        };
+      }
+      if (!existingRun.ownerConnId && liveConn) {
+        existingRun.ownerConnId = liveConn.id;
+        this.flushLiveInteractiveState(existingRun, liveConn.res);
+      }
+      const handle = this.liveSessions.get(sessionId);
+      if (!handle) {
+        return { ok: false, status: 409, code: "session_busy", error: "会话正在初始化，请稍候重试" };
+      }
+      if (!text && images.length === 0 && attachments.length === 0) {
+        return { ok: false, status: 400, error: "消息内容不能为空" };
+      }
+      if (images.length > 0 && !handle.modelVision) {
+        const m = handle.session.model;
+        const modelLabel = m ? `${m.provider}/${m.id}` : sessionId;
+        return {
+          ok: false,
+          status: 400,
+          error: `当前模型 (${modelLabel}) 不支持视觉图片输入，请切换支持视觉的模型或移除图片附件后重试。`,
+        };
+      }
+      handle.lastUsedAt = Date.now();
+      const effectiveText = buildUserPromptText(
+        text,
+        attachments,
+        body.turn_context,
+        this.env.workspaceRoot
+      );
+      const behavior = normalizeQueueMode(body.behavior, this.catalog.getConfig().queue_mode);
+      const record: QueuedItemRecord = {
+        id: `q_${Date.now().toString(36)}_${++this.queueItemSeq}`,
+        kind: behavior,
+        displayText: text,
+        effectiveText,
+        images,
+        attachments,
+      };
+      const existingShadow = this.shadowQueues.get(sessionId) ?? [];
+      existingShadow.push(record);
+      this.shadowQueues.set(sessionId, existingShadow);
+      try {
+        if (handle.session.isStreaming) {
+          await handle.session.prompt(effectiveText, {
+            ...(images.length > 0 ? { images } : {}),
+            streamingBehavior: behavior,
+            expandPromptTemplates: false,
+          });
+        } else if (behavior === "followUp") {
+          await handle.session.followUp(effectiveText, images.length > 0 ? images : undefined);
+        } else {
+          await handle.session.steer(effectiveText, images.length > 0 ? images : undefined);
+        }
+      } catch (err) {
+        const idx = existingShadow.indexOf(record);
+        if (idx >= 0) existingShadow.splice(idx, 1);
+        if (existingShadow.length === 0) this.shadowQueues.delete(sessionId);
+        throw err;
+      }
+      return {
+        ok: true,
+        status: 200,
+        result_status: "queued",
+        behavior,
+        run_id: existingRun.runId,
+        session_id: sessionId,
+        queued: this.getQueuedMessages(sessionId, handle.session),
+      };
     }
-    const attachmentBlock = formatAttachmentPromptLines(attachments, this.env.workspaceRoot);
-    const turnContextBlock = formatTurnContextBlock(body.turn_context);
-    const allImageAttachments = attachments.length > 0 && attachments.every((a) => isImageAttachmentMeta(a));
-    const promptText = [
-      text || (attachments.length > 0 ? (allImageAttachments ? "请查看我上传的图片。" : "请查看我上传的附件。") : "请分析这张图片。"),
-      attachmentBlock,
-      turnContextBlock,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+
+    if (!isRetry && !text && images.length === 0 && attachments.length === 0) {
+      return { ok: false, status: 400, error: "消息内容不能为空" };
+    }
+    let promptText = buildUserPromptText(
+      text,
+      attachments,
+      body.turn_context,
+      this.env.workspaceRoot
+    );
+    let promptImages = images;
 
     const cfg = this.catalog.getConfig();
     const mode = normalizeMode(body.mode, normalizeMode(meta.mode, cfg.default_mode));
@@ -1871,6 +2247,7 @@ export class RunManager {
     this.pendingSessionOps.add(sessionId);
     let ensured: Awaited<ReturnType<RunManager["ensureLiveSession"]>>;
     let run: ActiveRun;
+    let isFirstTurn = false;
     try {
       ensured = await this.ensureLiveSession(
         sessionId,
@@ -1880,16 +2257,15 @@ export class RunManager {
         requestedThinking
       );
       if ("error" in ensured) {
-        return { handled: false, status: ensured.status, error: ensured.error };
+        return { ok: false, status: ensured.status, error: ensured.error };
       }
       const effectiveThinking = ensured.thinking;
       const effectiveProvider = ensured.resolvedMeta.provider || ensured.handle.session.model?.provider || provider;
       const effectiveModel = ensured.resolvedMeta.id || ensured.handle.session.model?.id || model;
 
-      // Reject image attachments upfront if selected model does not support vision
-      if (images.length > 0 && !ensured.modelVision) {
+      if (promptImages.length > 0 && !ensured.modelVision) {
         return {
-          handled: false,
+          ok: false,
           status: 400,
           error: `当前模型 (${effectiveProvider}/${effectiveModel}) 不支持视觉图片输入，请切换支持视觉的模型或移除图片附件后重试。`,
         };
@@ -1899,44 +2275,57 @@ export class RunManager {
         const sm = ensured.handle.sessionManager;
         const session = ensured.handle.session;
         const branch = sm.getBranch();
-        let rewound = false;
-        // Unwind a trailing failed/aborted assistant entry so the retried turn replaces it cleanly
-        // without injecting a synthetic "continue" user message.
+        let targetUserEntry: SessionEntry | null = null;
         for (let i = branch.length - 1; i >= 0; i--) {
           const entry = branch[i];
           if (entry?.type !== "message") continue;
           const msg = entry.message as unknown as Record<string, unknown>;
+          const role = typeof msg?.role === "string" ? msg.role : "";
           const stopReason = typeof msg?.stopReason === "string" ? msg.stopReason : "";
-          if (msg?.role === "assistant" && (stopReason === "error" || stopReason === "aborted")) {
-            if (entry.parentId) {
-              await session.navigateTree(entry.parentId);
-              rewound = true;
+          if (role === "assistant") {
+            if (stopReason !== "error" && stopReason !== "aborted") {
+              break;
             }
+            // Walk back from the failed/aborted assistant message to the originating user message.
+            for (let j = i - 1; j >= 0; j--) {
+              const prev = branch[j];
+              if (prev?.type === "message" && (prev.message as unknown as Record<string, unknown>)?.role === "user") {
+                targetUserEntry = prev;
+                break;
+              }
+            }
+            break;
+          }
+          if (role === "user") {
+            targetUserEntry = entry;
+            break;
           }
           break;
         }
-        if (rewound) {
-          const reEnsured = await this.ensureLiveSession(
-            sessionId,
-            mode,
-            provider,
-            model,
-            requestedThinking
-          );
-          if ("error" in reEnsured) {
-            return { handled: false, status: reEnsured.status, error: reEnsured.error };
-          }
-          ensured = reEnsured;
-        }
-        const ctxMessages = ensured.handle.sessionManager.buildSessionContext().messages;
-        const lastCtxMsg = ctxMessages[ctxMessages.length - 1];
-        if (!lastCtxMsg || lastCtxMsg.role === "assistant") {
+        const retryInput = targetUserEntry ? this.extractRetryPromptInput(targetUserEntry) : null;
+        if (!targetUserEntry || !retryInput) {
           return {
-            handled: false,
+            ok: false,
             status: 400,
             error: "当前没有可重试的失败或中断消息",
           };
         }
+        if (retryInput.images.length > 0 && !ensured.modelVision) {
+          return {
+            ok: false,
+            status: 400,
+            error: `当前模型 (${effectiveProvider}/${effectiveModel}) 不支持视觉图片输入，请切换支持视觉的模型或移除图片附件后重试。`,
+          };
+        }
+        // Rewind to before the user entry so session.prompt() runs the full AgentSession lifecycle cleanly.
+        if (targetUserEntry.parentId) {
+          sm.branch(targetUserEntry.parentId);
+        } else {
+          sm.resetLeaf();
+        }
+        session.refreshContext();
+        promptText = retryInput.text;
+        promptImages = retryInput.images;
       }
 
       // Persist session overrides and auto-title
@@ -1951,53 +2340,25 @@ export class RunManager {
         this.store.touch(sessionId, text);
       }
 
-      const prevRun = this.runs.get(sessionId);
-      if (prevRun) {
-        if (prevRun.cleanupTimer) {
-          clearTimeout(prevRun.cleanupTimer);
-          prevRun.cleanupTimer = undefined;
-        }
-        prevRun.closeSubscribers?.();
+      if (this.disposedSessions.has(sessionId) || !this.store.getMeta(sessionId)) {
+        this.disposeLiveHandle(sessionId, ensured.handle);
+        return { ok: false, status: 404, error: "会话不存在" };
       }
 
-      const priorBranchMessages = serializeBranchMessages(ensured.handle.sessionManager.getBranch());
-      const isFirstTurn = !priorBranchMessages.some((m) => m.role === "user");
+      this.disposePreviousRun(sessionId);
 
-      const runId = crypto.randomUUID();
-      run = {
-        runId,
+      const priorBranchMessages = serializeBranchMessages(ensured.handle.sessionManager.getBranch());
+      isFirstTurn = !priorBranchMessages.some((m) => m.role === "user");
+
+      run = createActiveRun({
         sessionId,
-        startedAt: Date.now(),
         provider: effectiveProvider,
         model: effectiveModel,
-        providerReqStartAt: null,
-        seq: 0,
-        persistedSeq: 0,
-        events: [],
-        subscriber: null,
-        pendingUiCalls: new Map(),
-        pendingConfirmations: new Map(),
-        pendingQuestions: new Map(),
-        toolStartTimes: new Map(),
-        toolCallArgs: new Map(),
-        takeoverActive: false,
-        takeoverSummary: "",
-        takeoverTool: "",
-        takeoverCallId: "",
-        assistantTurnStartAt: null,
-        assistantFirstTokenAt: null,
         initialUserDelivered: false,
-        isFirstTurn,
-        initialUserText: text || (attachments.length > 0 ? "图片处理" : "请分析这张图片。"),
-        titleGenStarted: false,
-        promptError: false,
-        lastAssistantStopReason: "",
-        aborted: false,
-        finished: false,
-      };
+        ownerConnId: liveConn ? liveConn.id : null,
+      });
       this.runs.set(sessionId, run);
-
-      this.attachSubscriber(run, res, 0);
+      this.emitSessionStatus(sessionId);
 
       this.emitEvent(run, "run_start", {
         mode,
@@ -2007,7 +2368,7 @@ export class RunManager {
       });
       runLog.info`started session=${shortSessionId(sessionId)} mode=${mode} provider=${effectiveProvider} model=${effectiveModel} thinking=${effectiveThinking}${isRetry ? " retry=true" : ""}`;
     } finally {
-      this.pendingSessionOps.delete(sessionId);
+      this.releaseSessionOp(sessionId);
     }
 
     const session = ensured.handle.session;
@@ -2016,32 +2377,20 @@ export class RunManager {
       this.handleSessionEvent(run, session, sm, ev);
     });
 
-    // Kick off first-turn title generation immediately in parallel with the agent loop (OpenCode pattern),
-    // so long multi-tool turns get an AI title within seconds instead of waiting until turn completion.
-    if (run.isFirstTurn && !run.titleGenStarted) {
-      const meta = this.store.getMeta(run.sessionId);
-      const userText = run.initialUserText.trim();
-      if (meta && !meta.title_customized && userText) {
-        run.titleGenStarted = true;
-        run.titlePromise = this.generateSessionTitleAsync(
-          run.sessionId,
-          session.model,
-          userText
-        );
+    if (isFirstTurn) {
+      const metaNow = this.store.getMeta(run.sessionId);
+      const titleSeed = (text || (attachments.length > 0 ? "图片处理" : "请分析这张图片。")).trim();
+      if (metaNow && !metaNow.title_customized && titleSeed) {
+        void this.generateSessionTitleAsync(run.sessionId, session.model, titleSeed);
       }
     }
 
-    // Execute prompt (or continue on retry) asynchronously while SSE stays open until run finishes
     void (async () => {
       try {
-        if (isRetry) {
-          await session.agent.continue();
-        } else {
-          await session.prompt(promptText, {
-            ...(images.length > 0 ? { images } : {}),
-            expandPromptTemplates: false,
-          });
-        }
+        await session.prompt(promptText, {
+          ...(promptImages.length > 0 ? { images: promptImages } : {}),
+          expandPromptTemplates: false,
+        });
       } catch (err) {
         run.promptError = true;
         const msg = err instanceof Error ? err.message : String(err);
@@ -2057,7 +2406,13 @@ export class RunManager {
       }
     })();
 
-    return { handled: true };
+    return {
+      ok: true,
+      status: 200,
+      result_status: "started",
+      run_id: run.runId,
+      session_id: sessionId,
+    };
   }
 
   private resolveModelContextWindow(meta?: SessionMeta, session?: AgentSession): number {
@@ -2097,14 +2452,15 @@ export class RunManager {
           message_count: Number(s.totalMessages) || 0,
           tool_call_count: Number(s.toolCalls) || 0,
         };
-      } catch {
-        // Fallback to disk entries below
+      } catch (err) {
+        runLog.debug`live session stats fallback session=${shortSessionId(meta?.id || "")} error=${clipLogText(err instanceof Error ? err.message : String(err))}`;
       }
     }
     if (!stats) {
       try {
         stats = computeStatsFromEntries(sm.getEntries());
-      } catch {
+      } catch (err) {
+        runLog.debug`entry stats computation failed session=${shortSessionId(meta?.id || "")} error=${clipLogText(err instanceof Error ? err.message : String(err))}`;
         stats = emptyUsageStats();
       }
     }
@@ -2114,7 +2470,8 @@ export class RunManager {
     if (!perfMetrics) {
       try {
         perfMetrics = computeLastTurnMetricsFromEntries(sm.getBranch());
-      } catch {
+      } catch (err) {
+        runLog.debug`turn metrics computation failed session=${shortSessionId(meta?.id || "")} error=${clipLogText(err instanceof Error ? err.message : String(err))}`;
         perfMetrics = undefined;
       }
     }
@@ -2147,8 +2504,8 @@ export class RunManager {
           percent: roundPercent(tokens, contextWindow),
           stats,
         };
-      } catch {
-        // Fallback to manager estimation below
+      } catch (err) {
+        runLog.debug`live context usage fallback session=${shortSessionId(meta?.id || "")} error=${clipLogText(err instanceof Error ? err.message : String(err))}`;
       }
     }
 
@@ -2289,6 +2646,10 @@ export class RunManager {
     sm: SessionManager,
     ev: AgentSessionEvent
   ): void {
+    if (ev.type === "agent_start") {
+      this.scheduleDrainPendingWakeups(run.sessionId);
+      return;
+    }
     if (ev.type === "message_start") {
       const msg = ev.message as unknown as Record<string, unknown>;
       if (msg?.role === "assistant") {
@@ -2365,10 +2726,18 @@ export class RunManager {
 
     if (ev.type === "auto_retry_start") {
       retryLog.warning`retrying session=${shortSessionId(run.sessionId)} attempt=${ev.attempt}/${ev.maxAttempts} delay=${ev.delayMs ?? 0}ms error=${clipLogText(ev.errorMessage || "unknown")}`;
+      const delayMs = ev.delayMs;
+      run.retryInfo = {
+        attempt: ev.attempt,
+        max_attempts: ev.maxAttempts,
+        ...(delayMs !== undefined ? { delay_ms: delayMs, next: Date.now() + delayMs } : {}),
+        ...(ev.errorMessage ? { error_message: ev.errorMessage } : {}),
+      };
+      this.emitSessionStatus(run.sessionId);
       this.emitEvent(run, "auto_retry_start", {
         attempt: ev.attempt,
         max_attempts: ev.maxAttempts,
-        ...(ev.delayMs !== undefined ? { delay_ms: ev.delayMs } : {}),
+        ...(delayMs !== undefined ? { delay_ms: delayMs, next: run.retryInfo.next } : {}),
         ...(ev.errorMessage ? { error_message: ev.errorMessage } : {}),
       });
       return;
@@ -2376,6 +2745,8 @@ export class RunManager {
 
     if (ev.type === "auto_retry_end") {
       const sid = shortSessionId(run.sessionId);
+      run.retryInfo = undefined;
+      this.emitSessionStatus(run.sessionId);
       if (ev.success) {
         retryLog.info`retry succeeded session=${sid} attempt=${ev.attempt}`;
       } else {
@@ -2639,21 +3010,8 @@ export class RunManager {
     // Release takeover overlay unconditionally
     this.setTakeover(run, false);
 
-    // Clean any dangling pending UI calls or confirmations
-    for (const callId of Array.from(run.pendingUiCalls.keys())) {
-      this.settleUiCallError(run, callId, "Run ended");
-    }
-
-    for (const [callId, pending] of run.pendingConfirmations) {
-      this.confirmCallToSession.delete(callId);
-      pending.resolve({ decision: "deny", reason: "Run ended" });
-    }
-    run.pendingConfirmations.clear();
-
-    for (const pending of Array.from(run.pendingQuestions.values())) {
-      pending.resolve({ cancelled: true, selected: [] });
-    }
-    run.pendingQuestions.clear();
+    // Clean any dangling pending UI calls, confirmations, or questions
+    this.clearPendingInteractions(run, "Run ended");
 
     this.shadowQueues.delete(run.sessionId);
     this.store.syncSessionState(run.sessionId, sm, { touch: true });
@@ -2664,51 +3022,27 @@ export class RunManager {
 
     this.emitContextUsage(run, session, sm);
 
+    run.retryInfo = undefined;
     this.emitEvent(run, "run_end", {
       aborted: run.aborted,
       leaf_id: sm.getLeafId(),
     });
     run.persistedSeq = run.seq;
-
-    const closeSubscribers = () => {
-      if (run.closeSubscribersTimer) {
-        clearTimeout(run.closeSubscribersTimer);
-        run.closeSubscribersTimer = undefined;
-      }
-      const sub = run.subscriber;
-      if (sub) {
-        this.releaseSubscriber(run, sub);
-        if (!sub.res.writableEnded && !sub.res.destroyed) {
-          try {
-            sub.res.end();
-          } catch {
-            // ignore
-          }
-        }
-      }
-    };
-    run.closeSubscribers = closeSubscribers;
-
-    // Hold SSE open briefly if first-turn auto-title is in flight so session_title_updated can arrive live.
-    if (run.titlePromise && !run.aborted && this.hasLiveSubscriber(run)) {
-      run.closeSubscribersTimer = setTimeout(closeSubscribers, TITLE_SSE_GRACE_MS);
-      run.closeSubscribersTimer.unref();
-      void run.titlePromise.finally(() => {
-        closeSubscribers();
-      });
-    } else {
-      closeSubscribers();
-    }
+    run.ownerConnId = null;
+    this.emitSessionStatus(run.sessionId);
 
     const retentionMs = this.finishedRunRetentionMs;
     if (Number.isFinite(retentionMs) && retentionMs >= 0) {
       run.cleanupTimer = setTimeout(() => {
         if (this.runs.get(run.sessionId) === run && run.finished) {
-          run.closeSubscribers?.();
           this.runs.delete(run.sessionId);
         }
       }, retentionMs);
       run.cleanupTimer.unref();
+    }
+
+    if (!this.disposedSessions.has(run.sessionId)) {
+      this.scheduleDrainPendingWakeups(run.sessionId);
     }
   }
 
@@ -2730,8 +3064,8 @@ export class RunManager {
         sm.appendSessionInfo(trimmed);
         this.store.updateLeafId(sessionId, sm.getLeafId());
       }
-    } catch {
-      // Non-fatal JSONL metadata sync
+    } catch (err) {
+      runLog.warning`failed to sync session title to jsonl session=${shortSessionId(sessionId)} error=${clipLogText(err instanceof Error ? err.message : String(err))}`;
     }
   }
 
@@ -2805,12 +3139,10 @@ export class RunManager {
 
       this.appendSessionInfo(sessionId, updated.title);
 
-      const currentRun = this.runs.get(sessionId);
-      if (currentRun) {
-        this.emitEvent(currentRun, "session_title_updated", {
-          title: updated.title,
-        });
-      }
+      this.broadcastGlobalEvent("session_title_updated", {
+        session_id: sessionId,
+        title: updated.title,
+      });
     } catch (err) {
       if (!controller.signal.aborted) {
         runLog.warning`title generation failed session=${shortSessionId(sessionId)} error=${clipLogText(err instanceof Error ? err.message : String(err))}`;
@@ -2822,104 +3154,28 @@ export class RunManager {
     }
   }
 
-  subscribeEvents(
-    sessionId: string,
-    afterSeq: number,
-    res: ServerResponse
-  ): { handled: boolean; status?: number; code?: string; error?: string } {
-    const run = this.runs.get(sessionId);
-    if (!run) {
-      // No active or recently buffered run: send an empty SSE stream that closes immediately
-      initSseResponse(res);
-      res.write(`event: run_end\ndata: ${JSON.stringify({ session_id: sessionId, idle: true })}\n\n`);
-      res.end();
-      return { handled: true };
+  async abort(sessionId: string): Promise<{ ok: boolean; status: number; aborted: boolean; error?: string }> {
+    if (!this.store.getMeta(sessionId)) {
+      return { ok: false, status: 404, aborted: false, error: "会话不存在" };
     }
-    if (run.finished) {
-      initSseResponse(res);
-      this.replayMissedEvents(run, res, afterSeq);
-      if (!res.writableEnded && !res.destroyed) {
-        res.end();
+    // Clear pre-abort queued wakeups so an explicit user stop leaves the session quietly idle.
+    this.pendingWakeupsBySession.delete(sessionId);
+
+    const handle = this.liveSessions.get(sessionId);
+    if (this.compactingSessions.has(sessionId)) {
+      if (handle) {
+        try {
+          handle.session.abortCompaction();
+        } catch {
+          // ignore
+        }
       }
-      return { handled: true };
+      return { ok: true, status: 200, aborted: true };
     }
-    if (this.hasLiveSubscriber(run)) {
-      return {
-        handled: false,
-        status: 409,
-        code: "session_in_use",
-        error: "该会话正在其他窗口运行中",
-      };
-    }
-    this.attachSubscriber(run, res, afterSeq);
-    return { handled: true };
-  }
 
-  async steer(
-    sessionId: string,
-    body: {
-      text?: string;
-      images?: RunInputImage[];
-      attachments?: RunInputAttachment[];
-      turn_context?: RunTurnContext;
-      behavior?: "steer" | "followUp";
-    }
-  ): Promise<{ ok: boolean; status: number; error?: string; behavior?: string }> {
-    const handle = this.liveSessions.get(sessionId);
-    if (!handle || !this.isSessionRunning(sessionId)) {
-      return { ok: false, status: 409, error: "当前会话未在运行中，无法插话或排队" };
-    }
-    const text = typeof body.text === "string" ? body.text.trim() : "";
-    const images = normalizeImages(body.images);
-    const attachments = normalizeAttachments(body.attachments);
-    if (!text && images.length === 0 && attachments.length === 0) {
-      return { ok: false, status: 400, error: "插话内容不能为空" };
-    }
-    if (images.length > 0 && !handle.modelVision) {
-      const m = handle.session.model;
-      const modelLabel = m ? `${m.provider}/${m.id}` : sessionId;
-      return {
-        ok: false,
-        status: 400,
-        error: `当前模型 (${modelLabel}) 不支持视觉图片输入，请切换支持视觉的模型或移除图片附件后重试。`,
-      };
-    }
-    handle.lastUsedAt = Date.now();
-    const attachmentBlock = formatAttachmentPromptLines(attachments, this.env.workspaceRoot);
-    const turnContextBlock = formatTurnContextBlock(body.turn_context);
-    const allImageAttachments = attachments.length > 0 && attachments.every((a) => isImageAttachmentMeta(a));
-    const effectiveText = [
-      text || (attachments.length > 0 ? (allImageAttachments ? "请查看我上传的图片。" : "请查看我上传的附件。") : "请分析这张图片。"),
-      attachmentBlock,
-      turnContextBlock,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    const behavior = normalizeQueueMode(body.behavior, this.catalog.getConfig().queue_mode);
-    const record: QueuedItemRecord = {
-      id: `q_${Date.now().toString(36)}_${++this.queueItemSeq}`,
-      kind: behavior,
-      displayText: text,
-      effectiveText,
-      images,
-      attachments,
-    };
-    const existingShadow = this.shadowQueues.get(sessionId) ?? [];
-    existingShadow.push(record);
-    this.shadowQueues.set(sessionId, existingShadow);
-    if (behavior === "followUp") {
-      await handle.session.followUp(effectiveText, images.length > 0 ? images : undefined);
-    } else {
-      await handle.session.steer(effectiveText, images.length > 0 ? images : undefined);
-    }
-    return { ok: true, status: 200, behavior };
-  }
-
-  async abort(sessionId: string): Promise<{ ok: boolean; aborted: boolean }> {
     const run = this.runs.get(sessionId);
-    const handle = this.liveSessions.get(sessionId);
     if (!run || run.finished) {
-      return { ok: true, aborted: false };
+      return { ok: true, status: 200, aborted: false };
     }
     run.aborted = true;
     this.clearProviderWaitTimer(run);
@@ -2927,20 +3183,7 @@ export class RunManager {
     this.setTakeover(run, false);
 
     // Immediately reject pending UI tools and confirmations so any suspended tool unblocks
-    for (const callId of Array.from(run.pendingUiCalls.keys())) {
-      this.settleUiCallError(run, callId, "Run aborted by user");
-    }
-
-    for (const [callId, pending] of run.pendingConfirmations) {
-      this.confirmCallToSession.delete(callId);
-      pending.resolve({ decision: "deny", reason: "Run aborted by user" });
-    }
-    run.pendingConfirmations.clear();
-
-    for (const pending of Array.from(run.pendingQuestions.values())) {
-      pending.resolve({ cancelled: true, selected: [] });
-    }
-    run.pendingQuestions.clear();
+    this.clearPendingInteractions(run, "Run aborted by user");
 
     this.shadowQueues.delete(sessionId);
     if (handle) {
@@ -2954,14 +3197,17 @@ export class RunManager {
       } catch {
         // ignore
       }
-    }
-    if (handle) {
       this.finalizeRun(run, handle.session, handle.sessionManager);
     }
-    return { ok: true, aborted: true };
+    return { ok: true, status: 200, aborted: true };
   }
 
-  clearQueue(sessionId: string): { ok: boolean; status: number; error?: string } {
+  clearQueue(sessionId: string): {
+    ok: boolean;
+    status: number;
+    error?: string;
+    queued?: SessionQueuedMessages;
+  } {
     const meta = this.store.getMeta(sessionId);
     if (!meta) {
       return { ok: false, status: 404, error: "会话不存在" };
@@ -2976,7 +3222,11 @@ export class RunManager {
         this.emitEvent(run, "queue_update", { steering: [], follow_up: [], items: [] });
       }
     }
-    return { ok: true, status: 200 };
+    return {
+      ok: true,
+      status: 200,
+      queued: { steering: [], follow_up: [], items: [] },
+    };
   }
 
   async removeQueueItem(
@@ -2988,16 +3238,9 @@ export class RunManager {
         status: 200;
         removed: {
           text: string;
-          images: Array<{
-            data: string;
-            mime_type: string;
-            name?: string;
-            uploaded_filename?: string;
-            preview_url?: string;
-            size?: number;
-            path?: string;
-          }>;
+          images: EditorRestoredImage[];
         };
+        queued: SessionQueuedMessages;
       }
     | { ok: false; status: number; error: string }
   > {
@@ -3015,27 +3258,8 @@ export class RunManager {
     const [removed] = current.splice(idx, 1);
     await this.rebuildSessionQueues(sessionId, handle, current);
 
-    const restoredImages: Array<{
-      data: string;
-      mime_type: string;
-      name?: string;
-      uploaded_filename?: string;
-      preview_url?: string;
-      size?: number;
-      path?: string;
-    }> = [
-      ...removed.attachments.map((att) => {
-        const previewUrl = `/api/agent/attachments/${encodeURIComponent(att.filename)}`;
-        return {
-          data: previewUrl,
-          mime_type: att.mime_type || "application/octet-stream",
-          name: att.name || att.filename,
-          uploaded_filename: att.filename,
-          preview_url: previewUrl,
-          ...(att.size !== undefined ? { size: att.size } : {}),
-          ...(att.path ? { path: att.path } : {}),
-        };
-      }),
+    const restoredImages: EditorRestoredImage[] = [
+      ...removed.attachments.map(buildRestoredAttachmentImage),
       ...removed.images.map((img) => ({
         data: img.data,
         mime_type: img.mimeType || "image/png",
@@ -3049,13 +3273,17 @@ export class RunManager {
         text: removed.displayText,
         images: restoredImages,
       },
+      queued: this.getQueuedMessages(sessionId, handle.session),
     };
   }
 
   async promoteQueueItem(
     sessionId: string,
     itemId: string
-  ): Promise<{ ok: true; status: 200 } | { ok: false; status: number; error: string }> {
+  ): Promise<
+    | { ok: true; status: 200; queued: SessionQueuedMessages }
+    | { ok: false; status: number; error: string }
+  > {
     const handle = this.liveSessions.get(sessionId);
     if (!handle || !this.isSessionRunning(sessionId)) {
       return { ok: false, status: 409, error: "当前会话未在运行中" };
@@ -3071,7 +3299,11 @@ export class RunManager {
       target.kind = "steer";
       await this.rebuildSessionQueues(sessionId, handle, current);
     }
-    return { ok: true, status: 200 };
+    return {
+      ok: true,
+      status: 200,
+      queued: this.getQueuedMessages(sessionId, handle.session),
+    };
   }
 
   async compactSession(
@@ -3080,31 +3312,47 @@ export class RunManager {
   ): Promise<
     | {
         ok: true;
+        status: 202;
         session_id: string;
-        context_usage: SessionContextUsage;
-        messages: ReturnType<typeof serializeBranchMessages>;
-        tree: ReturnType<typeof buildTreeResponse>;
-        leaf_id: string | null;
+        session_status: "compacting";
       }
-    | { ok: false; status: number; error: string }
+    | { ok: false; status: number; code?: string; error: string }
   > {
     const meta = this.store.getMeta(sessionId);
     if (!meta) {
       return { ok: false, status: 404, error: "会话不存在" };
     }
     if (this.isSessionRunning(sessionId)) {
-      return { ok: false, status: 409, error: "会话正在运行中，请等待结束或先停止后再压缩上下文" };
+      return {
+        ok: false,
+        status: 409,
+        code: "session_running",
+        error: "会话正在运行中，请等待结束或先停止后再压缩上下文",
+      };
     }
-    const existingLive = this.liveSessions.get(sessionId);
-    if (existingLive?.session.isCompacting || this.pendingSessionOps.has(sessionId)) {
-      return { ok: false, status: 409, error: "会话正在压缩上下文，请稍候" };
+    if (this.isSessionCompacting(sessionId)) {
+      return {
+        ok: false,
+        status: 409,
+        code: "session_compacting",
+        error: "会话正在压缩上下文，请稍候",
+      };
+    }
+    if (this.pendingSessionOps.has(sessionId)) {
+      return {
+        ok: false,
+        status: 409,
+        code: "session_busy",
+        error: "会话正在处理其他操作，请稍候",
+      };
     }
 
     this.pendingSessionOps.add(sessionId);
+    let ensured: Awaited<ReturnType<RunManager["ensureLiveSession"]>>;
     try {
       const cfg = this.catalog.getConfig();
       const mode = normalizeMode(meta.mode, cfg.default_mode);
-      const ensured = await this.ensureLiveSession(
+      ensured = await this.ensureLiveSession(
         sessionId,
         mode,
         meta.provider,
@@ -3114,59 +3362,77 @@ export class RunManager {
       if ("error" in ensured) {
         return { ok: false, status: ensured.status, error: ensured.error };
       }
+      if (this.disposedSessions.has(sessionId) || !this.store.getMeta(sessionId)) {
+        this.disposeLiveHandle(sessionId, ensured.handle);
+        return { ok: false, status: 404, error: "会话不存在" };
+      }
+      this.compactingSessions.add(sessionId);
+      this.emitSessionStatus(sessionId);
+      this.broadcastGlobalEvent("compaction_start", {
+        session_id: sessionId,
+        reason: "manual",
+      });
+    } finally {
+      this.releaseSessionOp(sessionId);
+    }
 
-      const instructions = typeof customInstructions === "string" ? customInstructions.trim() : "";
+    const instructions = typeof customInstructions === "string" ? customInstructions.trim() : "";
+    const handle = ensured.handle;
+    void (async () => {
+      let nativeAborted: boolean | undefined;
+      const unsub = handle.session.subscribe((ev: AgentSessionEvent) => {
+        if (ev.type === "compaction_end") {
+          nativeAborted = Boolean(ev.aborted);
+        }
+      });
       try {
-        await ensured.handle.session.compact(instructions || undefined);
+        const result = await handle.session.compact(instructions || undefined);
+        handle.lastUsedAt = Date.now();
+        const sm = handle.sessionManager;
+        const latestMeta = this.store.syncSessionState(sessionId, sm, { touch: true }) || meta;
+        const contextUsage = this.getContextUsageSnapshot(latestMeta, sm, handle.session);
+        this.broadcastGlobalEvent("compaction_end", {
+          session_id: sessionId,
+          reason: "manual",
+          aborted: Boolean(nativeAborted),
+          leaf_id: sm.getLeafId(),
+          context_usage: contextUsage,
+          ...(result?.tokensBefore !== undefined ? { tokens_before: result.tokensBefore } : {}),
+          ...(typeof result?.summary === "string" ? { summary: result.summary } : {}),
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        const isClientError = /nothing to compact|already compacted|too small|no model/i.test(message);
-        return {
-          ok: false,
-          status: isClientError ? 400 : 500,
-          error: message || "压缩上下文失败",
-        };
+        const aborted = nativeAborted === true;
+        runLog.warning`manual compaction ended session=${shortSessionId(sessionId)} aborted=${aborted} error=${clipLogText(message)}`;
+        this.broadcastGlobalEvent("compaction_end", {
+          session_id: sessionId,
+          reason: "manual",
+          aborted,
+          error_message: message || "压缩上下文失败",
+        });
+      } finally {
+        unsub();
+        this.compactingSessions.delete(sessionId);
+        this.emitSessionStatus(sessionId);
+        if (!this.disposedSessions.has(sessionId)) {
+          this.scheduleDrainPendingWakeups(sessionId);
+        }
       }
+    })();
 
-      ensured.handle.lastUsedAt = Date.now();
-      const sm = ensured.handle.sessionManager;
-      const latestMeta = this.store.syncSessionState(sessionId, sm, { touch: true }) || meta;
-      return {
-        ok: true,
-        session_id: sessionId,
-        context_usage: this.getContextUsageSnapshot(latestMeta, sm, ensured.handle.session),
-        messages: serializeBranchMessages(sm.getBranch()),
-        tree: buildTreeResponse(sm),
-        leaf_id: sm.getLeafId(),
-      };
-    } finally {
-      this.pendingSessionOps.delete(sessionId);
-    }
-  }
-
-  private isUserLikeEntry(entry: ReturnType<SessionManager["getEntry"]>): boolean {
-    if (!entry) return false;
-    const raw = entry as unknown as Record<string, unknown>;
-    if (raw.type === "message") {
-      const msg = raw.message as Record<string, unknown> | undefined;
-      return msg?.role === "user";
-    }
-    return raw.type === "custom_message";
+    return {
+      ok: true,
+      status: 202,
+      session_id: sessionId,
+      session_status: "compacting",
+    };
   }
 
   private extractRollbackEditorDraft(
     entry: ReturnType<SessionManager["getEntry"]>
   ): {
     text: string;
-    images: Array<{
-      data: string;
-      mime_type: string;
-      name?: string;
-      uploaded_filename?: string;
-      preview_url?: string;
-      size?: number;
-      path?: string;
-    }>;
+    images: EditorRestoredImage[];
   } | undefined {
     if (!entry) return undefined;
     const raw = entry as unknown as Record<string, unknown>;
@@ -3189,25 +3455,7 @@ export class RunManager {
     ) {
       text = "";
     }
-    const images = extracted.images.map((img) => {
-      const isUploaded = img.data.startsWith("/api/agent/attachments/");
-      const uploadedFilename =
-        img.uploaded_filename ||
-        (isUploaded ? decodeURIComponent(img.data.slice("/api/agent/attachments/".length)) : undefined);
-      return {
-        data: img.data,
-        mime_type: img.mime_type,
-        ...(img.name ? { name: img.name } : {}),
-        ...(img.size !== undefined ? { size: img.size } : {}),
-        ...(img.path ? { path: img.path } : {}),
-        ...(uploadedFilename
-          ? { uploaded_filename: uploadedFilename, preview_url: img.data }
-          : img.data.startsWith("/")
-            ? { preview_url: img.data }
-            : {}),
-      };
-    });
-    return { text, images };
+    return { text, images: extracted.images.map(buildRestoredMessageImage) };
   }
 
   private disposeLiveHandle(sessionId: string, handle: LiveSessionHandle): void {
@@ -3225,7 +3473,7 @@ export class RunManager {
     sessionId: string,
     targetId: string,
     abortRunning = true,
-    exact = false
+    action: NavigateTreeAction = "switch_branch"
   ): Promise<
     | {
         ok: true;
@@ -3235,53 +3483,35 @@ export class RunManager {
         tree: ReturnType<typeof buildTreeResponse>;
         context_usage: SessionContextUsage;
         editor_text?: string;
-        editor_images?: Array<{
-          data: string;
-          mime_type: string;
-          name?: string;
-          uploaded_filename?: string;
-          preview_url?: string;
-          size?: number;
-          path?: string;
-        }>;
+        editor_images?: EditorRestoredImage[];
       }
-    | { ok: false; status: number; error: string }
+    | { ok: false; status: number; code?: string; error: string }
   > {
     const meta = this.store.getMeta(sessionId);
     if (!meta) {
       return { ok: false, status: 404, error: "会话不存在" };
     }
-    const existingLive = this.liveSessions.get(sessionId);
-    if (existingLive?.session.isCompacting || this.pendingSessionOps.has(sessionId)) {
-      return { ok: false, status: 409, error: "会话正在忙碌中，请稍候" };
+    if (this.isSessionCompacting(sessionId)) {
+      return { ok: false, status: 409, code: "session_compacting", error: "会话正在压缩上下文，请稍候" };
+    }
+    if (this.pendingSessionOps.has(sessionId)) {
+      return { ok: false, status: 409, code: "session_busy", error: "会话正在忙碌中，请稍候" };
     }
     if (this.isSessionRunning(sessionId) && !abortRunning) {
-      return { ok: false, status: 409, error: "会话正在运行中，请先停止再切换版本节点" };
+      return { ok: false, status: 409, code: "session_running", error: "会话正在运行中，请先停止再切换版本节点" };
     }
 
-    // Hold session lock across abort() so concurrent startRun/compact cannot slip in before navigateTree runs.
+    // Hold session lock across abort() so concurrent submitMessage/compact cannot slip in before navigateTree runs.
     this.pendingSessionOps.add(sessionId);
     try {
       if (this.isSessionRunning(sessionId)) {
         await this.abort(sessionId);
       }
       const handle = this.liveSessions.get(sessionId);
-      let sm: SessionManager | undefined;
-      let prevLeafId: string | null = null;
-      let editorDraft:
-        | {
-            text: string;
-            images: Array<{
-              data: string;
-              mime_type: string;
-              name?: string;
-              uploaded_filename?: string;
-              preview_url?: string;
-              size?: number;
-              path?: string;
-            }>;
-          }
-        | undefined;
+      const sm = handle ? handle.sessionManager : this.store.openManager(sessionId);
+      if (!sm) {
+        return { ok: false, status: 404, error: "会话不存在" };
+      }
 
       if (handle) {
         try {
@@ -3289,96 +3519,68 @@ export class RunManager {
         } catch {
           // ignore
         }
-        sm = handle.sessionManager;
-        prevLeafId = sm.getLeafId();
-        const entry = sm.getEntry(targetId);
-        if (!entry) {
-          return { ok: false, status: 404, error: `未找到目标节点 ${targetId}` };
-        }
-        if (exact) {
-          if (prevLeafId !== targetId) {
-            if (this.isUserLikeEntry(entry)) {
-              // Exact jump to a user leaf (e.g. undo-revert): branch directly without stepping to parent.
-              sm.branch(targetId);
-              this.disposeLiveHandle(sessionId, handle);
-            } else {
-              await handle.session.navigateTree(targetId);
-            }
+      }
+
+      const prevLeafId = sm.getLeafId();
+      const entry = sm.getEntry(targetId);
+      if (!entry) {
+        return { ok: false, status: 404, error: `未找到目标节点 ${targetId}` };
+      }
+
+      let editorDraft:
+        | {
+            text: string;
+            images: EditorRestoredImage[];
           }
+        | undefined;
+
+      if (action === "edit_user") {
+        const draft = this.extractRollbackEditorDraft(entry);
+        if (draft === undefined) {
+          return { ok: false, status: 400, error: "只能撤回并重新编辑用户消息节点" };
+        }
+        editorDraft = draft;
+        if (entry.parentId === null) {
+          sm.resetLeaf();
         } else {
-          const draft = this.extractRollbackEditorDraft(entry);
-          const isCurrentLeaf = prevLeafId === targetId;
-          if (isCurrentLeaf && draft !== undefined) {
-            // AgentSession.navigateTree no-ops when targetId === currentLeafId; withdraw user leaf explicitly.
-            editorDraft = draft;
-            if (entry.parentId === null) {
-              sm.resetLeaf();
-              this.disposeLiveHandle(sessionId, handle);
-            } else {
-              const parentEntry = sm.getEntry(entry.parentId);
-              if (this.isUserLikeEntry(parentEntry)) {
-                // Avoid calling session.navigateTree on a user parent (which would double-skip to grandparent).
-                sm.branch(entry.parentId);
-                this.disposeLiveHandle(sessionId, handle);
-              } else {
-                await handle.session.navigateTree(entry.parentId);
-              }
-            }
-          } else {
-            await handle.session.navigateTree(targetId);
-            if (draft !== undefined) {
-              editorDraft = draft;
-            }
-          }
+          sm.branch(entry.parentId);
         }
-        handle.lastUsedAt = Date.now();
+      } else if (prevLeafId === targetId) {
+        return {
+          ok: true,
+          leaf_id: prevLeafId,
+          prev_leaf_id: prevLeafId,
+          messages: serializeBranchMessages(sm.getBranch()),
+          tree: buildTreeResponse(sm),
+          context_usage: this.getContextUsageSnapshot(meta, sm, handle?.session),
+        };
       } else {
-        sm = this.store.openManager(sessionId);
-        if (!sm) {
-          return { ok: false, status: 404, error: "会话不存在" };
-        }
-        prevLeafId = sm.getLeafId();
-        const entry = sm.getEntry(targetId);
-        if (!entry) {
-          return { ok: false, status: 404, error: `未找到目标节点 ${targetId}` };
-        }
-        if (exact) {
-          if (prevLeafId !== targetId) {
-            sm.branch(targetId);
-          }
-        } else {
-          editorDraft = this.extractRollbackEditorDraft(entry);
-          if (editorDraft !== undefined) {
-            if (entry.parentId === null) {
-              sm.resetLeaf();
-            } else {
-              sm.branch(entry.parentId);
-            }
-          } else {
-            sm.branch(targetId);
-          }
-        }
+        sm.branch(targetId);
+      }
+
+      if (handle) {
+        handle.session.refreshContext();
+        handle.lastUsedAt = Date.now();
       }
 
       this.lastTurnMetrics.delete(sessionId);
       const latestMeta = this.store.syncSessionState(sessionId, sm, { touch: true }) || meta;
-      const activeHandle = this.liveSessions.get(sessionId);
       return {
         ok: true,
         leaf_id: sm.getLeafId(),
         prev_leaf_id: prevLeafId,
         messages: serializeBranchMessages(sm.getBranch()),
         tree: buildTreeResponse(sm),
-        context_usage: this.getContextUsageSnapshot(latestMeta, sm, activeHandle?.session),
+        context_usage: this.getContextUsageSnapshot(latestMeta, sm, handle?.session),
         ...(editorDraft !== undefined ? { editor_text: editorDraft.text } : {}),
         ...(editorDraft && editorDraft.images.length > 0 ? { editor_images: editorDraft.images } : {}),
       };
     } finally {
-      this.pendingSessionOps.delete(sessionId);
+      this.releaseSessionOp(sessionId);
     }
   }
 
-  getSessionDetail(sessionId: string) {
+  getSessionDetail(sessionId: string, connId?: string) {
     const meta = this.store.getMeta(sessionId);
     if (!meta) return undefined;
     const handle = this.liveSessions.get(sessionId);
@@ -3388,10 +3590,32 @@ export class RunManager {
     const sm = handle ? handle.sessionManager : this.store.openManager(sessionId);
     if (!sm) return undefined;
     const activeRun = this.runs.get(sessionId);
-    const running = Boolean(activeRun && !activeRun.finished);
+    const status = this.getSessionStatus(sessionId);
+    const running = status === "running";
+    const cleanConnId = (connId || "").trim();
+    const inUseByOther = Boolean(
+      running &&
+        activeRun?.ownerConnId &&
+        activeRun.ownerConnId !== cleanConnId &&
+        this.getLiveConnection(activeRun.ownerConnId)
+    );
+    const pendingConfirmations: PendingConfirmationSnapshot[] =
+      running && activeRun
+        ? Array.from(activeRun.pendingConfirmations.values()).map(serializeConfirmSnapshot)
+        : [];
+    const pendingQuestions: PendingQuestionSnapshot[] =
+      running && activeRun
+        ? Array.from(activeRun.pendingQuestions.values()).map(serializeQuestionSnapshot)
+        : [];
+    const takeover: TakeoverSnapshot | null =
+      running && activeRun ? serializeTakeoverSnapshot(activeRun) : null;
+
     return {
       ...meta,
+      status,
       running,
+      ...(running && activeRun?.retryInfo ? { retry_info: activeRun.retryInfo } : {}),
+      in_use_by_other: inUseByOther,
       last_seq: running && activeRun ? activeRun.persistedSeq : 0,
       leaf_id: sm.getLeafId(),
       messages: serializeBranchMessages(sm.getBranch()),
@@ -3399,6 +3623,9 @@ export class RunManager {
       context_usage: this.getContextUsageSnapshot(meta, sm, handle?.session),
       queued: this.getQueuedMessages(sessionId, handle?.session),
       active_tasks: this.taskRuntime.listActiveTasks(sessionId),
+      pending_confirmations: pendingConfirmations,
+      pending_questions: pendingQuestions,
+      ...(takeover ? { takeover } : {}),
     };
   }
 
@@ -3410,42 +3637,49 @@ export class RunManager {
   }
 
   async disposeSession(sessionId: string): Promise<void> {
+    this.disposedSessions.add(sessionId);
+    this.pendingWakeupsBySession.delete(sessionId);
+    this.taskRuntime.cancelSessionTasks(sessionId);
     const titleAbort = this.titleGenAborts.get(sessionId);
     if (titleAbort) {
       titleAbort.abort();
       this.titleGenAborts.delete(sessionId);
     }
-    if (this.isSessionRunning(sessionId)) {
+    if (this.isSessionRunning(sessionId) || this.compactingSessions.has(sessionId)) {
       await this.abort(sessionId);
     }
+    this.compactingSessions.delete(sessionId);
     const existingRun = this.runs.get(sessionId);
     if (existingRun) {
       if (existingRun.cleanupTimer) {
         clearTimeout(existingRun.cleanupTimer);
         existingRun.cleanupTimer = undefined;
       }
-      existingRun.closeSubscribers?.();
+      existingRun.ownerConnId = null;
     }
     const handle = this.liveSessions.get(sessionId);
     if (handle) {
-      handle.session.dispose();
-      this.liveSessions.delete(sessionId);
+      this.disposeLiveHandle(sessionId, handle);
     }
     this.runs.delete(sessionId);
     this.lastTurnMetrics.delete(sessionId);
+    this.shadowQueues.delete(sessionId);
   }
 
   async shutdownAll(): Promise<void> {
+    this.pendingWakeupsBySession.clear();
+    this.disposedSessions.clear();
+    this.compactingSessions.clear();
     this.taskRuntime.dispose();
-    for (const entry of Array.from(this.globalEventClients)) {
-      clearInterval(entry.hb);
+    for (const conn of Array.from(this.connections.values())) {
+      clearInterval(conn.heartbeatTimer);
       try {
-        if (!entry.res.writableEnded && !entry.res.destroyed) entry.res.end();
+        if (!conn.res.writableEnded && !conn.res.destroyed) conn.res.end();
       } catch {
         // ignore
       }
     }
-    this.globalEventClients.clear();
+    this.connections.clear();
     if (this.idleSweepTimer) {
       clearInterval(this.idleSweepTimer);
       this.idleSweepTimer = undefined;
@@ -3463,7 +3697,7 @@ export class RunManager {
             clearTimeout(run.cleanupTimer);
             run.cleanupTimer = undefined;
           }
-          run.closeSubscribers?.();
+          run.ownerConnId = null;
         }
       })
     );

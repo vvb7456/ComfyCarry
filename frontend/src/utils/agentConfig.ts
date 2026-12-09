@@ -127,10 +127,10 @@ export function normalizeAgentConfig(payload?: Partial<AgentConfig> | null): Age
       }))
     : []
 
-  const rawPrompts = payload.prompts && typeof payload.prompts === 'object' ? payload.prompts : {}
   const rawTools = payload.tools && typeof payload.tools === 'object' ? payload.tools : {}
-  const { default_permission: _legacyPerm, ...rest } = payload as Partial<AgentConfig> & {
+  const { default_permission: _legacyPerm, prompts: _legacyPrompts, ...rest } = payload as Partial<AgentConfig> & {
     default_permission?: unknown
+    prompts?: unknown
   }
 
   return {
@@ -146,12 +146,7 @@ export function normalizeAgentConfig(payload?: Partial<AgentConfig> | null): Age
     ui: normalizeAgentUiSettings(rest.ui),
     providers,
     custom_endpoints,
-    prompts: {
-      native: typeof rawPrompts.native === 'string' ? rawPrompts.native : '',
-      bash: typeof rawPrompts.bash === 'string' ? rawPrompts.bash : '',
-    },
     tools: {
-      native: rawTools.native && typeof rawTools.native === 'object' ? { ...rawTools.native } : {},
       bash: rawTools.bash && typeof rawTools.bash === 'object' ? { ...rawTools.bash } : {},
     },
   }

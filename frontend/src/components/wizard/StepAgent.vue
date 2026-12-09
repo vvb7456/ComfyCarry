@@ -2,7 +2,8 @@
 import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWizardState } from '@/composables/useWizardState'
-import { formatContextShort, useWizardLlm } from '@/composables/useWizardLlm'
+import { useWizardAgent } from '@/composables/useWizardAgent'
+import { formatContextTokens, getCustomProtocolOptions } from '@/utils/agentProviderHelpers'
 import WizardStepLayout from './WizardStepLayout.vue'
 import BrandIcon from '@/components/ui/BrandIcon.vue'
 import ModeCard from '@/components/ui/ModeCard.vue'
@@ -14,12 +15,12 @@ import AlertBanner from '@/components/ui/AlertBanner.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import type { AgentCustomApiType } from '@/types/agent'
 
-defineOptions({ name: 'StepLlm' })
+defineOptions({ name: 'StepAgent' })
 
 const { t } = useI18n({ useScope: 'global' })
 const { nextStep, prevStep } = useWizardState()
 const {
-  llmMode,
+  agentMode,
   catalogLoading,
   catalogError,
   builtInProviders,
@@ -53,7 +54,8 @@ const {
   testConnection,
   commitToWizardConfig,
   clearFeedback,
-} = useWizardLlm()
+  invalidateCustomFetch,
+} = useWizardAgent()
 
 const nextLabel = computed(() =>
   willConfigureOnNext.value ? t('wizard.btn.next') : t('wizard.btn.skip'),
@@ -83,27 +85,22 @@ const builtInModelOptions = computed<SelectOption[]>(() =>
   (selectedBuiltInProvider.value?.models ?? []).map(m => ({
     value: m.id,
     label: m.name || m.id,
-    hint: formatContextShort(m.context_window) || undefined,
+    hint: formatContextTokens(m.context_window) || undefined,
   })),
 )
 
-const customProtocolOptions: SelectOption[] = [
-  { value: 'openai-completions', label: 'OpenAI Chat Completions' },
-  { value: 'openai-responses', label: 'OpenAI Responses' },
-  { value: 'anthropic-messages', label: 'Anthropic Messages' },
-  { value: 'google-generative-ai', label: 'Google Generative AI' },
-]
+const customProtocolOptions = computed<SelectOption[]>(() => getCustomProtocolOptions(t))
 
 const customModelOptions = computed<SelectOption[]>(() =>
   customFetchedModels.value.map(m => ({
     value: m.id,
     label: m.name || m.id,
-    hint: formatContextShort(m.context_window) || undefined,
+    hint: formatContextTokens(m.context_window) || undefined,
   })),
 )
 
 const testDisabled = computed(() =>
-  llmMode.value === 'builtin' ? !isBuiltInComplete.value : !isCustomComplete.value,
+  agentMode.value === 'builtin' ? !isBuiltInComplete.value : !isCustomComplete.value,
 )
 
 function handleProviderSelect(v: string | number | boolean) {
@@ -112,7 +109,7 @@ function handleProviderSelect(v: string | number | boolean) {
 
 function handleProtocolSelect(v: string | number | boolean) {
   customApi.value = String(v) as AgentCustomApiType
-  clearFeedback()
+  invalidateCustomFetch()
 }
 
 function onNext() {
@@ -142,16 +139,16 @@ onMounted(() => {
       <BrandIcon name="pi" variant="mono" size="sm" />
     </template>
 
-    <AlertBanner v-if="hasImportedAgentConfig && !llmMode" tone="info" dense>
+    <AlertBanner v-if="hasImportedAgentConfig && !agentMode" tone="info" dense>
       {{ importedHintText }}
     </AlertBanner>
 
-    <div class="step-llm__cards">
+    <div class="step-agent__cards">
       <ModeCard
         icon="auto_awesome"
         :title="t('wizard.step6.builtin_title')"
         :description="t('wizard.step6.builtin_desc')"
-        :selected="llmMode === 'builtin'"
+        :selected="agentMode === 'builtin'"
         @click="selectMode('builtin')"
       />
 
@@ -159,13 +156,13 @@ onMounted(() => {
         icon="dns"
         :title="t('wizard.step6.custom_title')"
         :description="t('wizard.step6.custom_desc')"
-        :selected="llmMode === 'custom'"
+        :selected="agentMode === 'custom'"
         @click="selectMode('custom')"
       />
     </div>
 
     <!-- 内置提供商内联表单 -->
-    <div v-if="llmMode === 'builtin'" class="step-llm__fields">
+    <div v-if="agentMode === 'builtin'" class="step-agent__fields">
       <AlertBanner v-if="catalogError" tone="danger" dense>
         {{ catalogError }}
       </AlertBanner>
@@ -202,7 +199,7 @@ onMounted(() => {
             :id="id"
             v-model="builtinBaseUrl"
             type="text"
-            class="form-input step-llm__mono"
+            class="form-input step-agent__mono"
             :placeholder="selectedBuiltInProvider?.base_url || t('wizard.step6.base_url_placeholder')"
             @input="clearFeedback"
           />
@@ -224,7 +221,7 @@ onMounted(() => {
         </template>
       </FormField>
 
-      <div class="step-llm__test-row">
+      <div class="step-agent__test-row">
         <BaseButton
           variant="default"
           size="sm"
@@ -237,8 +234,8 @@ onMounted(() => {
         </BaseButton>
         <span
           v-if="testResult"
-          class="step-llm__test-msg"
-          :class="testResult.ok ? 'step-llm__test-msg--ok' : 'step-llm__test-msg--err'"
+          class="step-agent__test-msg"
+          :class="testResult.ok ? 'step-agent__test-msg--ok' : 'step-agent__test-msg--err'"
         >
           {{ testResult.message }}
         </span>
@@ -246,8 +243,8 @@ onMounted(() => {
     </div>
 
     <!-- 自定义提供商内联表单 -->
-    <div v-else-if="llmMode === 'custom'" class="step-llm__fields">
-      <div class="step-llm__grid">
+    <div v-else-if="agentMode === 'custom'" class="step-agent__fields">
+      <div class="step-agent__grid">
         <FormField :label="t('wizard.step6.custom_name')">
           <template #default="{ id }">
             <input
@@ -278,9 +275,9 @@ onMounted(() => {
             :id="id"
             v-model="customBaseUrl"
             type="text"
-            class="form-input step-llm__mono"
+            class="form-input step-agent__mono"
             :placeholder="t('wizard.step6.base_url_placeholder')"
-            @input="clearFeedback"
+            @input="invalidateCustomFetch"
           />
         </template>
       </FormField>
@@ -291,19 +288,19 @@ onMounted(() => {
             :id="id"
             v-model="customApiKey"
             :placeholder="t('wizard.step6.api_key_placeholder')"
-            @update:model-value="clearFeedback"
+            @update:model-value="invalidateCustomFetch"
           />
         </template>
       </FormField>
 
       <FormField :label="t('wizard.step6.model')">
         <template v-if="fetchModelsCount > 0" #label-right>
-          <span class="step-llm__fetched-badge">
+          <span class="step-agent__fetched-badge">
             {{ t('wizard.step6.fetched_count', { count: fetchModelsCount }) }}
           </span>
         </template>
         <template #default="{ id }">
-          <div class="step-llm__model-row">
+          <div class="step-agent__model-row">
             <BaseSelect
               :id="id"
               v-model="customModelId"
@@ -312,7 +309,7 @@ onMounted(() => {
               allow-custom
               :placeholder="t('wizard.step6.model_placeholder')"
               :search-placeholder="t('wizard.step6.search_model')"
-              class="step-llm__model-select"
+              class="step-agent__model-select"
               @update:model-value="clearFeedback"
             />
             <BaseButton
@@ -334,7 +331,7 @@ onMounted(() => {
         </template>
       </FormField>
 
-      <div class="step-llm__test-row">
+      <div class="step-agent__test-row">
         <BaseButton
           variant="default"
           size="sm"
@@ -347,8 +344,8 @@ onMounted(() => {
         </BaseButton>
         <span
           v-if="testResult"
-          class="step-llm__test-msg"
-          :class="testResult.ok ? 'step-llm__test-msg--ok' : 'step-llm__test-msg--err'"
+          class="step-agent__test-msg"
+          :class="testResult.ok ? 'step-agent__test-msg--ok' : 'step-agent__test-msg--err'"
         >
           {{ testResult.message }}
         </span>
@@ -358,73 +355,73 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.step-llm__cards {
+.step-agent__cards {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
   margin-bottom: 16px;
 }
 
-.step-llm__fields {
+.step-agent__fields {
   display: flex;
   flex-direction: column;
   gap: 12px;
   margin-bottom: 16px;
 }
 
-.step-llm__grid {
+.step-agent__grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
 
-.step-llm__mono {
+.step-agent__mono {
   font-family: var(--font-mono);
 }
 
-.step-llm__model-row {
+.step-agent__model-row {
   display: flex;
   gap: 8px;
   align-items: center;
 }
 
-.step-llm__model-select {
+.step-agent__model-select {
   flex: 1;
   min-width: 0;
 }
 
-.step-llm__fetched-badge {
+.step-agent__fetched-badge {
   font-size: .78rem;
   font-weight: 400;
   color: var(--green);
 }
 
-.step-llm__test-row {
+.step-agent__test-row {
   display: flex;
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
 }
 
-.step-llm__test-msg {
+.step-agent__test-msg {
   font-size: .85rem;
 }
 
-.step-llm__test-msg--ok {
+.step-agent__test-msg--ok {
   color: var(--green);
 }
 
-.step-llm__test-msg--err {
+.step-agent__test-msg--err {
   color: var(--red);
 }
 
 @media (max-width: 640px) {
-  .step-llm__cards,
-  .step-llm__grid {
+  .step-agent__cards,
+  .step-agent__grid {
     grid-template-columns: 1fr;
   }
 
-  .step-llm__model-row {
+  .step-agent__model-row {
     flex-direction: column;
     align-items: stretch;
   }

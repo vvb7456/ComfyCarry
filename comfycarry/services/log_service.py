@@ -87,6 +87,17 @@ def _normalize_cr_line(ln: str) -> str:
     return parts[-1] if parts else ""
 
 
+def parse_log_query(args, *, default_lines: int = 100) -> tuple[int, int | None]:
+    """解析日志分页查询参数 lines 与 before。"""
+    try:
+        lines = int(args.get("lines", str(default_lines)))
+    except (ValueError, TypeError):
+        lines = default_lines
+    before = args.get("before")
+    before_int = int(before) if before and before.isdigit() else None
+    return lines, before_int
+
+
 def read_history(path: str, before: int | None = None, lines: int = 100, filter_re: re.Pattern | None = None) -> dict:
     """读日志文件 history。
 

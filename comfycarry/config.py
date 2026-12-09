@@ -95,6 +95,14 @@ COMFYUI_PATH = "{ComfyUI}"
 DASHBOARD_ENV_FILE = WORKSPACE_ROOT / ".dashboard_env"
 
 
+def get_agent_data_dir() -> Path:
+    return (WORKSPACE_ROOT / ".Pi_Agent").resolve()
+
+
+def get_agent_attachments_dir() -> Path:
+    return (get_agent_data_dir() / "attachments").resolve()
+
+
 def _load_config():
     if DASHBOARD_ENV_FILE.exists():
         try:

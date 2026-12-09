@@ -265,11 +265,15 @@ const KNOWN_ERROR_HINTS: Record<string, { message: string; hint?: string }> = {
   },
 };
 
+// Strip i18n namespaces such as "models.err.dl_url_required" -> "dl_url_required"
+function stripErrorKeyNamespace(rawKey: string): string {
+  const lastDot = rawKey.lastIndexOf(".");
+  return lastDot >= 0 ? rawKey.slice(lastDot + 1) : rawKey;
+}
+
 export function lookupKnownErrorHint(rawKey?: string): { message: string; hint?: string } | undefined {
   if (!rawKey) return undefined;
-  const lastDot = rawKey.lastIndexOf(".");
-  const key = lastDot >= 0 ? rawKey.slice(lastDot + 1) : rawKey;
-  return KNOWN_ERROR_HINTS[key];
+  return KNOWN_ERROR_HINTS[stripErrorKeyNamespace(rawKey)];
 }
 
 function extractErrorKey(data: unknown): string | undefined {
@@ -280,10 +284,7 @@ function extractErrorKey(data: unknown): string | undefined {
     (typeof rec.error === "string" && rec.error) ||
     (typeof rec.code === "string" && rec.code) ||
     "";
-  if (!raw) return undefined;
-  // Strip i18n namespaces such as "models.err.dl_url_required" -> "dl_url_required"
-  const lastDot = raw.lastIndexOf(".");
-  return lastDot >= 0 ? raw.slice(lastDot + 1) : raw;
+  return raw ? stripErrorKeyNamespace(raw) : undefined;
 }
 
 function extractRawDetail(data: unknown): string | undefined {
@@ -342,6 +343,7 @@ export function toolError(
     error_code?: string;
     hint?: string;
     data?: unknown;
+    extra?: Record<string, unknown>;
   },
   maxChars = 16_000
 ): ToolTextResult {
@@ -356,6 +358,7 @@ export function toolError(
   const hint = opts.hint || known?.hint || (opts.status ? fallbackHttpHint(opts.status) : undefined);
 
   const payload: Record<string, unknown> = {
+    ...(opts.extra || {}),
     ok: false,
     ...(opts.status !== undefined ? { status: opts.status } : {}),
     error: message,

@@ -9,6 +9,7 @@ import { useDisclosure } from '@/composables/agent/useDisclosure'
 import type { TimelineRow } from '@/composables/agent/timelineProjection'
 import { useFileViewerStore } from '@/stores/fileViewer'
 import type { AgentPendingConfirm } from '@/types/agent'
+import { findScrollParent } from '@/utils/dom'
 
 defineOptions({ name: 'AgentContextGroup' })
 
@@ -32,28 +33,11 @@ const emit = defineEmits<{
   imageLoad: []
 }>()
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 const fileViewerStore = useFileViewerStore()
 
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLElement | null>(null)
-
-function findScrollParent(el: HTMLElement | null): HTMLElement | null {
-  let cur = el?.parentElement ?? null
-  while (cur) {
-    const style = getComputedStyle(cur)
-    const overflowY = style.overflowY
-    if (
-      (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay')
-      && cur.scrollHeight > cur.clientHeight
-    ) {
-      return cur
-    }
-    cur = cur.parentElement
-  }
-  return null
-}
 
 function handleOpenChange(nextOpen: boolean) {
   // Collapsing from a sticky header would strand the viewport below the group; compensate scroll before collapsing.
@@ -64,7 +48,10 @@ function handleOpenChange(nextOpen: boolean) {
       - rootRef.value.getBoundingClientRect().top
       - marginTop
     if (stuck > 0) {
-      findScrollParent(rootRef.value)?.scrollBy({ top: -stuck, behavior: 'instant' })
+      findScrollParent(rootRef.value, { includeOverlay: true, requireOverflow: true })?.scrollBy({
+        top: -stuck,
+        behavior: 'instant',
+      })
     }
   }
   emit('update:open', nextOpen)
@@ -91,7 +78,6 @@ interface ActivityHeaderParts {
  */
 const headerParts = computed<ActivityHeaderParts>(() => {
   const s = props.row.summary
-  const zh = isZh.value
   const live = props.row.streaming
 
   let verb = ''
@@ -99,44 +85,46 @@ const headerParts = computed<ActivityHeaderParts>(() => {
   let secondary = ''
 
   if (s.primaryMode === 'edit') {
-    verb = live ? (zh ? '正在编辑' : 'Editing') : (zh ? '已编辑' : 'Edited')
+    verb = t(live ? 'agent.timeline.editing' : 'agent.timeline.edited')
     subject = s.editedFiles.length <= 2
       ? s.editedFiles.join(', ')
-      : (zh ? `${s.editedFiles.length} 个文件` : `${s.editedFiles.length} files`)
+      : t('agent.timeline.files_other', { count: s.editedFiles.length })
     if (s.totalSteps > s.editedFiles.length) {
-      secondary = zh ? `共 ${s.totalSteps} 步` : `${s.totalSteps} steps`
+      secondary = t('agent.timeline.steps_total', { count: s.totalSteps })
     }
   } else if (s.primaryMode === 'run') {
-    verb = live ? (zh ? '正在运行' : 'Running') : (zh ? '已运行' : 'Ran')
-    subject = zh
-      ? `${s.commandCount} 次命令`
-      : (s.commandCount === 1 ? '1 command' : `${s.commandCount} commands`)
+    verb = t(live ? 'agent.timeline.running' : 'agent.timeline.ran')
+    subject = s.commandCount === 1
+      ? t('agent.timeline.commands_one')
+      : t('agent.timeline.commands_other', { count: s.commandCount })
     if (s.totalSteps > s.commandCount) {
-      secondary = zh ? `共 ${s.totalSteps} 步` : `${s.totalSteps} steps`
+      secondary = t('agent.timeline.steps_total', { count: s.totalSteps })
     }
   } else if (s.primaryMode === 'tool') {
     if (s.toolNames.length > 0 && s.toolNames.length <= 2 && s.totalSteps <= 3) {
-      verb = live ? (zh ? '正在执行' : 'Using') : (zh ? '已执行' : 'Used')
-      subject = s.toolNames.join(zh ? '、' : ', ')
+      verb = t(live ? 'agent.timeline.using' : 'agent.timeline.used')
+      subject = s.toolNames.join(t('agent.timeline.list_sep'))
     } else {
-      verb = live ? (zh ? '正在执行' : 'Running') : (zh ? '已执行' : 'Ran')
-      subject = zh ? `${s.totalSteps} 步操作` : `${s.totalSteps} steps`
+      verb = t(live ? 'agent.timeline.running' : 'agent.timeline.ran')
+      subject = t('agent.timeline.steps', { count: s.totalSteps })
     }
   } else if (s.primaryMode === 'explore') {
     const fCount = s.readFiles.length || s.readCount
     const hasOnlyReads = fCount > 0 && s.searchCount === 0 && s.inspectCount === 0
     if (hasOnlyReads) {
-      verb = live ? (zh ? '正在读取' : 'Reading') : (zh ? '已读取' : 'Read')
-      subject = zh ? `${fCount} 个文件` : (fCount === 1 ? '1 file' : `${fCount} files`)
+      verb = t(live ? 'agent.timeline.reading' : 'agent.timeline.read')
+      subject = fCount === 1
+        ? t('agent.timeline.files_one')
+        : t('agent.timeline.files_other', { count: fCount })
     } else {
-      verb = live ? (zh ? '正在查看' : 'Exploring') : (zh ? '已查看' : 'Explored')
-      subject = zh ? `${s.totalSteps} 项信息` : `${s.totalSteps} steps`
+      verb = t(live ? 'agent.timeline.exploring' : 'agent.timeline.explored')
+      subject = t('agent.timeline.explore_items', { count: s.totalSteps })
     }
   } else {
-    verb = zh ? '已完成' : 'Finished'
-    subject = zh
-      ? `${s.finishCount} 个后台任务`
-      : (s.finishCount === 1 ? '1 background task' : `${s.finishCount} background tasks`)
+    verb = t('agent.timeline.finished')
+    subject = s.finishCount === 1
+      ? t('agent.timeline.bg_tasks_one')
+      : t('agent.timeline.bg_tasks_other', { count: s.finishCount })
   }
 
   const fullText = [verb, subject, secondary ? `· ${secondary}` : ''].filter(Boolean).join(' ')
@@ -190,7 +178,7 @@ function toggleReadBatch(key: string) {
       <button
         type="button"
         class="guide-rail-hit"
-        :aria-label="isZh ? '收起步骤组' : 'Collapse steps'"
+        :aria-label="t('agent.timeline.collapse_steps')"
         @click="disclosure.setOpen(false)"
       />
 
@@ -213,12 +201,12 @@ function toggleReadBatch(key: string) {
                 :aria-expanded="Boolean(readBatchOpenByKey[entry.key])"
                 @click="toggleReadBatch(entry.key)"
               >
-                <span class="read-batch-verb">{{ isZh ? '读取' : 'Read' }}</span>
+                <span class="read-batch-verb">{{ t('agent.timeline.read_batch') }}</span>
                 <span class="read-batch-count">
                   {{
                     entry.paths.length <= 2
                       ? entry.paths.map(shortFileName).join(', ')
-                      : (isZh ? `${entry.items.length} 个文件` : `${entry.items.length} files`)
+                      : t('agent.timeline.files_other', { count: entry.items.length })
                   }}
                 </span>
                 <MsIcon

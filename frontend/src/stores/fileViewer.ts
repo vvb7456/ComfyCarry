@@ -1,7 +1,9 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { useToast } from '@/composables/useToast'
-import { apiErrorText, httpStatusFallback, networkErrorText, type ApiErrorBody } from '@/utils/apiError'
+import { useApiFetch } from '@/composables/useApiFetch'
+import i18n from '@/i18n/vue-i18n'
+import { httpStatusFallback, networkErrorText } from '@/utils/apiError'
 import type { DiffItem, LineRange } from '@/components/agent/diff/types'
 import {
   buildRawFileUrl,
@@ -50,7 +52,6 @@ export interface TabViewState {
   selectedRange: LineRange | null
   viewMode: TabViewMode
   notFound: boolean
-  unseen: boolean
 }
 
 export interface LoadedFileContent {
@@ -123,6 +124,7 @@ function isAbortError(err: unknown, signal?: AbortSignal): boolean {
 
 export const useFileViewerStore = defineStore('fileViewer', () => {
   const { toast } = useToast({ scope: 'agent' })
+  const { getResult, postResult } = useApiFetch()
 
   const panelOpen = ref(false)
   const tabs = ref<ViewerTab[]>([])
@@ -171,7 +173,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         selectedRange: null,
         viewMode: path ? defaultViewModeForPath(path) : 'preview',
         notFound: false,
-        unseen: false,
       }
       viewStates.value = { ...viewStates.value, [key]: state }
     }
@@ -266,7 +267,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         activeTabId.value = id
         panelOpen.value = true
         setTabFlag(id, { unseen: false })
-        updateViewState(id, { unseen: false }, path)
       }
       return tabs.value.find((t) => t.id === id) ?? existing
     }
@@ -302,38 +302,53 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
       activeTabId.value = id
       panelOpen.value = true
       setTabFlag(id, { unseen: false })
-      updateViewState(id, { unseen: false }, path)
     }
 
     return newTab
   }
 
+  interface FileStatResponse {
+    exists?: boolean
+    is_file?: boolean
+    size?: number
+    mtime?: number
+    path?: string
+  }
+
+  interface FileReadResponse {
+    ok?: boolean
+    is_binary?: boolean
+    content?: string
+    size?: number
+    mtime?: number
+    path?: string
+  }
+
   async function fetchFileContent(path: string, signal: AbortSignal): Promise<
     | { ok: true; content: LoadedFileContent }
-    | { ok: false; missing: boolean; error: string }
+    | { ok: false; aborted: true }
+    | { ok: false; aborted?: false; missing: boolean; error: string }
   > {
     const kind = detectArtifactKind(path)
     const mimeType = detectArtifactMime(path)
 
     // 图片/音视频/PDF 直连 /api/files/raw 流式加载，先用 /api/files/stat 获取元数据与 mtime。
     if (isStreamingMediaKind(kind)) {
-      const statRes = await fetch(`/api/files/stat?path=${encodeURIComponent(path)}`, {
-        method: 'GET',
-        signal,
-      })
-      if (!statRes.ok) {
-        const missing = statRes.status === 404
-        return { ok: false, missing, error: httpStatusFallback(statRes.status) }
+      const statRes = await getResult<FileStatResponse>(
+        `/api/files/stat?path=${encodeURIComponent(path)}`,
+        { signal, silent: true },
+      )
+      if (statRes.aborted) return { ok: false, aborted: true }
+      if (!statRes.ok || !statRes.data) {
+        return {
+          ok: false,
+          missing: statRes.status === 404,
+          error: statRes.error || httpStatusFallback(statRes.status),
+        }
       }
-      const stat = (await statRes.json()) as {
-        exists?: boolean
-        is_file?: boolean
-        size?: number
-        mtime?: number
-        path?: string
-      }
+      const stat = statRes.data
       if (!stat.exists || stat.is_file === false) {
-        return { ok: false, missing: true, error: 'File not found' }
+        return { ok: false, missing: true, error: i18n.global.t('agent.viewer.not_found') }
       }
       const resolvedPath = stat.path || path
       const mtime = typeof stat.mtime === 'number' ? stat.mtime : Date.now()
@@ -353,22 +368,21 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
 
     // 已知二进制扩展名：无需读取正文，仅 stat 确认存在性与大小。
     if (kind === 'binary') {
-      const statRes = await fetch(`/api/files/stat?path=${encodeURIComponent(path)}`, {
-        method: 'GET',
-        signal,
-      })
-      if (!statRes.ok) {
-        return { ok: false, missing: statRes.status === 404, error: httpStatusFallback(statRes.status) }
+      const statRes = await getResult<FileStatResponse>(
+        `/api/files/stat?path=${encodeURIComponent(path)}`,
+        { signal, silent: true },
+      )
+      if (statRes.aborted) return { ok: false, aborted: true }
+      if (!statRes.ok || !statRes.data) {
+        return {
+          ok: false,
+          missing: statRes.status === 404,
+          error: statRes.error || httpStatusFallback(statRes.status),
+        }
       }
-      const stat = (await statRes.json()) as {
-        exists?: boolean
-        is_file?: boolean
-        size?: number
-        mtime?: number
-        path?: string
-      }
+      const stat = statRes.data
       if (!stat.exists || stat.is_file === false) {
-        return { ok: false, missing: true, error: 'File not found' }
+        return { ok: false, missing: true, error: i18n.global.t('agent.viewer.not_found') }
       }
       const resolvedPath = stat.path || path
       const mtime = typeof stat.mtime === 'number' ? stat.mtime : Date.now()
@@ -387,30 +401,20 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     }
 
     // 文本/代码/Markdown/SVG/CSV/HTML：读取文本并兼容后端 NUL 嗅探返回的 is_binary 标记。
-    const res = await fetch(`/api/files?path=${encodeURIComponent(path)}`, {
-      method: 'GET',
-      signal,
-    })
-
-    if (!res.ok) {
-      let message = httpStatusFallback(res.status)
-      try {
-        const body = (await res.json()) as ApiErrorBody
-        message = apiErrorText(body, message)
-      } catch {
-        // 忽略非 JSON 错误体
+    const res = await getResult<FileReadResponse>(
+      `/api/files?path=${encodeURIComponent(path)}`,
+      { signal, silent: true },
+    )
+    if (res.aborted) return { ok: false, aborted: true }
+    if (!res.ok || !res.data) {
+      return {
+        ok: false,
+        missing: res.status === 404,
+        error: res.error || httpStatusFallback(res.status),
       }
-      return { ok: false, missing: res.status === 404, error: message }
     }
 
-    const data = (await res.json()) as {
-      ok?: boolean
-      is_binary?: boolean
-      content?: string
-      size?: number
-      mtime?: number
-      path?: string
-    }
+    const data = res.data
 
     const resolvedPath = data.path || path
     const mtime = typeof data.mtime === 'number' ? data.mtime : Date.now()
@@ -469,6 +473,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
 
     try {
       const result = await fetchFileContent(path, controller.signal)
+      if (!result.ok && result.aborted) return
       const current = contents.value[path]
       if (!current || (current.status !== 'loading' && current.status !== 'refreshing')) return
       if (current.attempt !== attempt) return
@@ -659,31 +664,27 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
 
     for (let i = 0; i < uncached.length; i += EXISTS_BATCH_LIMIT) {
       const chunk = uncached.slice(i, i + EXISTS_BATCH_LIMIT)
-      try {
-        const res = await fetch('/api/files/exists', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            paths: chunk,
-            ...(baseDir ? { base_dir: baseDir } : {}),
-          }),
-          signal,
-        })
-        if (!res.ok) continue
-        const data = (await res.json()) as {
-          ok?: boolean
-          results?: Record<string, FileExistsResult>
-        }
-        if (!data.ok || !data.results) continue
-        for (const p of chunk) {
-          const item = data.results[p]
-          if (!item) continue
-          out[p] = item
-          setExistsCache(existsCacheKey(p, baseDir), item)
-        }
-      } catch (err: unknown) {
-        // 中断或网络异常绝不写入负缓存。
-        if (isAbortError(err, signal)) throw err
+      const res = await postResult<{
+        ok?: boolean
+        results?: Record<string, FileExistsResult>
+      }>(
+        '/api/files/exists',
+        {
+          paths: chunk,
+          ...(baseDir ? { base_dir: baseDir } : {}),
+        },
+        { signal, silent: true },
+      )
+      // 中断绝不写入负缓存，并维持抛 AbortError 契约供调用方（如 openFileLink）区分取消与缺失。
+      if (res.aborted) {
+        throw new DOMException('Aborted', 'AbortError')
+      }
+      if (!res.ok || !res.data?.ok || !res.data.results) continue
+      for (const p of chunk) {
+        const item = res.data.results[p]
+        if (!item) continue
+        out[p] = item
+        setExistsCache(existsCacheKey(p, baseDir), item)
       }
     }
 
@@ -751,14 +752,14 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
       }
 
       if (!opts.silent) {
-        toast(`文件不存在：${candidate}`, 'error')
+        toast(i18n.global.t('agent.viewer.toast_not_found', { path: candidate }), 'error')
       }
       return { ok: false, reason: 'not_found' }
     } catch (err: unknown) {
       if (attempt !== linkOpenAttemptSeq) return { ok: false, reason: 'stale' }
       if (isAbortError(err, controller.signal)) return { ok: false, reason: 'aborted' }
       if (!opts.silent) {
-        toast(`打开文件失败：${candidate}`, 'error')
+        toast(i18n.global.t('agent.viewer.toast_open_failed', { path: candidate }), 'error')
       }
       return { ok: false, reason: 'error' }
     } finally {
@@ -790,7 +791,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
       const reviewTab: ViewerTab = {
         id: REVIEW_TAB_ID,
         kind: 'review',
-        name: '变更审查',
+        name: i18n.global.t('agent.viewer.changes_tab'),
         preview: false,
         unseen: Boolean(opts.background),
       }
@@ -804,7 +805,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
       activeTabId.value = REVIEW_TAB_ID
       panelOpen.value = true
       setTabFlag(REVIEW_TAB_ID, { unseen: false })
-      updateViewState(REVIEW_TAB_ID, { unseen: false })
     }
   }
 
@@ -827,7 +827,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     activeTabId.value = tabId
     panelOpen.value = true
     setTabFlag(tabId, { unseen: false })
-    updateViewState(tabId, { unseen: false }, tab.path)
     if (tab.kind === 'file' && tab.path) {
       void loadFile(tab.path, { force: false, silent: false })
     }
@@ -855,7 +854,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
       activeTabId.value = fallback?.id ?? null
       if (fallback) {
         setTabFlag(fallback.id, { unseen: false })
-        updateViewState(fallback.id, { unseen: false }, fallback.path)
       } else {
         panelOpen.value = false
       }
@@ -874,7 +872,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     }
     activeTabId.value = keepTabId
     setTabFlag(keepTabId, { unseen: false })
-    updateViewState(keepTabId, { unseen: false }, kept.path)
   }
 
   function closeAllTabs(): void {
@@ -933,7 +930,6 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
 
       if (tab && activeTabId.value !== tabId) {
         setTabFlag(tabId, { unseen: true })
-        updateViewState(tabId, { unseen: true }, normalized)
       }
 
       if (tab || hasContent) {

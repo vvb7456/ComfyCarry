@@ -1,6 +1,7 @@
 {
   "err": {
     "invalid_action": "Invalid action",
-    "invalid_service": "Invalid service name"
+    "invalid_service": "Invalid service name",
+    "service_action_failed": "Service action failed: {detail}"
   }
 }

@@ -21,8 +21,7 @@ const emit = defineEmits<{
   openFile: [path: string]
 }>()
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 
 const showAll = ref(false)
 
@@ -38,8 +37,9 @@ const visibleDiffs = computed(() =>
 
 const titleText = computed(() => {
   const n = props.diffs.length
-  if (isZh.value) return `${n} 个文件已变更`
-  return n === 1 ? '1 file changed' : `${n} files changed`
+  return n === 1
+    ? t('agent.diff.files_changed_one')
+    : t('agent.diff.files_changed_other', { count: n })
 })
 
 function statusBadge(status: DiffItem['status']): string {
@@ -67,7 +67,7 @@ function statusBadge(status: DiffItem['status']): string {
         class="turn-diff-review-btn"
         @click="emit('review')"
       >
-        <span>{{ isZh ? '审查变更' : 'Review' }}</span>
+        <span>{{ t('agent.diff.view_changes') }}</span>
         <MsIcon name="chevron_right" size="xs" />
       </button>
     </div>
@@ -103,8 +103,8 @@ function statusBadge(status: DiffItem['status']): string {
           v-if="item.status !== 'deleted'"
           type="button"
           class="turn-diff-open-btn"
-          :title="isZh ? '打开源文件' : 'Open file'"
-          :aria-label="isZh ? `打开 ${item.path}` : `Open ${item.path}`"
+          :title="t('agent.diff.open_file')"
+          :aria-label="t('agent.diff.open_file_path', { path: item.path })"
           @click="emit('openFile', item.path)"
         >
           <MsIcon name="open_in_new" size="xxs" />
@@ -122,8 +122,8 @@ function statusBadge(status: DiffItem['status']): string {
       <span>
         {{
           showAll
-            ? (isZh ? '收起文件列表' : 'Show fewer files')
-            : (isZh ? `展开剩余 ${hiddenCount} 个文件` : `Show ${hiddenCount} more files`)
+            ? t('agent.diff.show_fewer')
+            : t('agent.diff.show_more', { count: hiddenCount })
         }}
       </span>
     </button>

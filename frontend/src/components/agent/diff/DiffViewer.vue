@@ -31,6 +31,7 @@ import {
   type ThemeScheme,
 } from './pierreTheme'
 import { getWorkerPool, POOL_INIT_TIMEOUT_MS, readPoolState } from './pierreWorker'
+import { findScrollParent } from '@/utils/dom'
 import type { DiffItem, DiffStyle } from './types'
 
 defineOptions({ name: 'DiffViewer' })
@@ -63,8 +64,7 @@ const emit = defineEmits<{
   force: []
 }>()
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 
 const containerRef = ref<HTMLDivElement | null>(null)
 const localForced = ref(false)
@@ -193,16 +193,6 @@ function needsReset(prev: InstanceSpec, next: InstanceSpec): boolean {
   return prev.hunkSeparators !== next.hunkSeparators || prev.fileDiff !== next.fileDiff
 }
 
-function findScrollContainer(): HTMLElement | null {
-  let cur = containerRef.value?.parentElement ?? null
-  while (cur) {
-    const oy = window.getComputedStyle(cur).overflowY
-    if (oy === 'auto' || oy === 'scroll') return cur
-    cur = cur.parentElement
-  }
-  return null
-}
-
 function scrollToFirstChangedLineIfNeeded(): void {
   if (!props.scrollToFirstChange || props.mode !== 'review') return
   const targetLine = props.diff.first_changed_line
@@ -211,7 +201,7 @@ function scrollToFirstChangedLineIfNeeded(): void {
   const key = `${props.diff.path}::${effectiveExpandUnchanged.value ? 'expand' : 'collapse'}`
   if (lastAutoScrolledKey === key) return
 
-  const scroller = findScrollContainer()
+  const scroller = findScrollParent(containerRef.value)
   if (!scroller) return
 
   const shadow = getDiffHost()?.shadowRoot
@@ -493,24 +483,25 @@ onBeforeUnmount(() => {
       <MsIcon name="warning" size="sm" color="var(--amber)" />
       <div class="diff-gate-body">
         <div class="diff-gate-title">
-          {{ isZh ? 'Diff 过大，默认跳过渲染以防止页面卡顿' : 'Diff is too large to render automatically' }}
+          {{ t('agent.diff.too_large_title') }}
         </div>
         <div class="diff-gate-meta">
           {{
-            isZh
-              ? `共 ${changedLines.toLocaleString()} 行变更（超过 ${props.maxChangedLines.toLocaleString()} 行阈值）`
-              : `${changedLines.toLocaleString()} changed lines (exceeds ${props.maxChangedLines.toLocaleString()} line limit)`
+            t('agent.diff.too_large_meta', {
+              lines: changedLines.toLocaleString(),
+              limit: props.maxChangedLines.toLocaleString(),
+            })
           }}
         </div>
       </div>
       <button type="button" class="diff-gate-btn" @click="handleForceRender">
-        {{ isZh ? '点击强制渲染' : 'Render anyway' }}
+        {{ t('agent.diff.force_render') }}
       </button>
     </div>
 
     <div v-else-if="!hasRenderableDiff" class="diff-empty">
       <MsIcon name="description" size="sm" />
-      <span>{{ isZh ? '无文本差异可展示（空变更或二进制文件）' : 'No textual diff to display' }}</span>
+      <span>{{ t('agent.diff.empty_textual') }}</span>
     </div>
 
     <div

@@ -60,7 +60,7 @@ const notifySwitchKey = ref(0)
 
 function createEmptyDraft(): SettingsDraft {
   return {
-    default_mode: 'default',
+    default_mode: 'native',
     bash_confirm: true,
     queue_mode: 'steer',
     auto_compaction: true,
@@ -74,7 +74,7 @@ const saved = ref<SettingsDraft>(createEmptyDraft())
 function extractFromStore(): SettingsDraft {
   const cfg = normalizeAgentConfig(agentStore.config)
   return {
-    default_mode: cfg.default_mode ?? 'default',
+    default_mode: cfg.default_mode ?? 'native',
     bash_confirm: cfg.bash_confirm,
     queue_mode: cfg.queue_mode,
     auto_compaction: cfg.auto_compaction,
@@ -116,7 +116,7 @@ watch(
 )
 
 const modeOptions = computed<SegmentOption[]>(() => [
-  { value: 'default', label: t('agent.mode.default'), icon: 'auto_awesome' },
+  { value: 'native', label: t('agent.mode.native'), icon: 'auto_awesome' },
   { value: 'bash', label: t('agent.mode.bash'), icon: 'terminal' },
 ])
 

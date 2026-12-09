@@ -16,17 +16,6 @@ export type TurnPhase =
   | { readonly status: 'failed'; readonly error: string }
   | { readonly status: 'interrupted' }
 
-export type TurnPhaseEvent =
-  | { readonly type: 'started'; readonly live: boolean }
-  | { readonly type: 'thinking'; readonly messageId: string }
-  | { readonly type: 'streaming'; readonly messageId: string; readonly activeToolCallId?: string }
-  | { readonly type: 'waiting'; readonly reason: TurnWaitingReason }
-  | { readonly type: 'retrying'; readonly attempt: number; readonly maxAttempts?: number; readonly message?: string }
-  | { readonly type: 'working' }
-  | { readonly type: 'failed'; readonly error: string }
-  | { readonly type: 'interrupted' }
-  | { readonly type: 'settled' }
-
 export interface TurnPhaseView {
   readonly status: AgentTurnPhaseStatus
   /** True while the turn is actively running or blocked on user input/retry. */
@@ -56,88 +45,9 @@ export interface TurnPhaseDeriveInput {
 }
 
 export const IDLE_TURN_PHASE: TurnPhase = Object.freeze({ status: 'idle' })
-export const WORKING_TURN_PHASE: TurnPhase = Object.freeze({ status: 'working' })
-export const INTERRUPTED_TURN_PHASE: TurnPhase = Object.freeze({ status: 'interrupted' })
 
 const WAITING_CONFIRM_PHASE: TurnPhase = Object.freeze({ status: 'waiting', reason: 'confirm' })
 const WAITING_QUESTION_PHASE: TurnPhase = Object.freeze({ status: 'waiting', reason: 'question' })
-
-export function transitionTurnPhase(state: TurnPhase, event: TurnPhaseEvent): TurnPhase {
-  switch (event.type) {
-    case 'started':
-      return event.live ? WORKING_TURN_PHASE : IDLE_TURN_PHASE
-    case 'working':
-      return WORKING_TURN_PHASE
-    case 'thinking':
-      if (state.status === 'thinking' && state.messageId === event.messageId) return state
-      return { status: 'thinking', messageId: event.messageId }
-    case 'streaming':
-      if (
-        state.status === 'streaming'
-        && state.messageId === event.messageId
-        && state.activeToolCallId === event.activeToolCallId
-      ) {
-        return state
-      }
-      return {
-        status: 'streaming',
-        messageId: event.messageId,
-        ...(event.activeToolCallId ? { activeToolCallId: event.activeToolCallId } : {}),
-      }
-    case 'waiting':
-      return event.reason === 'confirm' ? WAITING_CONFIRM_PHASE : WAITING_QUESTION_PHASE
-    case 'retrying':
-      if (
-        state.status === 'retrying'
-        && state.attempt === event.attempt
-        && state.maxAttempts === event.maxAttempts
-        && state.message === event.message
-      ) {
-        return state
-      }
-      return {
-        status: 'retrying',
-        attempt: event.attempt,
-        ...(event.maxAttempts !== undefined ? { maxAttempts: event.maxAttempts } : {}),
-        ...(event.message ? { message: event.message } : {}),
-      }
-    case 'failed':
-      if (state.status === 'failed' && state.error === event.error) return state
-      return { status: 'failed', error: event.error }
-    case 'interrupted':
-      return INTERRUPTED_TURN_PHASE
-    case 'settled':
-      return IDLE_TURN_PHASE
-  }
-}
-
-export function sameTurnPhase(a: TurnPhase, b: TurnPhase): boolean {
-  if (a === b) return true
-  if (a.status !== b.status) return false
-  switch (a.status) {
-    case 'thinking':
-      return b.status === 'thinking' && a.messageId === b.messageId
-    case 'streaming':
-      return (
-        b.status === 'streaming'
-        && a.messageId === b.messageId
-        && a.activeToolCallId === b.activeToolCallId
-      )
-    case 'waiting':
-      return b.status === 'waiting' && a.reason === b.reason
-    case 'retrying':
-      return (
-        b.status === 'retrying'
-        && a.attempt === b.attempt
-        && a.maxAttempts === b.maxAttempts
-        && a.message === b.message
-      )
-    case 'failed':
-      return b.status === 'failed' && a.error === b.error
-    default:
-      return true
-  }
-}
 
 export function viewTurnPhase(state: TurnPhase): TurnPhaseView {
   const settled =
@@ -291,18 +201,12 @@ export function deriveTurnPhase(input: TurnPhaseDeriveInput): TurnPhase {
       return { status: 'thinking', messageId: trailingThought.id }
     }
 
-    return WORKING_TURN_PHASE
+    return { status: 'working' }
   }
 
   const lastAssistant = findLastTurnAssistant(messages)
   if (!lastAssistant) return IDLE_TURN_PHASE
-  if (lastAssistant.aborted) return INTERRUPTED_TURN_PHASE
+  if (lastAssistant.aborted) return { status: 'interrupted' }
   if (lastAssistant.error) return { status: 'failed', error: lastAssistant.error }
   return IDLE_TURN_PHASE
-}
-
-export function isInterruptedErrorText(error?: string | null): boolean {
-  if (!error) return false
-  const lower = error.toLowerCase()
-  return lower.includes('abort') || lower.includes('interrupt')
 }

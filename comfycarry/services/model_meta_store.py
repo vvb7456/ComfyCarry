@@ -25,14 +25,15 @@ from ..config import (
     get_extra_model_paths,
 )
 from ..db import db
-from . import arch_detect as _arch_detect
-from .arch_detect import arch_from_base_model, detect_arch
+from .arch_detect import (
+    ARCH_DETECT_VERSION,
+    arch_from_base_model,
+    detect_arch,
+    detect_controlnet_info,
+    refine_coarse_arch,
+)
 
 _CN_CATEGORIES = frozenset({"controlnet", "model_patches"})
-
-
-def _arch_detect_version() -> int:
-    return int(getattr(_arch_detect, "ARCH_DETECT_VERSION", 1))
 
 
 def _probe_file_arch(filepath: str, relative_path: str, category: str) -> tuple[str, dict[str, Any]]:
@@ -40,33 +41,23 @@ def _probe_file_arch(filepath: str, relative_path: str, category: str) -> tuple[
     if category == "auxiliary":
         return "unknown", {}
     if category in _CN_CATEGORIES:
-        fn = getattr(_arch_detect, "detect_controlnet_info", None)
-        if callable(fn):
-            info = fn(filepath, relative_path) or {}
-            extra: dict[str, Any] = {}
-            if info.get("loader_type"):
-                extra["cn_loader_type"] = info["loader_type"]
-            if info.get("is_union"):
-                extra["cn_is_union"] = True
-            return _text(info.get("arch")) or "unknown", extra
+        info = detect_controlnet_info(filepath, relative_path) or {}
+        extra: dict[str, Any] = {}
+        if info.get("loader_type"):
+            extra["cn_loader_type"] = info["loader_type"]
+        if info.get("is_union"):
+            extra["cn_is_union"] = True
+        return _text(info.get("arch")) or "unknown", extra
     return (detect_arch(filepath, relative_path) or "unknown"), {}
-
-
-def _refine_coarse_arch(coarse: str, fine: str, category: str = "") -> str:
-    """委托给 arch_detect.refine_coarse_arch（单一真相源，包含 wan22_t2v 与全部可细化子架构）。"""
-    fn = getattr(_arch_detect, "refine_coarse_arch", None)
-    if callable(fn):
-        return fn(coarse, fine, category)
-    return coarse
 
 
 def _merge_arch(source_arch: str, old_arch: str, detected_arch: str, *, category: str = "") -> str:
     """统一优先级：白名单/CivitAI 明确来源 > 已有有效值 > 文件头/目录检测 > unknown；
     同家族内允许精确文件头子架构细化粗粒度外部标签（flux2 / wan / wan22）。"""
     if source_arch and source_arch != "unknown":
-        return _refine_coarse_arch(source_arch, detected_arch, category)
+        return refine_coarse_arch(source_arch, detected_arch, category)
     if old_arch and old_arch != "unknown":
-        return _refine_coarse_arch(old_arch, detected_arch, category)
+        return refine_coarse_arch(old_arch, detected_arch, category)
     if detected_arch and detected_arch != "unknown":
         return detected_arch
     return "unknown"
@@ -531,7 +522,7 @@ def register_downloaded_model(
         details = _details_from_values(source["links"], source["images"])
         details.update(source.get("details_extra") or {})
         details.update(cn_extra)
-        details["arch_detect_version"] = _arch_detect_version()
+        details["arch_detect_version"] = ARCH_DETECT_VERSION
         if existing:
             old_details = json.loads(old["details_json"])
             if not source["has_links"]:
@@ -603,7 +594,7 @@ def enrich_model(
             details["images"] = source["images"]
         details.update(source.get("details_extra") or {})
         details.update(cn_extra)
-        details["arch_detect_version"] = _arch_detect_version()
+        details["arch_detect_version"] = ARCH_DETECT_VERSION
         details["civitai_checked"] = True
         values = {
             "size_bytes": size_bytes,
@@ -874,7 +865,7 @@ def _reconcile_model_index() -> dict:
                 continue
             old_dict = dict(old) if old else {}
             old_details = json.loads(old_dict.get("details_json") or "{}")
-            cur_ver = _arch_detect_version()
+            cur_ver = ARCH_DETECT_VERSION
             old_ver = int(old_details.get("arch_detect_version") or 0)
             file_changed = (
                 not old
@@ -896,13 +887,11 @@ def _reconcile_model_index() -> dict:
                 if has_external and not file_changed:
                     bm_arch = arch_from_base_model(_text(old_dict.get("base_model")))
                     # 明确外部来源存在时，保持已有非粗粒度标签，并对粗粒度/unknown 做统一合并细化
-                    base_arch = _refine_coarse_arch(old_arch, bm_arch, candidate["category"]) if old_arch not in ("", "unknown") else bm_arch
+                    base_arch = refine_coarse_arch(old_arch, bm_arch, candidate["category"]) if old_arch not in ("", "unknown") else bm_arch
                     architecture = _merge_arch(base_arch, "", detected_arch, category=candidate["category"])
                 elif file_changed:
                     # 文件内容已替换：文件头为主，仅在文件头判不出时回退旧值
-                    architecture = _merge_arch("", "", detected_arch, category=candidate["category"])
-                    if architecture == "unknown" and old_arch:
-                        architecture = old_arch
+                    architecture = detected_arch if detected_arch and detected_arch != "unknown" else (old_arch or "unknown")
                 else:
                     # 纯本地离线文件规则升级：用新版文件头识别直接替换历史误判/unknown
                     architecture = detected_arch or "unknown"

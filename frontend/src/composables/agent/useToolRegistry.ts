@@ -483,17 +483,3 @@ function truncateSubtitle(text: string, maxLen: number): string {
   if (compact.length <= maxLen) return compact
   return `${compact.slice(0, Math.max(1, maxLen - 1))}…`
 }
-
-export function useToolRegistry() {
-  return {
-    normalizeToolName,
-    classifyToolCategory,
-    isReadonlyTool,
-    isSearchTool,
-    getToolMeta,
-    formatToolShortLabel,
-    extractToolFilePath,
-    extractToolSubtitle,
-    DEFAULT_TOOL_LABEL_KEYS,
-  }
-}

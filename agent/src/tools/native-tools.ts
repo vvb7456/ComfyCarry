@@ -17,11 +17,13 @@ import {
   toolError,
   toolOk,
   toolTextOk,
+  type ToolTextResult,
 } from "./result.js";
 import {
   findOfficialModelVersion,
   findOfficialModelVersionById,
   searchOfficialModels,
+  type OfficialModelVersion,
 } from "./official-models.js";
 import { listAvailableSkills, readSkillByName } from "../skills.js";
 import { compactDownloadTaskPayload, type TaskRuntime } from "../task-runtime.js";
@@ -57,6 +59,141 @@ export interface NativeSkillContext {
   bundleDir: string;
   dataDir: string;
   getMode: () => AgentMode;
+}
+
+type TrackAsyncJobParams = Omit<Parameters<TaskRuntime["trackAsyncJob"]>[0], "sessionId">;
+type TrackAsyncJobResult = Awaited<ReturnType<TaskRuntime["trackAsyncJob"]>>;
+
+interface DownloadCheckEntry {
+  installed?: boolean;
+  downloading?: boolean;
+}
+
+async function checkOfficialWeights(
+  flask: FlaskClient,
+  paths: string[],
+  signal?: AbortSignal
+): Promise<DownloadCheckEntry[] | null> {
+  const depCheck = await flask
+    .requestJson<{ results?: DownloadCheckEntry[] }>(
+      "POST",
+      "/api/downloads/check",
+      { body: { files: paths.map((p) => ({ path: p })) }, signal }
+    )
+    .catch(() => null);
+  if (
+    depCheck?.ok &&
+    Array.isArray(depCheck.data?.results) &&
+    depCheck.data.results.length === paths.length
+  ) {
+    return depCheck.data.results;
+  }
+  return null;
+}
+
+function buildMissingWeightFile(
+  spec: OfficialModelVersion | undefined,
+  targetPath: string,
+  downloading: boolean,
+  includeUrlFallback: boolean
+): Record<string, unknown> {
+  return {
+    filename: spec?.filename || targetPath.split("/").pop() || targetPath,
+    target_path: targetPath,
+    ...(spec?.sha256
+      ? { sha256: spec.sha256 }
+      : includeUrlFallback && spec?.url
+        ? { url: spec.url }
+        : {}),
+    ...(spec?.size_bytes ? { size_mb: Math.round(spec.size_bytes / (1024 * 1024)) } : {}),
+    ...(downloading ? { downloading: true } : {}),
+  };
+}
+
+async function runAndTrackAsyncJob(
+  taskCtx: NativeTaskContext,
+  jobOpts: TrackAsyncJobParams,
+  maxOutputChars: number,
+  handlers: {
+    buildExtra: (tracked: TrackAsyncJobResult) => Record<string, unknown>;
+    isSuccess?: (tracked: TrackAsyncJobResult) => boolean;
+  }
+): Promise<ToolTextResult> {
+  const tracked = await taskCtx.runtime.trackAsyncJob({
+    sessionId: taskCtx.sessionId,
+    ...jobOpts,
+  });
+  const ok = handlers.isSuccess
+    ? handlers.isSuccess(tracked)
+    : tracked.background || (tracked.status !== "error" && tracked.status !== "cancelled");
+  const payload: Record<string, unknown> = {
+    ...handlers.buildExtra(tracked),
+    background: tracked.background,
+    ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
+    status: tracked.status,
+    summary: tracked.summary,
+  };
+  return ok
+    ? toolOk({ ok: true, ...payload }, maxOutputChars)
+    : toolError({ error: tracked.summary, extra: payload }, maxOutputChars);
+}
+
+async function runAndTrackPluginJob(
+  taskCtx: NativeTaskContext,
+  jobOpts: TrackAsyncJobParams,
+  maxOutputChars: number,
+  buildPluginFields: (
+    tracked: TrackAsyncJobResult,
+    postDirName: string | undefined
+  ) => Record<string, unknown>
+): Promise<ToolTextResult> {
+  return runAndTrackAsyncJob(taskCtx, jobOpts, maxOutputChars, {
+    isSuccess: (t) => t.background || t.status !== "error",
+    buildExtra: (tracked) => {
+      const trackedRes =
+        tracked.result && typeof tracked.result === "object"
+          ? (tracked.result as Record<string, unknown>)
+          : undefined;
+      const postDirName =
+        typeof trackedRes?.dir_name === "string" ? trackedRes.dir_name : undefined;
+      return {
+        ...buildPluginFields(tracked, postDirName),
+        ...(trackedRes ? { detail: trackedRes } : {}),
+      };
+    },
+  });
+}
+
+async function runAndTrackPromptJob(
+  taskCtx: NativeTaskContext,
+  jobOpts: TrackAsyncJobParams,
+  maxOutputChars: number,
+  handlers: {
+    onDone: (tracked: TrackAsyncJobResult) => Record<string, unknown>;
+    backgroundBase: Record<string, unknown>;
+  }
+): Promise<ToolTextResult> {
+  const tracked = await taskCtx.runtime.trackAsyncJob({
+    sessionId: taskCtx.sessionId,
+    ...jobOpts,
+  });
+  if (!tracked.background) {
+    if (tracked.status === "done") {
+      return toolOk(handlers.onDone(tracked), maxOutputChars);
+    }
+    return toolError({ error: tracked.summary, data: tracked.result }, maxOutputChars);
+  }
+  return toolOk(
+    {
+      ok: true,
+      ...handlers.backgroundBase,
+      background: true,
+      task_id: tracked.task_id,
+      status: tracked.status,
+      summary: tracked.summary,
+    },
+    maxOutputChars
+  );
 }
 
 const CIVITAI_TYPE_MAP: Record<string, string> = {
@@ -220,12 +357,127 @@ function wrapSafeExecute(tool: ToolDefinition, maxOutputChars: number): ToolDefi
   };
 }
 
+const FILE_EXT_RE = /^[^/].*\.(?=[a-z0-9]{1,12}$)(?=.*[a-z])[a-z0-9]+$/i;
+
 function encodePathSegments(relPath: string): string {
   return relPath
     .split("/")
     .filter((s) => s.length > 0)
     .map((s) => encodeURIComponent(s))
     .join("/");
+}
+
+function isDirectoryTargetPath(targetPath: string, explicitFilename: string): boolean {
+  if (!targetPath) return false;
+  if (targetPath.endsWith("/")) return true;
+  if (explicitFilename && targetPath.endsWith(`/${explicitFilename}`)) return false;
+  const slashIdx = targetPath.lastIndexOf("/");
+  const lastSeg = slashIdx >= 0 ? targetPath.slice(slashIdx + 1) : targetPath;
+  if (!lastSeg) return true;
+  if (lastSeg.startsWith("{") && lastSeg.endsWith("}")) return true;
+  const lowerSeg = lastSeg.toLowerCase();
+  if (
+    KNOWN_MODEL_DIR_KEYS.has(lastSeg) ||
+    KNOWN_MODEL_DIR_KEYS.has(lowerSeg) ||
+    lastSeg in SPECIAL_MODEL_DIR_REL ||
+    lowerSeg in SPECIAL_MODEL_DIR_REL
+  ) {
+    return true;
+  }
+  return !FILE_EXT_RE.test(lastSeg);
+}
+
+export interface ResolvedDownloadTarget {
+  modelType: string;
+  saveDir: string;
+  filename: string;
+  targetPath: string;
+  isDirectoryPath: boolean;
+}
+
+export function resolveDownloadTarget(opts: {
+  targetPath?: string;
+  filename?: string;
+  modelType?: string;
+  fallbackFilename?: string;
+  fallbackTargetPath?: string;
+  fallbackModelType?: string;
+}): ResolvedDownloadTarget {
+  let modelType = (opts.modelType || "").trim();
+  let rawTargetPath = (opts.targetPath || "").trim();
+  const explicitFilename = (opts.filename || "").trim();
+  const fallbackFilename = (opts.fallbackFilename || "").trim();
+
+  // Poka-Yoke: if model passes a short MODEL_DIRS key like "loras" into target_path, lift it to model_type.
+  if (!modelType && rawTargetPath && !rawTargetPath.includes("/") && KNOWN_MODEL_DIR_KEYS.has(rawTargetPath)) {
+    modelType = rawTargetPath;
+    rawTargetPath = "";
+  }
+
+  // Only inherit official target_path when the caller did not already specify a directory or model_type.
+  if (!rawTargetPath && !modelType && opts.fallbackTargetPath?.trim()) {
+    rawTargetPath = opts.fallbackTargetPath.trim();
+  }
+  if (!modelType && opts.fallbackModelType?.trim()) {
+    modelType = opts.fallbackModelType.trim();
+  }
+
+  if (!rawTargetPath) {
+    return {
+      modelType,
+      saveDir: "",
+      filename: explicitFilename || fallbackFilename,
+      targetPath: "",
+      isDirectoryPath: false,
+    };
+  }
+
+  if (isDirectoryTargetPath(rawTargetPath, explicitFilename)) {
+    const saveDir = rawTargetPath.replace(/\/+$/, "");
+    const filename = explicitFilename || fallbackFilename;
+    return {
+      modelType,
+      saveDir,
+      filename,
+      targetPath: filename ? `${saveDir}/${filename}` : "",
+      isDirectoryPath: true,
+    };
+  }
+
+  if (explicitFilename && rawTargetPath.endsWith(`/${explicitFilename}`)) {
+    const saveDir = rawTargetPath.slice(0, rawTargetPath.length - explicitFilename.length - 1);
+    return {
+      modelType,
+      saveDir,
+      filename: explicitFilename,
+      targetPath: rawTargetPath,
+      isDirectoryPath: false,
+    };
+  }
+
+  if (rawTargetPath.includes("/")) {
+    const idx = rawTargetPath.lastIndexOf("/");
+    const saveDir = rawTargetPath.slice(0, idx);
+    const pathBase = rawTargetPath.slice(idx + 1);
+    const filename = explicitFilename || pathBase;
+    const targetPath =
+      explicitFilename && explicitFilename !== pathBase ? `${saveDir}/${explicitFilename}` : rawTargetPath;
+    return {
+      modelType,
+      saveDir,
+      filename,
+      targetPath,
+      isDirectoryPath: false,
+    };
+  }
+
+  return {
+    modelType,
+    saveDir: "",
+    filename: explicitFilename || rawTargetPath,
+    targetPath: "",
+    isDirectoryPath: false,
+  };
 }
 
 function formatLogEntries(
@@ -1193,10 +1445,13 @@ export function createNativeTools(
         const hasErrors =
           delData.errors && typeof delData.errors === "object" && Object.keys(delData.errors).length > 0;
         if (deletedArr.length === 0 && hasErrors) {
-          return {
-            ...toolOk({ ...delData, ok: false, error: "Failed to delete requested media files" }, maxOutputChars),
-            isError: true,
-          };
+          return toolError(
+            {
+              error: "Failed to delete requested media files",
+              extra: delData,
+            },
+            maxOutputChars
+          );
         }
         if (deletedArr.length > 0 && hasErrors) {
           return toolOk({ ...delData, ok: true, partial: true }, maxOutputChars);
@@ -1324,22 +1579,16 @@ export function createNativeTools(
         : KNOWN_WD14_TAGGER_VERSION_IDS.map(resolveKnownTagger);
 
       const allPaths = checkTargets.flatMap((t) => t.paths);
-      const depCheck = await flask
-        .requestJson<{ results?: Array<{ installed?: boolean; downloading?: boolean }> }>(
-          "POST",
-          "/api/downloads/check",
-          { body: { files: allPaths.map((p) => ({ path: p })) }, signal }
-        )
-        .catch(() => null);
+      const depResults = await checkOfficialWeights(flask, allPaths, signal);
 
-      if (depCheck?.ok && Array.isArray(depCheck.data?.results) && depCheck.data.results.length === allPaths.length) {
+      if (depResults) {
         let cursor = 0;
         let readyModel: string | null = null;
         let anyDownloading = false;
         const missingOptions: Array<Record<string, unknown>> = [];
 
         for (const item of checkTargets) {
-          const slice = depCheck.data.results.slice(cursor, cursor + item.paths.length);
+          const slice = depResults.slice(cursor, cursor + item.paths.length);
           cursor += item.paths.length;
           const allInstalled = slice.every((r) => r?.installed === true);
           if (allInstalled) {
@@ -1348,17 +1597,11 @@ export function createNativeTools(
           }
           if (slice.some((r) => r?.downloading === true)) anyDownloading = true;
           const missingFiles = item.paths
-            .map((p, idx) => {
-              if (slice[idx]?.installed === true) return null;
-              const spec = item.specs[idx];
-              return {
-                filename: spec?.filename || p.split("/").pop() || p,
-                target_path: p,
-                ...(spec?.sha256 ? { sha256: spec.sha256 } : {}),
-                ...(spec?.size_bytes ? { size_mb: Math.round(spec.size_bytes / (1024 * 1024)) } : {}),
-                ...(slice[idx]?.downloading ? { downloading: true } : {}),
-              };
-            })
+            .map((p, idx) =>
+              slice[idx]?.installed === true
+                ? null
+                : buildMissingWeightFile(item.specs[idx], p, Boolean(slice[idx]?.downloading), false)
+            )
             .filter(Boolean);
           missingOptions.push({
             model: item.model,
@@ -1369,23 +1612,19 @@ export function createNativeTools(
         }
 
         if (!readyModel) {
-          return {
-            ...toolOk(
-              {
-                ok: false,
-                error_code: "tagger_weights_missing",
-                error: anyDownloading
-                  ? "WD14 Tagger model weights are currently downloading"
-                  : "Required WD14 Tagger model weights are not installed",
-                options: missingOptions,
-                hint: anyDownloading
-                  ? "Wait for the active download to finish, then retry gen_interrogate_image."
-                  : "Download a WD14 Tagger model pair (.onnx and .csv) via download_submit(sha256=..., target_path=...) first, then retry gen_interrogate_image.",
-              },
-              maxOutputChars
-            ),
-            isError: true,
-          };
+          return toolError(
+            {
+              error_code: "tagger_weights_missing",
+              error: anyDownloading
+                ? "WD14 Tagger model weights are currently downloading"
+                : "Required WD14 Tagger model weights are not installed",
+              hint: anyDownloading
+                ? "Wait for the active download to finish, then retry gen_interrogate_image."
+                : "Download a WD14 Tagger model pair (.onnx and .csv) via download_submit(sha256=..., target_path=...) first, then retry gen_interrogate_image.",
+              extra: { options: missingOptions },
+            },
+            maxOutputChars
+          );
         }
         if (!resolvedModel && readyModel !== "wd-eva02-large-tagger-v3") {
           resolvedModel = readyModel;
@@ -1419,42 +1658,28 @@ export function createNativeTools(
 
       const promptId = submitResp.data.prompt_id;
       if (taskCtx) {
-        const tracked = await taskCtx.runtime.trackAsyncJob({
-          sessionId: taskCtx.sessionId,
-          callId: toolCallId,
-          toolName: "gen_interrogate_image",
-          label: `Tagging (${params.input_name})`,
-          kind: "interrogate",
-          targetId: promptId,
-          waitSeconds: params.wait_seconds ?? 15,
-          signal,
-        });
-        if (!tracked.background) {
-          if (tracked.status === "done") {
-            const resObj =
-              tracked.result && typeof tracked.result === "object"
-                ? (tracked.result as Record<string, unknown>)
-                : {};
-            return toolOk(
-              { ok: true, prompt_id: promptId, tags: String(resObj.tags ?? "") },
-              maxOutputChars
-            );
-          }
-          return toolError(
-            { error: tracked.summary, data: tracked.result },
-            maxOutputChars
-          );
-        }
-        return toolOk(
+        return runAndTrackPromptJob(
+          taskCtx,
           {
-            ok: true,
-            prompt_id: promptId,
-            background: true,
-            task_id: tracked.task_id,
-            status: tracked.status,
-            summary: tracked.summary,
+            callId: toolCallId,
+            toolName: "gen_interrogate_image",
+            label: `Tagging (${params.input_name})`,
+            kind: "interrogate",
+            targetId: promptId,
+            waitSeconds: params.wait_seconds ?? 15,
+            signal,
           },
-          maxOutputChars
+          maxOutputChars,
+          {
+            onDone: (tracked) => {
+              const resObj =
+                tracked.result && typeof tracked.result === "object"
+                  ? (tracked.result as Record<string, unknown>)
+                  : {};
+              return { ok: true, prompt_id: promptId, tags: String(resObj.tags ?? "") };
+            },
+            backgroundBase: { prompt_id: promptId },
+          }
         );
       }
 
@@ -1499,47 +1724,44 @@ export function createNativeTools(
           .map((vid) => findOfficialModelVersionById(vid))
           .filter((hit): hit is NonNullable<typeof hit> => Boolean(hit && hit.version.target_path));
         if (reqSpecs.length > 0) {
-          const depCheck = await flask
-            .requestJson<{ results?: Array<{ installed?: boolean; downloading?: boolean }> }>(
-              "POST",
-              "/api/downloads/check",
-              { body: { files: reqSpecs.map((s) => ({ path: s.version.target_path })) }, signal }
-            )
-            .catch(() => null);
-          if (depCheck?.ok && Array.isArray(depCheck.data?.results) && depCheck.data.results.length === reqSpecs.length) {
+          const depResults = await checkOfficialWeights(
+            flask,
+            reqSpecs.map((s) => s.version.target_path),
+            signal
+          );
+          if (depResults) {
             const missingFiles: Array<Record<string, unknown>> = [];
             let anyDownloading = false;
             reqSpecs.forEach((spec, idx) => {
-              const st = depCheck.data?.results?.[idx];
+              const st = depResults[idx];
               if (st?.installed === true) return;
               if (st?.downloading === true) anyDownloading = true;
-              missingFiles.push({
-                filename: spec.version.filename,
-                target_path: spec.version.target_path,
-                ...(spec.version.sha256 ? { sha256: spec.version.sha256 } : { url: spec.version.url }),
-                ...(spec.version.size_bytes ? { size_mb: Math.round(spec.version.size_bytes / (1024 * 1024)) } : {}),
-                ...(st?.downloading ? { downloading: true } : {}),
-              });
+              missingFiles.push(
+                buildMissingWeightFile(
+                  spec.version,
+                  spec.version.target_path,
+                  Boolean(st?.downloading),
+                  true
+                )
+              );
             });
             if (missingFiles.length > 0) {
-              return {
-                ...toolOk(
-                  {
-                    ok: false,
-                    error_code: "preprocessor_weights_missing",
-                    error: anyDownloading
-                      ? `Preprocessor '${params.type}' weights are currently downloading`
-                      : `Preprocessor '${params.type}' weights are not installed`,
+              return toolError(
+                {
+                  error_code: "preprocessor_weights_missing",
+                  error: anyDownloading
+                    ? `Preprocessor '${params.type}' weights are currently downloading`
+                    : `Preprocessor '${params.type}' weights are not installed`,
+                  hint: anyDownloading
+                    ? "Wait for the active download to finish, then retry gen_preprocess_image."
+                    : "Download the missing preprocessor weights via download_submit(sha256=...) first so they go through ComfyCarry's download engine, then retry gen_preprocess_image.",
+                  extra: {
                     type: params.type,
                     missing_files: missingFiles,
-                    hint: anyDownloading
-                      ? "Wait for the active download to finish, then retry gen_preprocess_image."
-                      : "Download the missing preprocessor weights via download_submit(sha256=...) first so they go through ComfyCarry's download engine, then retry gen_preprocess_image.",
                   },
-                  maxOutputChars
-                ),
-                isError: true,
-              };
+                },
+                maxOutputChars
+              );
             }
           }
         }
@@ -1576,46 +1798,28 @@ export function createNativeTools(
       const promptId = submitResp.data.prompt_id;
       const outputFilename = submitResp.data.output_filename || "";
       if (taskCtx) {
-        const tracked = await taskCtx.runtime.trackAsyncJob({
-          sessionId: taskCtx.sessionId,
-          callId: toolCallId,
-          toolName: "gen_preprocess_image",
-          label: `Preprocess ${params.type} (${params.input_name})`,
-          kind: "preprocess",
-          targetId: promptId,
-          waitSeconds: params.wait_seconds ?? 15,
-          extra: { type: params.type, output_filename: outputFilename },
-          signal,
-        });
-        if (!tracked.background) {
-          if (tracked.status === "done") {
-            return toolOk(
-              {
-                ok: true,
-                prompt_id: promptId,
-                type: params.type,
-                output_filename: outputFilename,
-              },
-              maxOutputChars
-            );
-          }
-          return toolError(
-            { error: tracked.summary, data: tracked.result },
-            maxOutputChars
-          );
-        }
-        return toolOk(
+        const base = {
+          prompt_id: promptId,
+          type: params.type,
+          output_filename: outputFilename,
+        };
+        return runAndTrackPromptJob(
+          taskCtx,
           {
-            ok: true,
-            prompt_id: promptId,
-            type: params.type,
-            output_filename: outputFilename,
-            background: true,
-            task_id: tracked.task_id,
-            status: tracked.status,
-            summary: tracked.summary,
+            callId: toolCallId,
+            toolName: "gen_preprocess_image",
+            label: `Preprocess ${params.type} (${params.input_name})`,
+            kind: "preprocess",
+            targetId: promptId,
+            waitSeconds: params.wait_seconds ?? 15,
+            extra: { type: params.type, output_filename: outputFilename },
+            signal,
           },
-          maxOutputChars
+          maxOutputChars,
+          {
+            onDone: () => ({ ok: true, ...base }),
+            backgroundBase: base,
+          }
         );
       }
 
@@ -1920,7 +2124,7 @@ export function createNativeTools(
           q: params.q,
           model_type: params.model_type,
           base_model: params.base_model,
-          sort_by: params.sort_by,
+          sort_by: params.sort_by === "downloads" ? "downloads" : "relevancy",
           limit,
           offset,
         });
@@ -2436,7 +2640,7 @@ export function createNativeTools(
       url: Type.Optional(Type.String({ description: "Direct URL (auto-resolved for official sha256)" })),
       filename: Type.Optional(Type.String({ description: "Target basename without '/'" })),
       model_type: Type.Optional(Type.String({ description: "ComfyUI model dir key (e.g. checkpoints, loras, vae)" })),
-      target_path: Type.Optional(Type.String({ description: "Override save dir or full path (must be inside {workspace} or {ComfyUI})" })),
+      target_path: Type.Optional(Type.String({ description: "Override save dir or full path for whitelist/url downloads (must be inside {workspace} or {ComfyUI}); ignored for CivitAI (auto-classifies and returns 409 dir_options when ambiguous)" })),
       dir_keys: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "409 needs_classification map: {filename: dir_key}" })),
       sha256: Type.Optional(Type.String({ description: "Official catalog SHA256" })),
       headers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Custom HTTP headers (whitelist/url only)" })),
@@ -2447,68 +2651,52 @@ export function createNativeTools(
         params.source ||
         (params.model_id !== undefined ? "civitai" : params.sha256 ? "whitelist" : "url");
 
-      let modelType = params.model_type?.trim() || "";
-      let targetPath = params.target_path?.trim() || "";
-      let filename = params.filename?.trim() || "";
-      // Poka-Yoke: if model passes a short MODEL_DIRS key like "loras" into target_path, lift it to model_type.
-      if (!modelType && targetPath && !targetPath.includes("/") && KNOWN_MODEL_DIR_KEYS.has(targetPath)) {
-        modelType = targetPath;
-        targetPath = "";
-      }
+      const rawTargetPath = params.target_path?.trim() || "";
+      const rawFilename = params.filename?.trim() || "";
+      let resolvedFilename = rawFilename;
 
       const body: Record<string, unknown> = { source: inferredSource };
       if (inferredSource === "civitai") {
         if (params.model_id === undefined) {
           return toolError({ error: "model_id is required for CivitAI downloads" }, maxOutputChars);
         }
+        const rawModelType = params.model_type?.trim() || "";
+        const liftedModelType =
+          !rawModelType && rawTargetPath && !rawTargetPath.includes("/") && KNOWN_MODEL_DIR_KEYS.has(rawTargetPath)
+            ? rawTargetPath
+            : rawModelType;
+        resolvedFilename = rawFilename;
         body.model_id = params.model_id;
         if (params.version_id !== undefined) body.version_id = params.version_id;
-        if (modelType) body.model_type = modelType;
-        if (filename) body.custom_filename = filename;
+        if (liftedModelType) body.model_type = liftedModelType;
+        if (rawFilename) body.custom_filename = rawFilename;
         if (params.dir_keys) body.dir_keys = params.dir_keys;
-        if (targetPath) {
-          const fullTarget =
-            filename && !targetPath.endsWith(`/${filename}`) && targetPath.endsWith("/")
-              ? `${targetPath.replace(/\/+$/, "")}/${filename}`
-              : targetPath;
-          body.target_path = fullTarget;
-        }
       } else if (inferredSource === "whitelist") {
         const officialHit = findOfficialModelVersion({
           sha256: params.sha256,
           url: params.url,
-          filename,
-          target_path: targetPath,
+          filename: rawFilename,
+          target_path: rawTargetPath,
         });
         const resolvedUrl = (params.url || officialHit?.version.url || "").trim();
-        if (!filename && targetPath.includes("/")) {
-          const idx = targetPath.lastIndexOf("/");
-          filename = targetPath.slice(idx + 1);
-        }
-        if (!filename && officialHit?.version.filename) {
-          filename = officialHit.version.filename;
-        }
-        // Preserve official target_path (e.g. custom_nodes/... detector weights) before falling back to model_type.
-        if (!targetPath && officialHit?.version.target_path) {
-          targetPath = officialHit.version.target_path;
-        }
-        if (!modelType && officialHit?.version.model_type) {
-          modelType = officialHit.version.model_type;
-        }
+        const target = resolveDownloadTarget({
+          targetPath: params.target_path,
+          filename: params.filename,
+          modelType: params.model_type,
+          fallbackFilename: officialHit?.version.filename,
+          fallbackTargetPath: officialHit?.version.target_path,
+          fallbackModelType: officialHit?.version.model_type,
+        });
+        resolvedFilename = target.filename;
         body.url = resolvedUrl;
-        body.filename = filename;
-        if (modelType) body.model_type = modelType;
-        if (targetPath) {
-          body.target_path =
-            filename && !targetPath.endsWith(`/${filename}`) && !/\.[a-z0-9]{2,12}$/i.test(targetPath)
-              ? `${targetPath.replace(/\/+$/, "")}/${filename}`
-              : targetPath;
-        }
+        body.filename = target.filename;
+        if (target.modelType) body.model_type = target.modelType;
+        if (target.targetPath) body.target_path = target.targetPath;
         if (params.headers) body.headers = params.headers;
         const meta: Record<string, unknown> = {};
         const resolvedSha = (params.sha256 || officialHit?.version.sha256 || "").trim();
         if (resolvedSha) meta.sha256 = resolvedSha;
-        if (modelType) meta.category = modelType;
+        if (target.modelType) meta.category = target.modelType;
         if (officialHit) {
           meta.model_name = officialHit.entry.name;
           if (officialHit.version.base_model) meta.base_model = officialHit.version.base_model;
@@ -2516,22 +2704,16 @@ export function createNativeTools(
         }
         if (Object.keys(meta).length > 0) body.meta = meta;
       } else {
-        let saveDir = "";
-        if (targetPath) {
-          if (!filename && targetPath.includes("/") && !targetPath.endsWith("/")) {
-            const idx = targetPath.lastIndexOf("/");
-            saveDir = targetPath.slice(0, idx);
-            filename = targetPath.slice(idx + 1);
-          } else if (filename && targetPath.endsWith(`/${filename}`)) {
-            saveDir = targetPath.slice(0, targetPath.length - filename.length - 1);
-          } else {
-            saveDir = targetPath.replace(/\/+$/, "");
-          }
-        }
+        const target = resolveDownloadTarget({
+          targetPath: params.target_path,
+          filename: params.filename,
+          modelType: params.model_type,
+        });
+        resolvedFilename = target.filename;
         body.url = params.url || "";
-        body.filename = filename;
-        if (modelType) body.model_type = modelType;
-        if (saveDir) body.save_dir = saveDir;
+        body.filename = target.filename;
+        if (target.modelType) body.model_type = target.modelType;
+        if (target.saveDir) body.save_dir = target.saveDir;
         if (params.headers) body.headers = params.headers;
       }
 
@@ -2541,18 +2723,18 @@ export function createNativeTools(
         signal,
       });
       if (resp.status === 409) {
-        const payload = {
-          ok: false,
-          status: "needs_classification",
-          error: "Target directory classification required",
-          needs_classification: true,
-          detail: resp.data,
-          hint: "Backend could not infer target directory; re-submit with dir_keys based on detail.dir_options or ask the user.",
-        };
-        return {
-          ...toolOk(payload, maxOutputChars),
-          isError: true,
-        };
+        return toolError(
+          {
+            error: "Target directory classification required",
+            hint: "Backend could not infer target directory; re-submit with dir_keys based on detail.dir_options or ask the user.",
+            extra: {
+              status: "needs_classification",
+              needs_classification: true,
+              detail: resp.data,
+            },
+          },
+          maxOutputChars
+        );
       }
       if (!resp.ok) {
         return formatFlaskError(resp, maxOutputChars);
@@ -2570,7 +2752,7 @@ export function createNativeTools(
       const dlMeta = dlData.meta && typeof dlData.meta === "object" ? (dlData.meta as Record<string, unknown>) : null;
       const existed = dlData.existed === true || dlMeta?.existed === true;
       const alreadyComplete = existed || dlStatus === "complete" || dlStatus === "completed";
-      const labelName = String(filename || dlData.filename || dlId);
+      const labelName = String(resolvedFilename || dlData.filename || dlId);
       if (alreadyComplete) {
         return toolOk(
           {
@@ -2586,32 +2768,20 @@ export function createNativeTools(
         );
       }
       if (taskCtx && dlId) {
-        const tracked = await taskCtx.runtime.trackAsyncJob({
-          sessionId: taskCtx.sessionId,
-          callId: toolCallId,
-          toolName: "download_submit",
-          label: `Download ${labelName}`,
-          kind: "download",
-          targetId: dlId,
-          waitSeconds: params.wait_seconds ?? 0,
-          signal,
-        });
-        const failed = !tracked.background && (tracked.status === "error" || tracked.status === "cancelled");
-        return {
-          ...toolOk(
-            {
-              ok: !failed,
-              ...(failed ? { error: tracked.summary } : {}),
-              data: dlData,
-              background: tracked.background,
-              ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
-              status: tracked.status,
-              summary: tracked.summary,
-            },
-            maxOutputChars
-          ),
-          ...(failed ? { isError: true } : {}),
-        };
+        return runAndTrackAsyncJob(
+          taskCtx,
+          {
+            callId: toolCallId,
+            toolName: "download_submit",
+            label: `Download ${labelName}`,
+            kind: "download",
+            targetId: dlId,
+            waitSeconds: params.wait_seconds ?? 0,
+            signal,
+          },
+          maxOutputChars,
+          { buildExtra: () => ({ data: dlData }) }
+        );
       }
       return toolOk({ ok: true, data: dlData }, maxOutputChars);
     },
@@ -3000,32 +3170,19 @@ export function createNativeTools(
         extraPayload: Record<string, unknown> = {}
       ) => {
         if (taskCtx) {
-          const tracked = await taskCtx.runtime.trackAsyncJob({
-            sessionId: taskCtx.sessionId,
-            callId: toolCallId,
-            toolName: "sys_comfy_control",
-            label,
-            kind: "comfyui_ready",
-            waitSeconds: params.wait_seconds ?? 0,
-            signal,
-          });
-          const failed = !tracked.background && (tracked.status === "error" || tracked.status === "cancelled");
-          return {
-            ...toolOk(
-              {
-                ok: !failed,
-                ...(failed ? { error: tracked.summary } : {}),
-                action,
-                ...extraPayload,
-                background: tracked.background,
-                ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
-                status: tracked.status,
-                summary: tracked.summary,
-              },
-              maxOutputChars
-            ),
-            ...(failed ? { isError: true } : {}),
-          };
+          return runAndTrackAsyncJob(
+            taskCtx,
+            {
+              callId: toolCallId,
+              toolName: "sys_comfy_control",
+              label,
+              kind: "comfyui_ready",
+              waitSeconds: params.wait_seconds ?? 0,
+              signal,
+            },
+            maxOutputChars,
+            { buildExtra: () => ({ action, ...extraPayload }) }
+          );
         }
         return toolOk(
           {
@@ -3515,45 +3672,29 @@ export function createNativeTools(
         });
         if (!resp.ok) return formatFlaskError(resp, maxOutputChars);
         if (taskCtx) {
-          const tracked = await taskCtx.runtime.trackAsyncJob({
-            sessionId: taskCtx.sessionId,
-            callId: toolCallId,
-            toolName: "sys_plugins",
-            label: `Install plugin (${url.split("/").pop() || "git"})`,
-            kind: "plugin_queue",
-            waitSeconds: params.wait_seconds ?? 0,
-            pluginExpect: {
-              action: "install_git",
-              git_url: url,
-              before_dirs: beforeDirs,
-              before_log_total: beforeLogTotal,
-            },
-            signal,
-          });
-          const ok = tracked.background || tracked.status !== "error";
-          const trackedRes =
-            tracked.result && typeof tracked.result === "object"
-              ? (tracked.result as Record<string, unknown>)
-              : undefined;
-          const postDirName = typeof trackedRes?.dir_name === "string" ? trackedRes.dir_name : undefined;
-          return {
-            ...toolOk(
-              {
-                ok,
-                ...(!ok ? { error: tracked.summary } : {}),
+          return runAndTrackPluginJob(
+            taskCtx,
+            {
+              callId: toolCallId,
+              toolName: "sys_plugins",
+              label: `Install plugin (${url.split("/").pop() || "git"})`,
+              kind: "plugin_queue",
+              waitSeconds: params.wait_seconds ?? 0,
+              pluginExpect: {
                 action: "install_git",
                 git_url: url,
-                ...(postDirName ? { dir_name: postDirName } : {}),
-                background: tracked.background,
-                ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
-                status: tracked.status,
-                summary: tracked.summary,
-                ...(trackedRes ? { detail: trackedRes } : {}),
+                before_dirs: beforeDirs,
+                before_log_total: beforeLogTotal,
               },
-              maxOutputChars
-            ),
-            ...(ok ? {} : { isError: true }),
-          };
+              signal,
+            },
+            maxOutputChars,
+            (_tracked, postDirName) => ({
+              action: "install_git",
+              git_url: url,
+              ...(postDirName ? { dir_name: postDirName } : {}),
+            })
+          );
         }
         return toolOk(
           {
@@ -3588,11 +3729,14 @@ export function createNativeTools(
             .catch(() => null),
           fetchComfyLogTotal(),
         ]);
+        if (!availResp.ok) {
+          return formatFlaskError(availResp, maxOutputChars);
+        }
         const beforeDirs =
           beforeInst?.ok && beforeInst.data && typeof beforeInst.data === "object"
             ? Object.keys(beforeInst.data)
             : [];
-        const packs = availResp.ok ? extractAvailablePacks(availResp.data) : {};
+        const packs = extractAvailablePacks(availResp.data);
         const matched = resolveAvailableEntry(packs, targetId);
         const resolvedId = matched?.id || targetId;
         const pack = matched?.pack || {};
@@ -3623,48 +3767,32 @@ export function createNativeTools(
         });
         if (!resp.ok) return formatFlaskError(resp, maxOutputChars);
         if (taskCtx) {
-          const tracked = await taskCtx.runtime.trackAsyncJob({
-            sessionId: taskCtx.sessionId,
-            callId: toolCallId,
-            toolName: "sys_plugins",
-            label: `Install plugin (${resolvedId})`,
-            kind: "plugin_queue",
-            waitSeconds: params.wait_seconds ?? 0,
-            pluginExpect: {
-              action: "install",
-              plugin_id: resolvedId,
-              git_url: typeof body.repository === "string" ? body.repository : undefined,
-              before_dirs: beforeDirs,
-              before_log_total: beforeLogTotal,
-            },
-            signal,
-          });
-          const ok = tracked.background || tracked.status !== "error";
-          const trackedRes =
-            tracked.result && typeof tracked.result === "object"
-              ? (tracked.result as Record<string, unknown>)
-              : undefined;
-          const postDirName = typeof trackedRes?.dir_name === "string" ? trackedRes.dir_name : undefined;
-          return {
-            ...toolOk(
-              {
-                ok,
-                ...(!ok ? { error: tracked.summary } : {}),
+          return runAndTrackPluginJob(
+            taskCtx,
+            {
+              callId: toolCallId,
+              toolName: "sys_plugins",
+              label: `Install plugin (${resolvedId})`,
+              kind: "plugin_queue",
+              waitSeconds: params.wait_seconds ?? 0,
+              pluginExpect: {
                 action: "install",
                 plugin_id: resolvedId,
-                ...(postDirName ? { dir_name: postDirName } : {}),
-                version: params.selected_version?.trim() ? requestedVersion : version,
-                selected_version: requestedVersion,
-                background: tracked.background,
-                ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
-                status: tracked.status,
-                summary: tracked.summary,
-                ...(trackedRes ? { detail: trackedRes } : {}),
+                git_url: typeof body.repository === "string" ? body.repository : undefined,
+                before_dirs: beforeDirs,
+                before_log_total: beforeLogTotal,
               },
-              maxOutputChars
-            ),
-            ...(ok ? {} : { isError: true }),
-          };
+              signal,
+            },
+            maxOutputChars,
+            (_tracked, postDirName) => ({
+              action: "install",
+              plugin_id: resolvedId,
+              ...(postDirName ? { dir_name: postDirName } : {}),
+              version: params.selected_version?.trim() ? requestedVersion : version,
+              selected_version: requestedVersion,
+            })
+          );
         }
         return toolOk(
           {
@@ -3715,50 +3843,37 @@ export function createNativeTools(
       });
       if (!resp.ok) return formatFlaskError(resp, maxOutputChars);
       if (taskCtx) {
-        const tracked = await taskCtx.runtime.trackAsyncJob({
-          sessionId: taskCtx.sessionId,
-          callId: toolCallId,
-          toolName: "sys_plugins",
-          label: `Plugin ${params.action} (${resolvedId})`,
-          kind: "plugin_queue",
-          waitSeconds: params.wait_seconds ?? 0,
-          pluginExpect: {
-            action: params.action,
-            plugin_id: resolvedId,
-            dir_name: found.dirName,
-            before_ver: found.entry.ver,
-            before_enabled: found.entry.enabled !== false,
-            before_log_total: beforeLogTotal,
+        return runAndTrackPluginJob(
+          taskCtx,
+          {
+            callId: toolCallId,
+            toolName: "sys_plugins",
+            label: `Plugin ${params.action} (${resolvedId})`,
+            kind: "plugin_queue",
+            waitSeconds: params.wait_seconds ?? 0,
+            pluginExpect: {
+              action: params.action,
+              plugin_id: resolvedId,
+              dir_name: found.dirName,
+              before_ver: found.entry.ver,
+              before_enabled: found.entry.enabled !== false,
+              before_log_total: beforeLogTotal,
+            },
+            signal,
           },
-          signal,
-        });
-        const ok = tracked.background || tracked.status !== "error";
-        const trackedRes =
-          tracked.result && typeof tracked.result === "object"
-            ? (tracked.result as Record<string, unknown>)
-            : undefined;
-        const postDirName = typeof trackedRes?.dir_name === "string" ? trackedRes.dir_name : undefined;
-        // enable/disable renames the folder (e.g. pkg <-> pkg@ver); omit stale pre-op dir_name while queued.
-        const isRenamingInBg = tracked.background && (params.action === "enable" || params.action === "disable");
-        const effectiveDirName = postDirName ?? (isRenamingInBg ? undefined : found.dirName);
-        return {
-          ...toolOk(
-            {
-              ok,
-              ...(!ok ? { error: tracked.summary } : {}),
+          maxOutputChars,
+          (tracked, postDirName) => {
+            // enable/disable renames the folder (e.g. pkg <-> pkg@ver); omit stale pre-op dir_name while queued.
+            const isRenamingInBg =
+              tracked.background && (params.action === "enable" || params.action === "disable");
+            const effectiveDirName = postDirName ?? (isRenamingInBg ? undefined : found.dirName);
+            return {
               action: params.action,
               plugin_id: resolvedId,
               ...(effectiveDirName ? { dir_name: effectiveDirName } : {}),
-              background: tracked.background,
-              ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
-              status: tracked.status,
-              summary: tracked.summary,
-              ...(trackedRes ? { detail: trackedRes } : {}),
-            },
-            maxOutputChars
-          ),
-          ...(ok ? {} : { isError: true }),
-        };
+            };
+          }
+        );
       }
       return toolOk(
         {

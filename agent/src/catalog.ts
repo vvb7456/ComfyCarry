@@ -18,13 +18,15 @@ import {
   writeTempGoogleVertexServiceAccountFile,
 } from "./credentials.js";
 import { fetchCustomEndpointModels } from "./custom-models.js";
-import { getAgentLogger } from "./logger.js";
+import { writeFileAtomicSync } from "./fs-utils.js";
+import { clipLogText, getAgentLogger } from "./logger.js";
 import {
   CATALOG_SCHEMA_VERSION,
   HIDDEN_PROVIDERS,
   isAllowedCatalogModel,
   normalizeModelsDevRaw,
   type ModelsDevRawProvider,
+  type SnapshotModel,
   type SnapshotProvider,
 } from "./models-dev.js";
 import {
@@ -48,6 +50,16 @@ import type {
   PiThinkingLevel,
 } from "./types.js";
 
+const catalogLog = getAgentLogger("catalog");
+
+function isEnoentError(err: unknown): boolean {
+  return Boolean(err && typeof err === "object" && (err as NodeJS.ErrnoException).code === "ENOENT");
+}
+
+function formatError(err: unknown): string {
+  return clipLogText(err instanceof Error ? err.message : String(err));
+}
+
 export {
   AgentMemoryCredentialStore,
   CATALOG_SCHEMA_VERSION,
@@ -68,6 +80,67 @@ interface CatalogCacheFile {
   schema_version?: number;
   updated_at: string;
   providers: Record<string, SnapshotProvider>;
+}
+
+function resolveThinkingLevelMap(opts: {
+  reasoning: boolean;
+  snapshotLevels?: AgentThinkingLevel[];
+  snapshotCanDisable?: boolean;
+}): Partial<Record<PiThinkingLevel, string | null>> | undefined {
+  if (!opts.reasoning) return undefined;
+  const thinkingCaps = computeThinkingCapabilities(opts);
+  return buildClonedThinkingLevelMap(
+    thinkingCaps.thinking_levels,
+    thinkingCaps.thinking_can_disable
+  );
+}
+
+function buildRegisteredProviderModel(opts: {
+  id: string;
+  name: string;
+  reasoning: boolean;
+  vision: boolean;
+  contextWindow: number;
+  maxTokens: number;
+  snapshotLevels?: AgentThinkingLevel[];
+  snapshotCanDisable?: boolean;
+}) {
+  const thinkingLevelMap = resolveThinkingLevelMap({
+    reasoning: opts.reasoning,
+    snapshotLevels: opts.snapshotLevels,
+    snapshotCanDisable: opts.snapshotCanDisable,
+  });
+  return {
+    id: opts.id,
+    name: opts.name,
+    reasoning: opts.reasoning,
+    input: (opts.vision ? ["text", "image"] : ["text"]) as ("text" | "image")[],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: opts.contextWindow,
+    maxTokens: opts.maxTokens,
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+  };
+}
+
+function buildCatalogModelFromSnapshot(providerId: string, mdModel: SnapshotModel): CatalogModel {
+  const reasoning = Boolean(mdModel.reasoning);
+  const thinkingCaps = computeThinkingCapabilities({
+    reasoning,
+    snapshotLevels: mdModel.thinking_levels,
+    snapshotCanDisable: mdModel.thinking_can_disable,
+  });
+  return {
+    id: mdModel.id,
+    name: mdModel.name,
+    provider: providerId,
+    tool_call: mdModel.tool_call,
+    vision: mdModel.vision,
+    reasoning,
+    thinking_levels: thinkingCaps.thinking_levels,
+    thinking_can_disable: thinkingCaps.thinking_can_disable,
+    context_window: mdModel.context_window,
+    max_tokens: mdModel.max_tokens,
+  };
 }
 
 function mapNpmToPiApi(npm?: string): CustomEndpointApi {
@@ -299,8 +372,10 @@ export class CatalogService {
         this.catalogSource = "cache";
         return true;
       }
-    } catch {
-      // Ignore corrupt cache and fallback to bundled snapshot
+    } catch (err) {
+      if (!isEnoentError(err)) {
+        catalogLog.warning`failed to read models cache path=${this.cachePath} error=${formatError(err)}`;
+      }
     }
     return false;
   }
@@ -318,7 +393,10 @@ export class CatalogService {
         this.catalogUpdatedAt = parsed.generated_at || new Date().toISOString();
         this.catalogSource = "snapshot";
       }
-    } catch {
+    } catch (err) {
+      if (!isEnoentError(err)) {
+        catalogLog.warning`failed to load bundled models snapshot path=${snapPath} error=${formatError(err)}`;
+      }
       this.catalogProviders = {};
       this.catalogSource = "snapshot";
     }
@@ -347,26 +425,23 @@ export class CatalogService {
         this.catalogSource = "live";
 
         try {
-          fs.mkdirSync(this.env.dataDir, { recursive: true });
-          const tmp = `${this.cachePath}.tmp`;
-          fs.writeFileSync(
-            tmp,
+          writeFileAtomicSync(
+            this.cachePath,
             JSON.stringify({
               schema_version: CATALOG_SCHEMA_VERSION,
               updated_at: this.catalogUpdatedAt,
               providers: normalized,
-            }),
-            "utf8"
+            })
           );
-          fs.renameSync(tmp, this.cachePath);
-        } catch {
-          // Non-fatal cache write error
+        } catch (err) {
+          catalogLog.warning`failed to write models cache path=${this.cachePath} error=${formatError(err)}`;
         }
 
         // Re-apply latest config serialized behind any concurrent config reload.
         await this.reapplyCurrentConfig();
         return true;
-      } catch {
+      } catch (err) {
+        catalogLog.debug`models.dev refresh failed error=${formatError(err)}`;
         return false;
       } finally {
         this.refreshInFlight = null;
@@ -426,8 +501,8 @@ export class CatalogService {
       if (this.registeredDynamicProviders.has(pid)) {
         try {
           this.modelRuntime.unregisterProvider(pid);
-        } catch {
-          // ignore
+        } catch (err) {
+          catalogLog.debug`failed to unregister provider=${pid} error=${formatError(err)}`;
         }
         this.registeredDynamicProviders.delete(pid);
       }
@@ -441,7 +516,7 @@ export class CatalogService {
       next.providers["google-vertex"]?.service_account_json
     );
     if (vertexSa.error) {
-      getAgentLogger("catalog").warning`ignoring invalid google-vertex service_account_json: ${vertexSa.error}`;
+      catalogLog.warning`ignoring invalid google-vertex service_account_json: ${vertexSa.error}`;
     }
 
     const nextCredentials = new Map<string, Credential>();
@@ -476,30 +551,18 @@ export class CatalogService {
         const baseUrl = cred.base_url || mdProvider?.api;
         if (baseUrl && mdProvider) {
           const api = mapNpmToPiApi(mdProvider.npm);
-          const models = Object.values(mdProvider.models).map((m) => {
-            const reasoning = Boolean(m.reasoning);
-            const thinkingCaps = computeThinkingCapabilities({
-              reasoning,
-              snapshotLevels: m.thinking_levels,
-              snapshotCanDisable: m.thinking_can_disable,
-            });
-            const thinkingLevelMap = reasoning
-              ? buildClonedThinkingLevelMap(
-                  thinkingCaps.thinking_levels,
-                  thinkingCaps.thinking_can_disable
-                )
-              : undefined;
-            return {
+          const models = Object.values(mdProvider.models).map((m) =>
+            buildRegisteredProviderModel({
               id: m.id,
               name: m.name,
-              reasoning,
-              input: (m.vision ? ["text", "image"] : ["text"]) as ("text" | "image")[],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              reasoning: Boolean(m.reasoning),
+              vision: Boolean(m.vision),
               contextWindow: m.context_window,
               maxTokens: m.max_tokens,
-              ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-            };
-          });
+              snapshotLevels: m.thinking_levels,
+              snapshotCanDisable: m.thinking_can_disable,
+            })
+          );
           if (models.length > 0) {
             this.modelRuntime.registerProvider(pid, {
               baseUrl,
@@ -531,36 +594,25 @@ export class CatalogService {
           allowNetwork: false,
           providers: affectedBuiltins,
         });
-      } catch {
-        // Non-fatal local refresh
+      } catch (err) {
+        catalogLog.warning`model runtime local refresh failed error=${formatError(err)}`;
       }
     }
   }
 
   private registerCustomEndpoint(ep: AgentCustomEndpoint): void {
-    const models = ep.models.map((m) => {
-      const reasoning = Boolean(m.reasoning);
-      const thinkingCaps = computeThinkingCapabilities({
-        reasoning,
-        snapshotLevels: m.thinking_levels,
-      });
-      const thinkingLevelMap = reasoning
-        ? buildClonedThinkingLevelMap(
-            thinkingCaps.thinking_levels,
-            thinkingCaps.thinking_can_disable
-          )
-        : undefined;
-      return {
+    const models = ep.models.map((m) =>
+      buildRegisteredProviderModel({
         id: m.id,
         name: m.name || m.id,
-        reasoning,
-        input: (m.vision ? ["text", "image"] : ["text"]) as ("text" | "image")[],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        reasoning: Boolean(m.reasoning),
+        vision: Boolean(m.vision),
         contextWindow: m.context_window || 128000,
         maxTokens: m.max_tokens || 8192,
-        ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-      };
-    });
+        snapshotLevels: m.thinking_levels,
+        snapshotCanDisable: m.thinking_can_disable,
+      })
+    );
     if (models.length === 0) return;
     this.modelRuntime.registerProvider(ep.id, {
       baseUrl: ep.base_url,
@@ -637,24 +689,7 @@ export class CatalogService {
           if (mdModel.deprecated) continue;
           if (!isAllowedCatalogModel(p.id, mdModel.id)) continue;
           if (fullModelMap.has(mdModel.id)) continue;
-          const reasoning = Boolean(mdModel.reasoning);
-          const thinkingCaps = computeThinkingCapabilities({
-            reasoning,
-            snapshotLevels: mdModel.thinking_levels,
-            snapshotCanDisable: mdModel.thinking_can_disable,
-          });
-          fullModelMap.set(mdModel.id, {
-            id: mdModel.id,
-            name: mdModel.name,
-            provider: p.id,
-            tool_call: mdModel.tool_call,
-            vision: mdModel.vision,
-            reasoning,
-            thinking_levels: thinkingCaps.thinking_levels,
-            thinking_can_disable: thinkingCaps.thinking_can_disable,
-            context_window: mdModel.context_window,
-            max_tokens: mdModel.max_tokens,
-          });
+          fullModelMap.set(mdModel.id, buildCatalogModelFromSnapshot(p.id, mdModel));
         }
       }
 
@@ -689,24 +724,7 @@ export class CatalogService {
       for (const m of Object.values(mdProvider.models)) {
         if (m.deprecated) continue;
         if (!isAllowedCatalogModel(mdProvider.id, m.id)) continue;
-        const reasoning = Boolean(m.reasoning);
-        const thinkingCaps = computeThinkingCapabilities({
-          reasoning,
-          snapshotLevels: m.thinking_levels,
-          snapshotCanDisable: m.thinking_can_disable,
-        });
-        fullModelMap.set(m.id, {
-          id: m.id,
-          name: m.name,
-          provider: mdProvider.id,
-          tool_call: m.tool_call,
-          vision: m.vision,
-          reasoning,
-          thinking_levels: thinkingCaps.thinking_levels,
-          thinking_can_disable: thinkingCaps.thinking_can_disable,
-          context_window: m.context_window,
-          max_tokens: m.max_tokens,
-        });
+        fullModelMap.set(m.id, buildCatalogModelFromSnapshot(mdProvider.id, m));
       }
       fullProviderModels.set(mdProvider.id, fullModelMap);
       const models = includeNoTools
@@ -735,6 +753,7 @@ export class CatalogService {
         const thinkingCaps = computeThinkingCapabilities({
           reasoning,
           snapshotLevels: m.thinking_levels,
+          snapshotCanDisable: m.thinking_can_disable,
         });
         const item: CatalogModel = {
           id: m.id,
@@ -899,17 +918,11 @@ export class CatalogService {
           mdProvider?.npm
         );
         const cleanTemplate = stripTemplateModelOverrides(template);
-        const clonedThinkingCaps = computeThinkingCapabilities({
+        const clonedMap = resolveThinkingLevelMap({
           reasoning: Boolean(mdModel.reasoning),
           snapshotLevels: mdModel.thinking_levels,
           snapshotCanDisable: mdModel.thinking_can_disable,
         });
-        const clonedMap = mdModel.reasoning
-          ? buildClonedThinkingLevelMap(
-              clonedThinkingCaps.thinking_levels,
-              clonedThinkingCaps.thinking_can_disable
-            )
-          : undefined;
         model = {
           ...cleanTemplate,
           id: mdModel.id,
@@ -950,7 +963,7 @@ export class CatalogService {
     const thinkingCaps = computeThinkingCapabilities({
       reasoning,
       snapshotLevels: customModel ? customModel.thinking_levels : mdModel?.thinking_levels,
-      snapshotCanDisable: customModel ? undefined : mdModel?.thinking_can_disable,
+      snapshotCanDisable: customModel ? customModel.thinking_can_disable : mdModel?.thinking_can_disable,
       piLevels: piCaps?.thinking_levels,
       piCanDisable: piCaps?.thinking_can_disable,
     });

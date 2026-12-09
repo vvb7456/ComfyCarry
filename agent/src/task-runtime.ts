@@ -6,6 +6,7 @@ import { constants as osConstants } from "node:os";
 import path from "node:path";
 import { getShellConfig, type TruncationResult } from "@earendil-works/pi-coding-agent";
 import { FlaskClient, truncateHeadTail } from "./flask-client.js";
+import { writeFileAtomicSync } from "./fs-utils.js";
 import {
   appendShellStatus,
   BASH_UPDATE_THROTTLE_MS,
@@ -130,6 +131,20 @@ function stripUrlToken(rawUrl: string): string {
   } catch {
     return rawUrl;
   }
+}
+
+export function extractComfyOutputImagePaths(images: unknown): string[] {
+  if (!Array.isArray(images)) return [];
+  const names: string[] = [];
+  for (const item of images) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const filename = String(rec.filename || "").trim();
+    if (!filename) continue;
+    const sub = String(rec.subfolder || "").trim().replace(/^\/+|\/+$/g, "");
+    names.push(sub && !filename.includes("/") ? `${sub}/${filename}` : filename);
+  }
+  return names;
 }
 
 export function compactDownloadTaskPayload<T>(raw: T): T {
@@ -257,6 +272,34 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+function removeTempLogFile(filePath: unknown): void {
+  if (typeof filePath !== "string" || !filePath) return;
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+function getTaskTempLogPath(task?: BackgroundTaskRecord): string | undefined {
+  if (!task || !task.result || typeof task.result !== "object") return undefined;
+  const rec = task.result as Record<string, unknown>;
+  return typeof rec.full_output_path === "string" ? rec.full_output_path : undefined;
+}
+
+function formatCancelRespError(resp: { status: number; data?: unknown; error?: string }): string {
+  if (resp.data && typeof resp.data === "object") {
+    const rec = resp.data as Record<string, unknown>;
+    if (typeof rec.error === "string" && rec.error.trim()) return `${rec.error.trim()} (HTTP ${resp.status})`;
+    if (typeof rec.error_key === "string" && rec.error_key.trim()) return `${rec.error_key.trim()} (HTTP ${resp.status})`;
+    if (typeof rec.message === "string" && rec.message.trim()) return `${rec.message.trim()} (HTTP ${resp.status})`;
+  }
+  if (typeof resp.error === "string" && resp.error.trim()) {
+    return resp.status > 0 ? `${resp.error.trim()} (HTTP ${resp.status})` : resp.error.trim();
+  }
+  return `HTTP ${resp.status}`;
+}
+
 export class TaskRuntime {
   private readonly persistPath: string;
   private readonly tasks = new Map<string, BackgroundTaskRecord>();
@@ -309,7 +352,6 @@ export class TaskRuntime {
 
   private persist(): void {
     try {
-      fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
       const all = Array.from(this.tasks.values());
       const running = all.filter((t) => t.status === "running");
       const finished = all
@@ -319,11 +361,14 @@ export class TaskRuntime {
       const keep = [...running, ...finished];
       if (keep.length < all.length) {
         const keepIds = new Set(keep.map((t) => t.id));
-        for (const id of this.tasks.keys()) {
-          if (!keepIds.has(id)) this.tasks.delete(id);
+        for (const [id, task] of Array.from(this.tasks.entries())) {
+          if (!keepIds.has(id)) {
+            this.tasks.delete(id);
+            removeTempLogFile(getTaskTempLogPath(task));
+          }
         }
       }
-      fs.writeFileSync(this.persistPath, JSON.stringify(keep, null, 2), "utf8");
+      writeFileAtomicSync(this.persistPath, JSON.stringify(keep, null, 2));
     } catch {
       // non-fatal
     }
@@ -443,6 +488,40 @@ export class TaskRuntime {
     };
   }
 
+  cancelSessionTasks(sessionId: string): void {
+    for (const task of Array.from(this.tasks.values())) {
+      if (task.session_id !== sessionId) continue;
+      if (task.status === "running") {
+        if (task.kind === "shell") {
+          const procEntry = this.shellProcs.get(task.id);
+          const pid = procEntry?.proc.pid ?? task.pid;
+          if (pid) {
+            killProcessTree(pid);
+          }
+          if (procEntry) {
+            const tempPath = procEntry.accumulator.getTempFilePath();
+            procEntry.accumulator.disableTempFile();
+            procEntry.accumulator.finish();
+            void procEntry.accumulator.closeTempFile().finally(() => {
+              removeTempLogFile(tempPath);
+            });
+            removeTempLogFile(tempPath);
+          }
+        }
+        removeTempLogFile(getTaskTempLogPath(task));
+        this.completeTask(
+          task,
+          "cancelled",
+          "Cancelled because session was disposed",
+          undefined,
+          false
+        );
+      } else {
+        removeTempLogFile(getTaskTempLogPath(task));
+      }
+    }
+  }
+
   cancelGenerationTasks(sessionId: string, opts?: { promptIds?: string[]; cancelAll?: boolean }): void {
     const idSet = opts?.promptIds?.length ? new Set(opts.promptIds) : null;
     for (const task of this.tasks.values()) {
@@ -464,11 +543,17 @@ export class TaskRuntime {
   async cancelTask(
     taskId: string,
     signal?: AbortSignal
-  ): Promise<{ ok: boolean; already_finished?: boolean; error?: string; task?: BackgroundTaskRecord }> {
+  ): Promise<{
+    ok: boolean;
+    status?: number;
+    already_finished?: boolean;
+    error?: string;
+    task?: BackgroundTaskRecord;
+  }> {
     const task = this.tasks.get(taskId);
-    if (!task) return { ok: false, error: `Background task not found: ${taskId}` };
+    if (!task) return { ok: false, status: 404, error: `Background task not found: ${taskId}` };
     if (task.status !== "running") {
-      return { ok: true, already_finished: true, task: { ...task } };
+      return { ok: true, status: 200, already_finished: true, task: { ...task } };
     }
 
     if (task.kind === "shell") {
@@ -479,6 +564,10 @@ export class TaskRuntime {
       }
       const snap = procEntry ? procEntry.accumulator.snapshot({ maxBytes: 4000 }) : null;
       const formatted = procEntry && snap ? formatShellOutput(procEntry.accumulator, snap) : null;
+      if (procEntry) {
+        procEntry.accumulator.finish();
+        void procEntry.accumulator.closeTempFile().catch(() => {});
+      }
       this.completeTask(
         task,
         "cancelled",
@@ -498,19 +587,45 @@ export class TaskRuntime {
     ) {
       // Check whether it is running or pending to interrupt/delete appropriately
       const qResp = await this.flask.requestJson<Record<string, unknown>>("GET", "/api/comfyui/queue", { signal });
+      if (!qResp.ok && qResp.status !== 404) {
+        return {
+          ok: false,
+          status: 502,
+          error: `Failed to inspect ComfyUI queue before cancelling ${task.kind} task ${task.target_id}: ${formatCancelRespError(qResp)}`,
+          task: { ...task },
+        };
+      }
       const running = Array.isArray(qResp.data?.queue_running) ? qResp.data!.queue_running : [];
       const isRunning = running.some((item: unknown) => Array.isArray(item) && item[1] === task.target_id);
-      if (isRunning) {
-        await this.flask.requestJson("POST", "/api/comfyui/interrupt", { signal });
-      } else {
-        await this.flask.requestJson("DELETE", `/api/comfyui/queue/${encodeURIComponent(task.target_id)}`, { signal });
+      const cancelResp = isRunning
+        ? await this.flask.requestJson("POST", "/api/comfyui/interrupt", { signal })
+        : await this.flask.requestJson("DELETE", `/api/comfyui/queue/${encodeURIComponent(task.target_id)}`, { signal });
+      if (!cancelResp.ok && cancelResp.status !== 404) {
+        return {
+          ok: false,
+          status: 502,
+          error: `Failed to cancel ${task.kind} task ${task.target_id}: ${formatCancelRespError(cancelResp)}`,
+          task: { ...task },
+        };
       }
       this.completeTask(task, "cancelled", `Cancelled ${task.kind} task ${task.target_id}`, undefined, true);
       return { ok: true, task: { ...task } };
     }
 
     if (task.kind === "download" && task.target_id) {
-      await this.flask.requestJson("POST", `/api/downloads/${encodeURIComponent(task.target_id)}/cancel`, { signal });
+      const cancelResp = await this.flask.requestJson(
+        "POST",
+        `/api/downloads/${encodeURIComponent(task.target_id)}/cancel`,
+        { signal }
+      );
+      if (!cancelResp.ok && cancelResp.status !== 404) {
+        return {
+          ok: false,
+          status: 502,
+          error: `Failed to cancel download task ${task.target_id}: ${formatCancelRespError(cancelResp)}`,
+          task: { ...task },
+        };
+      }
       this.completeTask(task, "cancelled", `Cancelled download task ${task.target_id}`, undefined, true);
       return { ok: true, task: { ...task } };
     }
@@ -743,7 +858,8 @@ export class TaskRuntime {
       emitOutputUpdate();
       // Trigger persistence for the background summary cap before closing the temp file so
       // 6KB..15KB background outputs never open an unclosed WriteStream after closeTempFile().
-      if (promoted) {
+      const activeTask = this.tasks.get(taskId);
+      if (promoted && activeTask && activeTask.status === "running" && !this.disposed) {
         accumulator.snapshot({ persistIfTruncated: true, maxBytes: 6000 });
       }
       await accumulator.closeTempFile();
@@ -1086,16 +1202,7 @@ export class TaskRuntime {
       const hit = histList.find((h) => h.prompt_id === targetId);
       if (hit) {
         const imgs = Array.isArray(hit.images) ? hit.images : [];
-        const names = imgs
-          .map((i: unknown) => {
-            if (!i || typeof i !== "object") return "";
-            const rec = i as Record<string, unknown>;
-            const filename = String(rec.filename || "").trim();
-            if (!filename) return "";
-            const sub = String(rec.subfolder || "").trim().replace(/^\/+|\/+$/g, "");
-            return sub && !filename.includes("/") ? `${sub}/${filename}` : filename;
-          })
-          .filter(Boolean);
+        const names = extractComfyOutputImagePaths(imgs);
         const rawStatus = typeof hit.status === "string" ? hit.status.toLowerCase() : "";
         const completedFlag = hit.completed !== false;
         const hitError = typeof hit.error === "string" && hit.error.trim() ? hit.error.trim() : undefined;
@@ -1383,6 +1490,7 @@ export class TaskRuntime {
     this.polling = true;
     try {
       const now = Date.now();
+      const externalTasks: BackgroundTaskRecord[] = [];
       for (const task of Array.from(this.tasks.values())) {
         if (task.status !== "running") continue;
 
@@ -1404,58 +1512,74 @@ export class TaskRuntime {
           continue;
         }
 
-        const probe = await this.probeExternalJob(
-          task.kind,
-          task.target_id,
-          undefined,
-          task.plugin_expect,
-          task.extra
+        externalTasks.push(task);
+      }
+
+      if (externalTasks.length > 0 && !this.disposed) {
+        await Promise.allSettled(
+          externalTasks.map(async (task) => {
+            if (this.disposed || task.status !== "running") return;
+            const probe = await this.probeExternalJob(
+              task.kind as Exclude<BackgroundTaskKind, "shell">,
+              task.target_id,
+              undefined,
+              task.plugin_expect,
+              task.extra
+            );
+            if (this.disposed || task.status !== "running") return;
+            if (probe.terminal) {
+              this.completeTask(
+                task,
+                probe.status as Exclude<BackgroundTaskStatus, "running">,
+                probe.summary,
+                probe.result,
+                true
+              );
+              return;
+            }
+
+            // For ComfyUI prompt tasks, if neither in queue nor in history for 3 consecutive checks (~9s),
+            // it was interrupted or ComfyUI restarted cleanly.
+            if (
+              (task.kind === "generation" || task.kind === "interrogate" || task.kind === "preprocess") &&
+              (probe.live as Record<string, unknown> | undefined)?.state === "missing"
+            ) {
+              const misses = (this.missingCounts.get(task.id) ?? 0) + 1;
+              this.missingCounts.set(task.id, misses);
+              if (misses >= 3) {
+                this.completeTask(
+                  task,
+                  "error",
+                  `ComfyUI ${task.kind} ${task.target_id} vanished from queue with no history output (interrupted or ComfyUI restarted)`,
+                  { prompt_id: task.target_id, missing: true },
+                  true
+                );
+              }
+            } else {
+              this.missingCounts.delete(task.id);
+            }
+
+            if (
+              task.kind === "plugin_queue" &&
+              (probe.live as Record<string, unknown> | undefined)?.state === "idle_incomplete"
+            ) {
+              const misses = (this.pluginIncompleteCounts.get(task.id) ?? 0) + 1;
+              this.pluginIncompleteCounts.set(task.id, misses);
+              if (misses >= 2) {
+                const liveObj = probe.live as Record<string, unknown>;
+                this.completeTask(
+                  task,
+                  "error",
+                  `Plugin queue stopped incomplete (${liveObj.done_count ?? 0}/${liveObj.total_count ?? 0})`,
+                  liveObj.queue_status,
+                  true
+                );
+              }
+            } else {
+              this.pluginIncompleteCounts.delete(task.id);
+            }
+          })
         );
-        if (probe.terminal) {
-          this.completeTask(task, probe.status as Exclude<BackgroundTaskStatus, "running">, probe.summary, probe.result, true);
-          continue;
-        }
-
-        // For ComfyUI prompt tasks, if neither in queue nor in history for 3 consecutive checks (~9s),
-        // it was interrupted or ComfyUI restarted cleanly.
-        if (
-          (task.kind === "generation" || task.kind === "interrogate" || task.kind === "preprocess") &&
-          (probe.live as Record<string, unknown> | undefined)?.state === "missing"
-        ) {
-          const misses = (this.missingCounts.get(task.id) ?? 0) + 1;
-          this.missingCounts.set(task.id, misses);
-          if (misses >= 3) {
-            this.completeTask(
-              task,
-              "error",
-              `ComfyUI ${task.kind} ${task.target_id} vanished from queue with no history output (interrupted or ComfyUI restarted)`,
-              { prompt_id: task.target_id, missing: true },
-              true
-            );
-          }
-        } else {
-          this.missingCounts.delete(task.id);
-        }
-
-        if (
-          task.kind === "plugin_queue" &&
-          (probe.live as Record<string, unknown> | undefined)?.state === "idle_incomplete"
-        ) {
-          const misses = (this.pluginIncompleteCounts.get(task.id) ?? 0) + 1;
-          this.pluginIncompleteCounts.set(task.id, misses);
-          if (misses >= 2) {
-            const liveObj = probe.live as Record<string, unknown>;
-            this.completeTask(
-              task,
-              "error",
-              `Plugin queue stopped incomplete (${liveObj.done_count ?? 0}/${liveObj.total_count ?? 0})`,
-              liveObj.queue_status,
-              true
-            );
-          }
-        } else {
-          this.pluginIncompleteCounts.delete(task.id);
-        }
       }
     } finally {
       this.polling = false;
@@ -1469,6 +1593,29 @@ export class TaskRuntime {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    for (const [taskId, procEntry] of Array.from(this.shellProcs.entries())) {
+      const task = this.tasks.get(taskId);
+      const pid = procEntry.proc.pid ?? task?.pid;
+      if (pid) {
+        killProcessTree(pid);
+      }
+      const tempPath = procEntry.accumulator.getTempFilePath();
+      procEntry.accumulator.disableTempFile();
+      procEntry.accumulator.finish();
+      void procEntry.accumulator.closeTempFile().finally(() => {
+        removeTempLogFile(tempPath);
+      });
+      removeTempLogFile(tempPath);
+      if (task && task.status === "running") {
+        task.status = "cancelled";
+        task.finished_at = Date.now();
+        task.duration_ms = Math.max(0, task.finished_at - task.started_at);
+        task.summary = "Background shell task terminated on shutdown";
+      }
+    }
     this.shellProcs.clear();
+    for (const task of this.tasks.values()) {
+      removeTempLogFile(getTaskTempLogPath(task));
+    }
   }
 }

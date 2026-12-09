@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SegmentedControl, { type SegmentOption } from '@/components/ui/SegmentedControl.vue'
 import SectionHeader from '@/components/ui/SectionHeader.vue'
+import HelpTip from '@/components/ui/HelpTip.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseTextarea from '@/components/form/BaseTextarea.vue'
 import FilterInput from '@/components/ui/FilterInput.vue'
@@ -14,11 +15,9 @@ import LoadingCenter from '@/components/ui/LoadingCenter.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import { useAgentStore } from '@/stores/agent'
 import { useToast } from '@/composables/useToast'
-import type { AgentToolMeta } from '@/types/agent'
+import type { AgentMode, AgentToolMeta } from '@/types/agent'
 
 defineOptions({ name: 'AgentPromptsToolsTab' })
-
-type PromptToolProfile = 'native' | 'bash'
 
 const props = defineProps<{
   active: boolean
@@ -29,14 +28,13 @@ const { t } = useI18n({ useScope: 'global' })
 const agentStore = useAgentStore()
 const { toast } = useToast()
 
-const activeMode = ref<PromptToolProfile>('native')
+const activeMode = ref<AgentMode>('native')
 const toolQuery = ref('')
 
 // ── AGENTS.md 编辑器（用户/工作区持久指令，留空即删除文件且不注入） ──
 const agentsMdDraft = ref('')
 const agentsMdDirty = ref(false)
 const savingAgentsMd = ref(false)
-const showBuiltinPreview = ref(false)
 
 const textEncoder = new TextEncoder()
 
@@ -45,9 +43,7 @@ const agentsMdMaxKb = computed(() => Math.round(agentsMdMaxBytes.value / 1024))
 const agentsMdBytes = computed(() => textEncoder.encode(agentsMdDraft.value).byteLength)
 const agentsMdOverLimit = computed(() => agentsMdBytes.value > agentsMdMaxBytes.value)
 const agentsMdExists = computed(() => Boolean(agentStore.agentsMd?.exists))
-const agentsMdPath = computed(
-  () => agentStore.agentsMd?.path || agentStore.prompts?.agents_md_path || '.Pi_Agent/AGENTS.md',
-)
+const agentsMdPath = computed(() => agentStore.agentsMd?.path || '.Pi_Agent/AGENTS.md')
 const hasWorkspaceAgentsMd = computed(() => Boolean(agentStore.agentsMd?.workspace_agents_md?.exists))
 
 const canClearAgentsMd = computed(() =>
@@ -120,15 +116,11 @@ async function clearAgentsMd() {
   }
 }
 
-const builtinPromptPreview = computed(() =>
-  agentStore.prompts?.defaults?.[activeMode.value] ?? '',
-)
-
 // ── 工具开关（无任何人为限制，拨动即刻落盘热重载） ─────────
 const savingTools = ref(false)
 
 const modeOptions = computed<SegmentOption[]>(() => [
-  { value: 'native', label: t('agent.mode.default'), icon: 'auto_awesome' },
+  { value: 'native', label: t('agent.mode.native'), icon: 'auto_awesome' },
   { value: 'bash', label: t('agent.mode.bash'), icon: 'terminal' },
 ])
 
@@ -150,7 +142,7 @@ function mapToolGroup(tool: AgentToolMeta): ToolGroupKey {
   return 'bash'
 }
 
-function isToolDefaultEnabled(tool: AgentToolMeta, mode: PromptToolProfile): boolean {
+function isToolDefaultEnabled(tool: AgentToolMeta, mode: AgentMode): boolean {
   return mode === 'bash' ? tool.default_bash : tool.default_native
 }
 
@@ -215,7 +207,6 @@ const groupedTools = computed<Array<{ key: ToolGroupKey; title: string; tools: A
 async function toggleTool(tool: AgentToolMeta, nextVal: boolean) {
   if (!isToolsEditable.value || savingTools.value) return
   const prevTools = {
-    native: {},
     bash: { ...(agentStore.config.tools?.bash ?? {}) },
   }
   const nextBashMap = { ...prevTools.bash }
@@ -225,7 +216,6 @@ async function toggleTool(tool: AgentToolMeta, nextVal: boolean) {
     nextBashMap[tool.name] = nextVal
   }
   const nextTools = {
-    native: {},
     bash: nextBashMap,
   }
 
@@ -247,11 +237,9 @@ async function toggleTool(tool: AgentToolMeta, nextVal: boolean) {
 async function resetTools() {
   if (!isToolsEditable.value || savingTools.value || !hasToolOverrides.value) return
   const prevTools = {
-    native: {},
     bash: { ...(agentStore.config.tools?.bash ?? {}) },
   }
   const nextTools = {
-    native: {},
     bash: {},
   }
   agentStore.config.tools = nextTools
@@ -274,7 +262,6 @@ async function loadTabData() {
   await Promise.all([
     agentStore.configLoaded ? Promise.resolve() : agentStore.loadConfig(),
     agentStore.loadAgentsMd(),
-    agentStore.loadPrompts(),
     agentStore.loadTools(),
   ])
   syncAgentsMdDraft(false)
@@ -306,29 +293,15 @@ onMounted(() => {
 <template>
   <div class="agent-pt">
     <AlertBanner v-if="!running" tone="warning" dense class="agent-pt__alert">
-      {{ t('agent.service.prompts.offline_hint') }}
+      {{ t('agent.service.agents_md.offline_hint') }}
     </AlertBanner>
 
     <!-- 区块一：AGENTS.md（用户与工作区指令） -->
     <section class="agent-pt__section">
       <SectionHeader icon="description" flush>
         <span>{{ t('agent.service.agents_md.title') }}</span>
-        <span
-          class="agent-pt__status-pill"
-          :class="agentsMdExists ? 'agent-pt__status-pill--active' : ''"
-        >
-          {{ agentsMdExists ? t('agent.service.agents_md.status_active') : t('agent.service.agents_md.status_empty') }}
-        </span>
+        <HelpTip :text="t('agent.service.agents_md.hint')" />
         <template #actions>
-          <BaseButton
-            size="sm"
-            variant="ghost"
-            :disabled="!running && !agentStore.prompts"
-            @click="showBuiltinPreview = !showBuiltinPreview"
-          >
-            <MsIcon :name="showBuiltinPreview ? 'visibility_off' : 'visibility'" />
-            {{ showBuiltinPreview ? t('agent.service.prompts.hide_builtin') : t('agent.service.prompts.show_builtin') }}
-          </BaseButton>
           <BaseButton
             size="sm"
             variant="ghost"
@@ -350,8 +323,7 @@ onMounted(() => {
       </SectionHeader>
 
       <div class="agent-pt__meta-row">
-        <span class="agent-pt__hint">
-          {{ t('agent.service.agents_md.hint') }}
+        <span class="agent-pt__meta-info">
           <code class="agent-pt__path">{{ agentsMdPath }}</code>
           <span v-if="hasWorkspaceAgentsMd" class="agent-pt__ws-note">
             {{ t('agent.service.agents_md.workspace_extra') }}
@@ -376,38 +348,22 @@ onMounted(() => {
         :placeholder="t('agent.service.agents_md.placeholder')"
         class="agent-pt__textarea"
       />
-
-      <div v-if="showBuiltinPreview" class="agent-pt__builtin">
-        <div class="agent-pt__builtin-head">
-          <span class="agent-pt__builtin-title">{{ t('agent.service.prompts.title') }}</span>
-          <SegmentedControl
-            :model-value="activeMode"
-            :options="modeOptions"
-            size="sm"
-            @update:model-value="activeMode = $event as PromptToolProfile"
-          />
-        </div>
-        <pre class="agent-pt__builtin-pre">{{ builtinPromptPreview }}</pre>
-      </div>
     </section>
 
     <!-- 区块二：工具（按模式） -->
     <section class="agent-pt__section">
-      <div class="agent-pt__mode-bar">
-        <SegmentedControl
-          :model-value="activeMode"
-          :options="modeOptions"
-          size="md"
-          @update:model-value="activeMode = $event as PromptToolProfile"
-        />
-      </div>
-
-      <SectionHeader icon="build">
+      <SectionHeader icon="build" flush class="agent-pt__tools-header">
         {{ t('agent.service.tools.title') }}
         <span v-if="visibleTools.length" class="agent-pt__count">
           {{ visibleTools.length }}
         </span>
         <template #actions>
+          <SegmentedControl
+            :model-value="activeMode"
+            :options="modeOptions"
+            size="sm"
+            @update:model-value="activeMode = $event as AgentMode"
+          />
           <FilterInput
             v-model="toolQuery"
             :placeholder="t('agent.config.search')"
@@ -477,12 +433,6 @@ onMounted(() => {
   flex-direction: column;
 }
 
-.agent-pt__mode-bar {
-  display: flex;
-  align-items: center;
-  margin-bottom: var(--sp-3);
-}
-
 .agent-pt__alert {
   margin-bottom: var(--sp-4);
 }
@@ -491,51 +441,37 @@ onMounted(() => {
   margin-top: var(--section-gap);
 }
 
-.agent-pt__status-pill {
-  margin-left: var(--sp-2);
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--t3);
-  background: var(--bg-soft);
-  border: 1px solid var(--border);
-}
-
-.agent-pt__status-pill--active {
-  color: var(--ok);
-  background: color-mix(in srgb, var(--ok) 12%, transparent);
-  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
-}
-
 .agent-pt__meta-row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--sp-3);
-  margin: var(--sp-2) 0 var(--sp-2);
+  margin: 0 0 var(--sp-2);
   font-size: var(--text-xs);
   color: var(--t3);
   line-height: 1.5;
 }
 
-.agent-pt__hint {
+.agent-pt__meta-info {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
 }
 
 .agent-pt__path {
-  margin-left: var(--sp-1);
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: var(--r-sm);
-  background: var(--bg-soft);
+  background: var(--bg2);
   color: var(--t2);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
+  word-break: break-all;
 }
 
 .agent-pt__ws-note {
-  margin-left: var(--sp-2);
   color: var(--t2);
 }
 
@@ -546,7 +482,7 @@ onMounted(() => {
 }
 
 .agent-pt__size--over {
-  color: var(--err);
+  color: var(--red);
   font-weight: 600;
 }
 
@@ -556,38 +492,13 @@ onMounted(() => {
   resize: vertical;
 }
 
-.agent-pt__builtin {
-  margin-top: var(--sp-3);
-  padding: var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--bg-soft);
+.agent-pt__tools-header {
+  flex-wrap: wrap;
+  row-gap: var(--sp-2);
 }
 
-.agent-pt__builtin-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-2);
-}
-
-.agent-pt__builtin-title {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--t2);
-}
-
-.agent-pt__builtin-pre {
-  margin: 0;
-  max-height: 320px;
-  overflow: auto;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--t2);
-  white-space: pre-wrap;
-  word-break: break-word;
+.agent-pt__tools-header :deep(.section-header__actions) {
+  flex-wrap: wrap;
 }
 
 .agent-pt__count {

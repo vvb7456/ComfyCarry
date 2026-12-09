@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -32,15 +32,6 @@ export interface ShellOutputSnapshot {
   content: string;
   truncation: TruncationResult;
   fullOutputFile?: OutputFileResult;
-}
-
-export class ShellTimeoutError extends Error {
-  readonly shellExit?: { exitCode: number; afterSeconds: number };
-
-  constructor(timeout: number, shellExit?: { exitCode: number; afterSeconds: number }) {
-    super(`timeout:${timeout}`);
-    this.shellExit = shellExit;
-  }
 }
 
 export function resolveTimeoutMs(timeout: number | undefined): number | undefined {
@@ -128,6 +119,7 @@ export class OutputAccumulator {
   private currentLineBytes = 0;
   private hasOpenLine = false;
   private finished = false;
+  private tempFileDisabled = false;
   private tempFile?: OutputFileStream;
 
   constructor(options: { maxLines?: number; maxBytes?: number; tempFilePrefix?: string } = {}) {
@@ -141,9 +133,11 @@ export class OutputAccumulator {
     if (this.finished) return;
     this.totalRawBytes += data.length;
     this.appendDecodedText(this.decoder.decode(data, { stream: true }));
-    if (this.tempFile || this.shouldUseTempFile()) {
+    if (this.tempFile) {
+      this.tempFile.write(data);
+    } else if (!this.tempFileDisabled && this.shouldUseTempFile()) {
       this.ensureTempFile().write(data);
-    } else if (data.length > 0) {
+    } else if (!this.tempFileDisabled && data.length > 0) {
       this.rawChunks.push(data);
     }
   }
@@ -152,7 +146,7 @@ export class OutputAccumulator {
     if (this.finished) return;
     this.finished = true;
     this.appendDecodedText(this.decoder.decode());
-    if (this.shouldUseTempFile()) {
+    if (!this.tempFileDisabled && this.shouldUseTempFile()) {
       this.ensureTempFile();
     }
   }
@@ -174,7 +168,7 @@ export class OutputAccumulator {
       maxLines,
       maxBytes,
     };
-    if (options.persistIfTruncated && truncation.truncated) {
+    if (options.persistIfTruncated && truncation.truncated && !this.tempFileDisabled) {
       this.ensureTempFile();
     }
     return {
@@ -182,6 +176,15 @@ export class OutputAccumulator {
       truncation,
       fullOutputFile: this.tempFile?.result,
     };
+  }
+
+  getTempFilePath(): string | undefined {
+    return this.tempFile?.result.kind === "saved" ? this.tempFile.result.path : undefined;
+  }
+
+  disableTempFile(): void {
+    this.tempFileDisabled = true;
+    this.rawChunks = [];
   }
 
   async closeTempFile(): Promise<void> {
@@ -398,33 +401,7 @@ export function waitForChildProcess(child: ChildProcess): Promise<number | null>
   });
 }
 
-function getTaskkillPath(): string {
-  return join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
-}
-
-/** Verbatim port of Pi's killProcessTree. */
 export function killProcessTree(pid: number): void {
-  if (process.platform === "win32") {
-    try {
-      const child = spawn(getTaskkillPath(), ["/F", "/T", "/PID", String(pid)], {
-        stdio: "ignore",
-        detached: true,
-        windowsHide: true,
-      });
-      child.once("error", () => {});
-    } catch {
-      // ignore
-    }
-    return;
-  }
-
-  if (process.platform === "darwin") {
-    try {
-      process.kill(-pid, "SIGSTOP");
-    } catch {
-      // ignore
-    }
-  }
   try {
     process.kill(-pid, "SIGKILL");
   } catch {
@@ -433,22 +410,5 @@ export function killProcessTree(pid: number): void {
     } catch {
       // already exited
     }
-  }
-}
-
-export function killProcessTreeSync(pids: Iterable<number>): void {
-  const list = Array.from(pids);
-  if (list.length === 0) return;
-  if (process.platform === "win32") {
-    const pidArgs = list.flatMap((pid) => ["/PID", String(pid)]);
-    spawnSync(getTaskkillPath(), ["/F", "/T", ...pidArgs], {
-      stdio: "ignore",
-      timeout: 2000,
-      windowsHide: true,
-    });
-    return;
-  }
-  for (const pid of list) {
-    killProcessTree(pid);
   }
 }

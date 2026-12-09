@@ -17,14 +17,13 @@ const props = withDefaults(defineProps<{
   compact: false,
 })
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 
 const statusLabel = computed(() => {
   if (props.statusMode === 'never' || !props.status) return ''
-  if (props.status === 'added') return isZh.value ? '新建' : 'Created'
-  if (props.status === 'deleted') return isZh.value ? '已删除' : 'Deleted'
-  if (props.statusMode === 'always') return isZh.value ? '已修改' : 'Modified'
+  if (props.status === 'added') return t('agent.diff.status.added')
+  if (props.status === 'deleted') return t('agent.diff.status.deleted')
+  if (props.statusMode === 'always') return t('agent.diff.status.modified')
   return ''
 })
 

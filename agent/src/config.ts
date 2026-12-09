@@ -7,6 +7,7 @@ import {
   parseGoogleServiceAccountJson,
   syncGoogleVertexServiceAccountFile,
 } from "./credentials.js";
+import { normalizeCustomApi } from "./custom-models.js";
 import { isConcreteThinkingLevel, normalizeThinkingLevels } from "./thinking.js";
 
 export {
@@ -23,8 +24,6 @@ import type {
   AgentMode,
   AgentQueueMode,
   AgentThinkingLevel,
-  AgentUiConfig,
-  CustomEndpointApi,
 } from "./types.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -46,24 +45,7 @@ export interface RuntimeEnv {
   liveSessionIdleTtlMs?: number;
 }
 
-const VALID_MODES = new Set<AgentMode>(["default", "bash"]);
-const VALID_SEND_KEYS = new Set<NonNullable<AgentUiConfig["send_key"]>>(["enter", "ctrl_enter"]);
-const VALID_WINDOW_SIZES = new Set<NonNullable<AgentUiConfig["window_size"]>>([
-  "compact",
-  "standard",
-  "wide",
-]);
-const VALID_FONT_SIZES = new Set<NonNullable<AgentUiConfig["font_size"]>>([
-  "sm",
-  "md",
-  "lg",
-]);
-const VALID_CUSTOM_APIS = new Set<CustomEndpointApi>([
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-]);
+const VALID_MODES = new Set<AgentMode>(["native", "bash"]);
 
 export function resolveBundleDir(): string {
   // When bundled to comfycarry/agent/server.mjs, __dirname IS comfycarry/agent.
@@ -117,20 +99,17 @@ export function defaultAgentConfig(): AgentConfig {
     default_provider: "",
     default_model: "",
     default_thinking: "auto",
-    default_mode: "default",
+    default_mode: "native",
     bash_confirm: true,
     queue_mode: "steer",
     auto_compaction: true,
-    prompts: { native: "", bash: "" },
-    tools: { native: {}, bash: {} },
+    tools: { bash: {} },
   };
 }
 
-export function normalizeMode(value: unknown, fallback: AgentMode = "default"): AgentMode {
+export function normalizeMode(value: unknown, fallback: AgentMode = "native"): AgentMode {
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim();
-  if (trimmed === "native") return "default";
-  if (trimmed === "full") return "bash";
   return VALID_MODES.has(trimmed as AgentMode) ? (trimmed as AgentMode) : fallback;
 }
 
@@ -142,39 +121,6 @@ export function normalizeQueueMode(
   const trimmed = value.trim();
   if (trimmed === "steer" || trimmed === "followUp") return trimmed;
   return fallback;
-}
-
-function normalizeUiConfig(raw: unknown): AgentUiConfig | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return undefined;
-  }
-  const obj = raw as Record<string, unknown>;
-  const out: AgentUiConfig = {};
-  if (typeof obj.send_key === "string") {
-    const sendKey = obj.send_key.trim();
-    if (VALID_SEND_KEYS.has(sendKey as NonNullable<AgentUiConfig["send_key"]>)) {
-      out.send_key = sendKey as AgentUiConfig["send_key"];
-    }
-  }
-  if (typeof obj.sound_enabled === "boolean") {
-    out.sound_enabled = obj.sound_enabled;
-  }
-  if (typeof obj.notify_enabled === "boolean") {
-    out.notify_enabled = obj.notify_enabled;
-  }
-  if (typeof obj.window_size === "string") {
-    const windowSize = obj.window_size.trim();
-    if (VALID_WINDOW_SIZES.has(windowSize as NonNullable<AgentUiConfig["window_size"]>)) {
-      out.window_size = windowSize as AgentUiConfig["window_size"];
-    }
-  }
-  if (typeof obj.font_size === "string") {
-    const fontSize = obj.font_size.trim();
-    if (VALID_FONT_SIZES.has(fontSize as NonNullable<AgentUiConfig["font_size"]>)) {
-      out.font_size = fontSize as AgentUiConfig["font_size"];
-    }
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function normalizeThinking(
@@ -272,10 +218,7 @@ export function normalizeAgentConfig(raw: unknown): AgentConfig {
       const baseUrl = typeof ep.base_url === "string" ? ep.base_url.trim().replace(/\/+$/, "") : "";
       if (!id || !baseUrl || seenIds.has(id)) continue;
       seenIds.add(id);
-      const api: CustomEndpointApi =
-        typeof ep.api === "string" && VALID_CUSTOM_APIS.has(ep.api as CustomEndpointApi)
-          ? (ep.api as CustomEndpointApi)
-          : "openai-completions";
+      const api = normalizeCustomApi(ep.api);
       const models: AgentCustomModel[] = [];
       if (Array.isArray(ep.models)) {
         for (const m of ep.models) {
@@ -295,7 +238,10 @@ export function normalizeAgentConfig(raw: unknown): AgentConfig {
             tool_call: mo.tool_call !== false,
             context_window: Number(mo.context_window) > 0 ? Number(mo.context_window) : 128000,
             max_tokens: Number(mo.max_tokens) > 0 ? Number(mo.max_tokens) : 8192,
-            ...(thinkingLevels && thinkingLevels.length > 0 ? { thinking_levels: thinkingLevels } : {}),
+            ...(thinkingLevels !== undefined ? { thinking_levels: thinkingLevels } : {}),
+            ...(typeof mo.thinking_can_disable === "boolean"
+              ? { thinking_can_disable: mo.thinking_can_disable }
+              : {}),
           });
         }
       }
@@ -310,25 +256,13 @@ export function normalizeAgentConfig(raw: unknown): AgentConfig {
     }
   }
 
-  const rawPrompts =
-    obj.prompts && typeof obj.prompts === "object" && !Array.isArray(obj.prompts)
-      ? (obj.prompts as Record<string, unknown>)
-      : {};
-  const prompts = {
-    native: typeof rawPrompts.native === "string" && rawPrompts.native.trim() ? rawPrompts.native : "",
-    bash: typeof rawPrompts.bash === "string" && rawPrompts.bash.trim() ? rawPrompts.bash : "",
-  };
-
   const rawTools =
     obj.tools && typeof obj.tools === "object" && !Array.isArray(obj.tools)
       ? (obj.tools as Record<string, unknown>)
       : {};
   const tools = {
-    native: {},
     bash: normalizeToolOverrides(rawTools.bash),
   };
-
-  const ui = normalizeUiConfig(obj.ui);
 
   return {
     providers,
@@ -336,13 +270,11 @@ export function normalizeAgentConfig(raw: unknown): AgentConfig {
     default_provider: typeof obj.default_provider === "string" ? obj.default_provider.trim() : "",
     default_model: typeof obj.default_model === "string" ? obj.default_model.trim() : "",
     default_thinking: normalizeDefaultThinking(obj.default_thinking, "auto"),
-    default_mode: normalizeMode(obj.default_mode, "default"),
+    default_mode: normalizeMode(obj.default_mode, "native"),
     bash_confirm: typeof obj.bash_confirm === "boolean" ? obj.bash_confirm : true,
     queue_mode: normalizeQueueMode(obj.queue_mode, "steer"),
     auto_compaction: typeof obj.auto_compaction === "boolean" ? obj.auto_compaction : true,
-    prompts,
     tools,
-    ...(ui ? { ui } : {}),
   };
 }
 

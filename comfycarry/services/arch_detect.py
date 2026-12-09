@@ -1108,7 +1108,7 @@ _VAE_MARKERS = (
 )
 
 
-def detect_packaging(keys: set[str], shapes: dict | None = None) -> str:
+def detect_packaging(keys: set[str]) -> str:
     """含 TE 且含 VAE key → 'checkpoint' (整合包); 否则 → 'split' (拆分/UNet-only)。"""
     if _is_wan_model(keys):
         return "split"
@@ -1121,7 +1121,6 @@ def detect_packaging(keys: set[str], shapes: dict | None = None) -> str:
 
 _SDXL_FAMILY = frozenset({"sdxl", "pony", "illustrious", "noobai"})
 FLUX2_SUBS = frozenset({"flux2_klein4b", "flux2_klein9b", "flux2_dev"})
-_FLUX2_SUBS = FLUX2_SUBS
 WAN22_REFINABLE_SUBS = frozenset({
     "wan22_5b", "wan22_i2v", "wan22_t2v",
     "wan22_s2v", "wan22_animate", "wan22_camera", "wan22_vace",

@@ -402,6 +402,14 @@ def _handle_civitai_source(data: dict):
             if key and key in MODEL_DIRS:
                 dir_keys[str(fname)] = key
 
+    target_path = str(data.get("target_path", "") or "").strip()
+    if target_path:
+        resolved_target, path_err = resolve_workspace_path(target_path, allow_root=False)
+        if path_err:
+            err_key, err_params = path_err
+            return _err(err_key, **err_params)
+        target_path = str(resolved_target)
+
     try:
         resolved = resolve_civitai_download(
             input_str=model_input,
@@ -410,7 +418,7 @@ def _handle_civitai_source(data: dict):
             api_key=api_key,
             custom_filename=custom_filename,
             dir_keys=dir_keys or None,
-            target_path=data.get("target_path", ""),
+            target_path=target_path,
         )
     except ValueError as e:
         return _err("dl_civitai_invalid", 400, detail=str(e))

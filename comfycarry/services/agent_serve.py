@@ -175,7 +175,7 @@ def _build_env(port: int, token: str, flask_port: int) -> dict[str, str]:
     env["AGENT_PORT"] = str(port)
     env["AGENT_INTERNAL_TOKEN"] = token
     env["FLASK_BASE_URL"] = f"http://127.0.0.1:{flask_port}"
-    env["AGENT_DATA_DIR"] = str(cfg.WORKSPACE_ROOT / ".Pi_Agent")
+    env["AGENT_DATA_DIR"] = str(cfg.get_agent_data_dir())
     env["WORKSPACE_ROOT"] = ws
     try:
         from .managed_tunnel import is_managed
@@ -340,7 +340,8 @@ def _wait_for_ready(proc: subprocess.Popen, port: int, *, timeout: float | None 
                 if resp.ok:
                     return True
         except requests.RequestException:
-            pass
+            if proc.poll() is not None:
+                return False
         wait_s = min(_READY_POLL_INTERVAL, max(0.0, deadline - time.monotonic()))
         if wait_s > 0 and _stop_event.wait(wait_s):
             return False
@@ -350,7 +351,7 @@ def _wait_for_ready(proc: subprocess.Popen, port: int, *, timeout: float | None 
 def _watchdog_loop() -> None:
     global _restart_count, _last_reason
     backoff_idx = 0
-    spawn_fail_count = 0
+    consecutive_failures = 0
     while not _stop_event.is_set():
         _stop_event.wait(_WATCHDOG_POLL_INTERVAL)
         if _stop_event.is_set():
@@ -363,29 +364,40 @@ def _watchdog_loop() -> None:
             if proc is None:
                 if _last_reason in ("bundle_missing", "node_missing"):
                     break
-                if spawn_fail_count >= _MAX_CONSECUTIVE_SPAWN_FAILURES:
+                if consecutive_failures >= _MAX_CONSECUTIVE_SPAWN_FAILURES:
                     log.error(
                         "[agent_serve] Node Agent 连续启动失败 %s 次，停止自动拉起 (%s)",
-                        spawn_fail_count, _last_reason,
+                        consecutive_failures, _last_reason,
                     )
                     break
                 delay = _BACKOFF_SCHEDULE[min(backoff_idx, len(_BACKOFF_SCHEDULE) - 1)]
                 backoff_idx = min(backoff_idx + 1, len(_BACKOFF_SCHEDULE) - 1)
                 log.warning(
                     "[agent_serve] Node Agent 启动失败 (%s)，%.1fs 后重试 (%s/%s)",
-                    _last_reason, delay, spawn_fail_count + 1, _MAX_CONSECUTIVE_SPAWN_FAILURES,
+                    _last_reason, delay, consecutive_failures + 1, _MAX_CONSECUTIVE_SPAWN_FAILURES,
                 )
             else:
                 code = proc.poll()
                 if code is None:
-                    spawn_fail_count = 0
                     if _started_mono and (time.monotonic() - _started_mono) >= _STABLE_UPTIME_SECONDS:
                         backoff_idx = 0
+                        consecutive_failures = 0
                     continue
 
                 uptime = (time.monotonic() - _started_mono) if _started_mono else 0.0
                 if uptime >= _STABLE_UPTIME_SECONDS:
                     backoff_idx = 0
+                    consecutive_failures = 0
+                else:
+                    consecutive_failures += 1
+                    if consecutive_failures >= _MAX_CONSECUTIVE_SPAWN_FAILURES:
+                        _last_reason = f"crash_loop:exited:{code}"
+                        log.error(
+                            "[agent_serve] Node Agent 连续短命崩溃 %s 次 (code=%s, uptime=%.1fs)，停止自动拉起",
+                            consecutive_failures, code, uptime,
+                        )
+                        break
+
                 delay = _BACKOFF_SCHEDULE[min(backoff_idx, len(_BACKOFF_SCHEDULE) - 1)]
                 backoff_idx = min(backoff_idx + 1, len(_BACKOFF_SCHEDULE) - 1)
                 _last_reason = f"exited:{code}"
@@ -401,19 +413,20 @@ def _watchdog_loop() -> None:
             if _stopping or _manual_stopped:
                 break
             if _proc is not None and _proc.poll() is None:
-                spawn_fail_count = 0
+                if _started_mono and (time.monotonic() - _started_mono) >= _STABLE_UPTIME_SECONDS:
+                    backoff_idx = 0
+                    consecutive_failures = 0
                 continue
             if _spawn_locked():
                 _restart_count += 1
-                spawn_fail_count = 0
             else:
                 if _last_reason in ("bundle_missing", "node_missing"):
                     break
-                spawn_fail_count += 1
-                if spawn_fail_count >= _MAX_CONSECUTIVE_SPAWN_FAILURES:
+                consecutive_failures += 1
+                if consecutive_failures >= _MAX_CONSECUTIVE_SPAWN_FAILURES:
                     log.error(
                         "[agent_serve] Node Agent 连续启动失败 %s 次，停止自动拉起 (%s)",
-                        spawn_fail_count, _last_reason,
+                        consecutive_failures, _last_reason,
                     )
                     break
 
@@ -478,6 +491,16 @@ def start(*, flask_port: int | None = None, register_hooks: bool = True) -> bool
                 _watchdog_thread.start()
         if ok and proc is not None:
             _wait_for_ready(proc, port, timeout=_READY_TIMEOUT)
+            with _lock:
+                if _stopping or _manual_stopped or _stop_event.is_set() or _stop_waiters > 0:
+                    if not _last_reason:
+                        _last_reason = "manual_stopped"
+                    return False
+                code = proc.poll()
+                if code is not None:
+                    if not _last_reason:
+                        _last_reason = f"exited:{code}"
+                    return False
         return ok
 
 

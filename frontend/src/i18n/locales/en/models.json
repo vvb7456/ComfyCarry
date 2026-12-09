@@ -222,6 +222,7 @@
     "fav_not_found": "Favorite not found",
     "file_not_found": "File not found",
     "internal": "Internal server error: {detail}",
+    "invalid_hash": "Invalid model hash",
     "model_not_found": "Local model not found",
     "no_json_body": "Request body cannot be empty",
     "not_in_comfy_dir": "Path is not inside the ComfyUI directory",

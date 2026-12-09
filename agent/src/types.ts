@@ -1,4 +1,4 @@
-export type AgentMode = "default" | "bash";
+export type AgentMode = "native" | "bash";
 export type AgentQueueMode = "steer" | "followUp";
 export type PiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type AgentThinkingLevel = string;
@@ -27,6 +27,7 @@ export interface AgentCustomModel {
   context_window?: number;
   max_tokens?: number;
   thinking_levels?: AgentThinkingLevel[];
+  thinking_can_disable?: boolean;
 }
 
 export interface FetchedCustomModel {
@@ -38,6 +39,7 @@ export interface FetchedCustomModel {
   context_window?: number;
   max_tokens?: number;
   thinking_levels?: AgentThinkingLevel[];
+  thinking_can_disable?: boolean;
 }
 
 export interface FetchCustomModelsRequest {
@@ -68,22 +70,8 @@ export interface AgentCustomEndpoint {
   models: AgentCustomModel[];
 }
 
-export interface AgentPromptsConfig {
-  native?: string;
-  bash?: string;
-}
-
 export interface AgentToolsConfig {
-  native?: Record<string, boolean>;
   bash?: Record<string, boolean>;
-}
-
-export interface AgentUiConfig {
-  send_key?: "enter" | "ctrl_enter";
-  sound_enabled?: boolean;
-  notify_enabled?: boolean;
-  window_size?: "compact" | "standard" | "wide";
-  font_size?: "sm" | "md" | "lg";
 }
 
 export interface AgentConfig {
@@ -96,9 +84,7 @@ export interface AgentConfig {
   bash_confirm: boolean;
   queue_mode: AgentQueueMode;
   auto_compaction: boolean;
-  prompts?: AgentPromptsConfig;
   tools?: AgentToolsConfig;
-  ui?: AgentUiConfig;
 }
 
 export type ToolMetadataCategory =
@@ -199,8 +185,43 @@ export interface SessionQueuedMessages {
   items?: SessionQueuedItem[];
 }
 
+export type SessionStatus = "idle" | "running" | "compacting";
+
+export interface SessionRetryInfo {
+  attempt: number;
+  max_attempts?: number;
+  delay_ms?: number;
+  next?: number;
+  error_message?: string;
+}
+
+export interface PendingConfirmationSnapshot {
+  call_id: string;
+  tool: string;
+  label: string;
+  category: string;
+  arguments: Record<string, unknown>;
+  summary: string;
+}
+
+export interface PendingQuestionSnapshot {
+  call_id: string;
+  question: string;
+  options: Array<{ label: string; description?: string }>;
+  multi_select: boolean;
+  allow_custom: boolean;
+}
+
+export interface TakeoverSnapshot {
+  active: boolean;
+  summary?: string;
+  tool?: string;
+  call_id?: string;
+}
+
 export interface SessionSummary extends SessionMeta {
   running: boolean;
+  status: SessionStatus;
   message_count: number;
 }
 
@@ -209,6 +230,7 @@ export interface SerializedImage {
   mime_type: string;
   name?: string;
   uploaded_filename?: string;
+  preview_url?: string;
   size?: number;
   path?: string;
 }
@@ -219,7 +241,7 @@ export interface SerializedToolCall {
   label?: string;
   arguments: Record<string, unknown>;
   category: "native" | "ui" | "bash";
-  status: "running" | "done" | "error" | "denied" | "waiting_confirm";
+  status: "running" | "done" | "error" | "denied" | "pending_confirm";
   result?: string;
   images?: SerializedImage[];
   is_error?: boolean;
@@ -229,7 +251,7 @@ export interface SerializedToolCall {
 export interface SerializedMessage {
   id: string;
   parent_id: string | null;
-  role: "user" | "assistant" | "tool" | "system";
+  role: "user" | "assistant" | "tool";
   timestamp: number;
   text: string;
   thinking?: string;
@@ -276,7 +298,7 @@ export interface RunTurnContext {
   model_type?: string;
 }
 
-export interface RunRequestBody {
+export interface SubmitMessageBody {
   text?: string;
   retry?: boolean;
   images?: RunInputImage[];
@@ -286,7 +308,11 @@ export interface RunRequestBody {
   provider?: string;
   model?: string;
   thinking?: AgentDefaultThinking;
+  behavior?: "steer" | "followUp";
+  conn_id?: string;
 }
+
+export type NavigateTreeAction = "edit_user" | "switch_branch";
 
 export interface AgentSseEnvelope {
   seq: number;

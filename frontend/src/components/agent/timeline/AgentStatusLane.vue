@@ -62,7 +62,7 @@ const noticeText = computed(() => {
       v-else-if="showWorking"
       class="ast-waiting"
       role="status"
-      aria-label="Loading"
+      :aria-label="t('common.loading')"
     >
       <span class="ast-waiting-dot" />
       <span class="ast-waiting-dot" />

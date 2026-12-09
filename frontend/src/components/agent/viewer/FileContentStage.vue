@@ -3,9 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AgentMarkdown from '@/components/agent/AgentMarkdown.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
+import { useCopyFeedback } from '@/composables/useCopyFeedback'
 import { useToast } from '@/composables/useToast'
 import { useFileViewerStore, type TabViewMode } from '@/stores/fileViewer'
-import { copyTextToClipboard } from '@/utils/clipboard'
 import { fmtBytes } from '@/utils/format'
 import {
   buildRawFileUrl,
@@ -26,8 +26,7 @@ const props = defineProps<{
   path: string
 }>()
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 const store = useFileViewerStore()
 const { toast } = useToast()
 
@@ -35,8 +34,8 @@ const mdScrollRef = ref<HTMLDivElement | null>(null)
 const frontmatterExpanded = ref(false)
 const frontmatterShowAll = ref(false)
 const decodeFailed = ref(false)
-const copied = ref(false)
-let copyResetTimer: ReturnType<typeof setTimeout> | undefined
+const { copiedKey, copy: copyFileWithFeedback } = useCopyFeedback<'all'>()
+const copied = computed(() => copiedKey.value !== null)
 let mdScrollRaf: number | undefined
 
 const mediaInfo = ref<{
@@ -107,7 +106,7 @@ const metaBadges = computed<string[]>(() => {
     items.push(`${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`)
   }
   if (info.columns !== undefined && info.rows !== undefined) {
-    items.push(isZh.value ? `${info.rows} 行 × ${info.columns} 列` : `${info.rows} rows × ${info.columns} cols`)
+    items.push(t('agent.viewer.table_dims', { rows: info.rows, cols: info.columns }))
   }
   if (c.size >= 0) items.push(fmtBytes(c.size))
   return items
@@ -144,17 +143,10 @@ function handleRefresh(): void {
 async function handleCopyAll(): Promise<void> {
   const text = loadedContent.value?.text
   if (typeof text !== 'string') return
-  const ok = await copyTextToClipboard(text)
+  const ok = await copyFileWithFeedback('all', text)
   if (!ok) {
-    toast(isZh.value ? '复制失败' : 'Copy failed', 'error')
-    return
+    toast(t('common.clipboard_failed'), 'error')
   }
-  copied.value = true
-  if (copyResetTimer !== undefined) clearTimeout(copyResetTimer)
-  copyResetTimer = setTimeout(() => {
-    copied.value = false
-    copyResetTimer = undefined
-  }, 1500)
 }
 
 function handleMarkdownScroll(): void {
@@ -193,10 +185,6 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  if (copyResetTimer !== undefined) {
-    clearTimeout(copyResetTimer)
-    copyResetTimer = undefined
-  }
   if (mdScrollRaf !== undefined) {
     cancelAnimationFrame(mdScrollRaf)
     mdScrollRaf = undefined
@@ -219,7 +207,7 @@ onBeforeUnmount(() => {
           v-if="canToggleMode"
           class="file-mode-seg"
           role="group"
-          :aria-label="isZh ? '视图模式' : 'View mode'"
+          :aria-label="t('agent.viewer.view_mode')"
         >
           <button
             type="button"
@@ -227,7 +215,7 @@ onBeforeUnmount(() => {
             :class="{ 'is-active': effectiveMode === 'preview' }"
             @click="setMode('preview')"
           >
-            {{ isZh ? '预览' : 'Preview' }}
+            {{ t('agent.viewer.preview') }}
           </button>
           <button
             type="button"
@@ -235,7 +223,7 @@ onBeforeUnmount(() => {
             :class="{ 'is-active': effectiveMode === 'source' }"
             @click="setMode('source')"
           >
-            {{ isZh ? '源码' : 'Source' }}
+            {{ t('agent.viewer.source') }}
           </button>
         </div>
 
@@ -243,8 +231,8 @@ onBeforeUnmount(() => {
           type="button"
           class="file-action-btn"
           :class="{ 'is-spinning': isRefreshing }"
-          :title="isZh ? '刷新文件内容' : 'Refresh'"
-          :aria-label="isZh ? '刷新文件内容' : 'Refresh'"
+          :title="t('agent.viewer.refresh_file')"
+          :aria-label="t('agent.viewer.refresh_file')"
           @click="handleRefresh"
         >
           <MsIcon name="refresh" size="xs" />
@@ -254,8 +242,8 @@ onBeforeUnmount(() => {
           v-if="loadedContent && !loadedContent.isBinary && typeof loadedContent.text === 'string'"
           type="button"
           class="file-action-btn"
-          :title="copied ? (isZh ? '已复制' : 'Copied') : (isZh ? '复制全文' : 'Copy content')"
-          :aria-label="isZh ? '复制全文' : 'Copy content'"
+          :title="copied ? t('agent.message.copied') : t('agent.viewer.copy_content')"
+          :aria-label="t('agent.viewer.copy_content')"
           @click="handleCopyAll"
         >
           <MsIcon :name="copied ? 'check' : 'content_copy'" size="xs" :color="copied ? 'var(--green)' : undefined" />
@@ -266,8 +254,8 @@ onBeforeUnmount(() => {
           class="file-action-btn"
           :href="downloadUrl"
           :download="pathParts.name"
-          :title="isZh ? '下载文件' : 'Download'"
-          :aria-label="isZh ? '下载文件' : 'Download'"
+          :title="t('agent.viewer.download_file')"
+          :aria-label="t('agent.viewer.download_file')"
         >
           <MsIcon name="download" size="xs" />
         </a>
@@ -277,26 +265,26 @@ onBeforeUnmount(() => {
     <!-- 主内容区：refreshing 期间保留旧内容，绝不闪回骨架屏 -->
     <div v-if="isInitialLoading" class="file-stage-center" role="status">
       <MsIcon name="progress_activity" size="md" class="is-spin" color="var(--t3)" />
-      <span class="file-stage-hint">{{ isZh ? '正在加载文件…' : 'Loading file…' }}</span>
+      <span class="file-stage-hint">{{ t('agent.viewer.loading_file') }}</span>
     </div>
 
     <div v-else-if="entry?.status === 'missing'" class="file-stage-center">
       <MsIcon name="folder_off" size="lg" color="var(--t3)" />
-      <div class="file-stage-card-title">{{ isZh ? '文件不存在或已被删除' : 'File not found' }}</div>
+      <div class="file-stage-card-title">{{ t('agent.viewer.not_found') }}</div>
       <div class="file-stage-card-path">{{ props.path }}</div>
       <button type="button" class="file-retry-btn" @click="handleRefresh">
         <MsIcon name="refresh" size="xs" />
-        <span>{{ isZh ? '重新检查' : 'Retry' }}</span>
+        <span>{{ t('agent.empty.retry') }}</span>
       </button>
     </div>
 
     <div v-else-if="entry?.status === 'error'" class="file-stage-center">
       <MsIcon name="error_outline" size="lg" color="var(--red)" />
-      <div class="file-stage-card-title">{{ isZh ? '读取文件失败' : 'Failed to load file' }}</div>
+      <div class="file-stage-card-title">{{ t('agent.viewer.load_failed') }}</div>
       <div class="file-stage-card-sub">{{ entry.error }}</div>
       <button type="button" class="file-retry-btn" @click="handleRefresh">
         <MsIcon name="refresh" size="xs" />
-        <span>{{ isZh ? '重试' : 'Retry' }}</span>
+        <span>{{ t('common.btn.retry') }}</span>
       </button>
     </div>
 
@@ -322,13 +310,13 @@ onBeforeUnmount(() => {
         <div class="file-stage-card-sub">
           {{
             decodeFailed
-              ? (isZh ? '浏览器无法解码此文件内容' : 'Unable to preview this file')
-              : (isZh ? `二进制文件（${fmtBytes(loadedContent.size)}），不支持文本预览` : `Binary file (${fmtBytes(loadedContent.size)})`)
+              ? t('agent.viewer.decode_failed')
+              : t('agent.viewer.binary_file', { size: fmtBytes(loadedContent.size) })
           }}
         </div>
         <a class="file-retry-btn" :href="downloadUrl" :download="pathParts.name">
           <MsIcon name="download" size="xs" />
-          <span>{{ isZh ? '下载文件' : 'Download' }}</span>
+          <span>{{ t('agent.viewer.download_file') }}</span>
         </a>
       </div>
 
@@ -350,11 +338,7 @@ onBeforeUnmount(() => {
             >
               <MsIcon :name="frontmatterExpanded ? 'expand_less' : 'expand_more'" size="xs" />
               <span>
-                {{
-                  isZh
-                    ? `文档属性 (${frontmatterSplit.properties.length})`
-                    : `Properties (${frontmatterSplit.properties.length})`
-                }}
+                {{ t('agent.viewer.properties_count', { count: frontmatterSplit.properties.length }) }}
               </span>
             </button>
 
@@ -371,11 +355,7 @@ onBeforeUnmount(() => {
                 class="file-frontmatter-more"
                 @click="frontmatterShowAll = true"
               >
-                {{
-                  isZh
-                    ? `展开全部 ${frontmatterSplit.properties.length} 项`
-                    : `Show all ${frontmatterSplit.properties.length}`
-                }}
+                {{ t('agent.viewer.show_all_props', { count: frontmatterSplit.properties.length }) }}
               </button>
             </div>
           </div>

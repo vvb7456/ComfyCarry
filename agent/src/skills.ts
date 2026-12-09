@@ -67,7 +67,7 @@ function parseFrontmatter(raw: string): {
 
 function normalizeVisibility(raw: string | undefined): SkillVisibility {
   const val = (raw || "").trim().toLowerCase();
-  if (val === "bash" || val === "container") return "bash";
+  if (val === "bash") return "bash";
   return "all";
 }
 
@@ -191,10 +191,11 @@ export function readSkillByName(
   return found ?? null;
 }
 
-function escapeXmlAttr(value: string): string {
+export function escapeXmlAttr(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }

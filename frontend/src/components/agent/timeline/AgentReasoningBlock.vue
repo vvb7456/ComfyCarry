@@ -24,8 +24,7 @@ const emit = defineEmits<{
   'update:open': [open: boolean]
 }>()
 
-const { t, locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 
 const hasText = computed(() => props.text.trim().length > 0)
 
@@ -101,7 +100,7 @@ const durationText = computed(() => {
       <button
         type="button"
         class="reasoning-rail-hit"
-        :aria-label="isZh ? '收起思考过程' : 'Collapse thought'"
+        :aria-label="t('agent.thinking.collapse')"
         @click="disclosure.setOpen(false)"
       />
       <div class="reasoning-body">
@@ -259,19 +258,19 @@ const durationText = computed(() => {
 
 .reasoning-body {
   color: var(--t2);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.55;
   min-width: 0;
   word-break: break-word;
 }
 
 .reasoning-markdown {
-  --agent-font-size: 12.5px;
+  --agent-font-size: var(--text-sm);
 }
 
 .reasoning-markdown :deep(.stream-markdown) {
   color: var(--t2);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.55;
 }
 

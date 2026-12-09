@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import DiffChangesBadge from '@/components/agent/diff/DiffChangesBadge.vue'
@@ -13,9 +13,9 @@ import {
   getToolMeta,
 } from '@/composables/agent/useToolRegistry'
 import type { IconName } from '@/config/icon-codepoints'
+import { useCopyFeedback } from '@/composables/useCopyFeedback'
 import { useFileViewerStore } from '@/stores/fileViewer'
 import type { AgentPendingConfirm, AgentToolCall } from '@/types/agent'
-import { copyTextToClipboard } from '@/utils/clipboard'
 import { extractImagesFromResult, resolveImageSrc } from './agentImageUtils'
 
 defineOptions({ name: 'AgentToolCard' })
@@ -37,17 +37,11 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
 const fileViewerStore = useFileViewerStore()
 
-const copiedBlock = ref<'error' | 'output' | null>(null)
+const { copiedKey: copiedBlock, copy: copyBlockWithFeedback } = useCopyFeedback<'error' | 'output'>()
 const outputScrollRef = ref<HTMLElement | null>(null)
 let outputPinned = true
-let copyResetTimer: ReturnType<typeof setTimeout> | null = null
-
-onBeforeUnmount(() => {
-  if (copyResetTimer) clearTimeout(copyResetTimer)
-})
 
 const effectiveStatus = computed(() =>
   props.pendingConfirm ? 'pending_confirm' : props.toolCall.status,
@@ -73,7 +67,7 @@ const displayLabel = computed(() => {
   return formatToolShortLabel(
     props.toolCall.name,
     props.pendingConfirm?.args ?? props.toolCall.args,
-    isZh.value,
+    String(locale.value || '').toLowerCase().startsWith('zh'),
     props.pendingConfirm?.label || props.toolCall.label,
   )
 })
@@ -306,14 +300,7 @@ async function copyOutput(kind: 'error' | 'output') {
   const text = kind === 'error'
     ? (props.toolCall.error || '')
     : (rawOutputText.value || semanticArgs.value.command)
-  if (!text) return
-  const ok = await copyTextToClipboard(text)
-  if (!ok) return
-  copiedBlock.value = kind
-  if (copyResetTimer) clearTimeout(copyResetTimer)
-  copyResetTimer = setTimeout(() => {
-    if (copiedBlock.value === kind) copiedBlock.value = null
-  }, 1500)
+  await copyBlockWithFeedback(kind, text)
 }
 </script>
 
@@ -388,8 +375,8 @@ async function copyOutput(kind: 'error' | 'output') {
           v-if="isFileTool"
           type="button"
           class="tool-action-btn"
-          :title="isZh ? '在查看器中打开' : 'Open in viewer'"
-          :aria-label="isZh ? '在查看器中打开' : 'Open in viewer'"
+          :title="t('agent.viewer.open_in_viewer')"
+          :aria-label="t('agent.viewer.open_in_viewer')"
           @click="openInViewer"
         >
           <MsIcon name="open_in_new" size="xxs" />
@@ -399,10 +386,10 @@ async function copyOutput(kind: 'error' | 'output') {
           v-if="fileDiff"
           type="button"
           class="tool-action-btn tool-action-btn--review"
-          :title="isZh ? '在 Review 中查看' : 'View in Review'"
+          :title="t('agent.diff.view_changes')"
           @click="openInReview"
         >
-          <span>{{ isZh ? 'Review' : 'Review' }}</span>
+          <span>{{ t('agent.diff.review_btn') }}</span>
         </button>
       </div>
     </div>
@@ -608,7 +595,7 @@ async function copyOutput(kind: 'error' | 'output') {
   min-width: 0;
   color: var(--t1);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

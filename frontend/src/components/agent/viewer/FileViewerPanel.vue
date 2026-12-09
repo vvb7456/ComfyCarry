@@ -24,8 +24,7 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 const store = useFileViewerStore()
 
 const activeTab = computed(() => store.activeTab)
@@ -53,8 +52,9 @@ function tabIcon(tab: ViewerTab): IconName {
 function tabLabel(tab: ViewerTab): string {
   if (tab.kind === 'review') {
     const count = store.reviewDiffs.length
-    const base = isZh.value ? '变更审查' : 'Review'
-    return count > 0 ? `${base} (${count})` : base
+    return count > 0
+      ? t('agent.viewer.changes_tab_count', { count })
+      : t('agent.viewer.changes_tab')
   }
   return tab.name
 }
@@ -96,7 +96,7 @@ function handleOpenFromReview(path: string): void {
 </script>
 
 <template>
-  <section class="file-viewer-panel" :aria-label="isZh ? '文件与变更查看器' : 'File and diff viewer'">
+  <section class="file-viewer-panel" :aria-label="t('agent.viewer.panel_aria')">
     <header v-if="store.tabs.length > 0 || props.showCollapse" class="fv-header">
       <div class="fv-tabs" role="tablist">
         <div
@@ -122,13 +122,13 @@ function handleOpenFromReview(path: string): void {
           <span
             v-if="tab.unseen"
             class="fv-tab-unseen"
-            :title="isZh ? '文件已更新' : 'Updated'"
+            :title="t('agent.viewer.file_updated')"
           />
           <button
             type="button"
             class="fv-tab-close"
-            :title="isZh ? '关闭标签' : 'Close tab'"
-            :aria-label="isZh ? `关闭 ${tabLabel(tab)}` : `Close ${tabLabel(tab)}`"
+            :title="t('agent.viewer.close_tab')"
+            :aria-label="t('agent.viewer.close_tab_name', { name: tabLabel(tab) })"
             @click.stop="store.closeTab(tab.id)"
           >
             <MsIcon name="close" size="xxs" />
@@ -137,14 +137,12 @@ function handleOpenFromReview(path: string): void {
       </div>
 
       <div class="fv-header-actions">
-        <slot name="header-actions" />
-
         <button
           v-if="store.tabCount > 1 && activeTab"
           type="button"
           class="fv-header-btn"
-          :title="isZh ? '关闭其他标签' : 'Close other tabs'"
-          :aria-label="isZh ? '关闭其他标签' : 'Close other tabs'"
+          :title="t('agent.viewer.close_other_tabs')"
+          :aria-label="t('agent.viewer.close_other_tabs')"
           @click="handleCloseOther"
         >
           <MsIcon name="delete_sweep" size="xs" />
@@ -154,8 +152,8 @@ function handleOpenFromReview(path: string): void {
           v-if="props.showCollapse"
           type="button"
           class="fv-header-btn"
-          :title="isZh ? '收起扩展栏' : 'Collapse panel'"
-          :aria-label="isZh ? '收起扩展栏' : 'Collapse panel'"
+          :title="t('agent.viewer.collapse_panel')"
+          :aria-label="t('agent.viewer.collapse_panel')"
           @click="handleCollapse"
         >
           <MsIcon name="dock_to_right" size="xs" />
@@ -185,14 +183,10 @@ function handleOpenFromReview(path: string): void {
         <div v-else class="fv-empty">
           <MsIcon name="description" size="lg" color="var(--t3)" />
           <div class="fv-empty-title">
-            {{ isZh ? '未打开任何文件或变更' : 'No open files or reviews' }}
+            {{ t('agent.viewer.empty_title') }}
           </div>
           <div class="fv-empty-sub">
-            {{
-              isZh
-                ? '点击对话中的文件路径、工具卡片文件名或「审查变更」即可在此查看。'
-                : 'Click any file link, tool card path, or Review button in chat to open it here.'
-            }}
+            {{ t('agent.viewer.empty_desc') }}
           </div>
         </div>
       </slot>

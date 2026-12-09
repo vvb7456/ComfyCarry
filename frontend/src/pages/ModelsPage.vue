@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onActivated, onDeactivated, watch } from 'vue'
+import { ref, computed, onActivated, onDeactivated, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import TabSwitcher from '@/components/ui/TabSwitcher.vue'
 import type { TabItem } from '@/components/ui/TabSwitcher.vue'
 import PageHeaderRow from '@/components/ui/PageHeaderRow.vue'
@@ -27,6 +27,7 @@ defineOptions({ name: 'ModelsPage' })
 
 const { t } = useI18n()
 const route = useRoute()
+const router = useRouter()
 
 const { load: loadCivitaiSettings } = useCivitaiSettings()
 loadCivitaiSettings()
@@ -63,7 +64,7 @@ watch(
     if (route.name !== 'models') return
     if (typeof tab === 'string' && validTabs.has(tab)) activeTab.value = tab
     if (type) civitaiKey.value++
-    if (panel === 'downloads') openDrawer()
+    if (panel === 'downloads' && pageActive.value && !drawerOpen.value) openDrawer()
   },
 )
 
@@ -108,18 +109,22 @@ function openDrawer() {
   seenFailedIds.value = new Set(dlFailedTasks.value.map(x => x.download_id))
 }
 
-onMounted(() => {
-  if (route.name === 'models' && route.query.panel === 'downloads') {
-    openDrawer()
+watch(drawerOpen, (open) => {
+  if (!open && pageActive.value && route.name === 'models' && route.query.panel) {
+    const q = { ...route.query }
+    delete q.panel
+    void router.replace({ query: q })
   }
 })
 
-// KeepAlive 页面重新激活时复核磁盘；实时订阅的生命周期由 useDownloads 管理。
+// KeepAlive 首次挂载与重新激活都会触发 onActivated，不额外在 onMounted 中调用，避免重复请求。
 onActivated(() => {
   pageActive.value = true
-  void dlRefreshStatus()
-  if (route.query.panel === 'downloads') {
-    openDrawer()
+  if (route.name === 'models' && route.query.panel === 'downloads') {
+    if (!drawerOpen.value) openDrawer()
+    else void dlRefreshStatus()
+  } else {
+    void dlRefreshStatus()
   }
 })
 

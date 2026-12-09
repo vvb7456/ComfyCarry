@@ -21,8 +21,7 @@ const emit = defineEmits<{
   autoClosed: []
 }>()
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 const agentStore = useAgentStore()
 const { toast } = useToast({ scope: 'agent' })
 
@@ -143,30 +142,13 @@ function kindIcon(kind: AgentBackgroundTaskKind): IconName {
 }
 
 function kindShortLabel(kind: AgentBackgroundTaskKind): string {
-  const zh = isZh.value
-  switch (kind) {
-    case 'shell': return zh ? '终端' : 'Shell'
-    case 'generation': return zh ? '生图' : 'Generate'
-    case 'interrogate': return zh ? '反推' : 'Tagging'
-    case 'preprocess': return zh ? '预处理' : 'Preprocess'
-    case 'download': return zh ? '下载' : 'Download'
-    case 'plugin_queue': return zh ? '插件' : 'Plugin'
-    case 'comfyui_ready': return zh ? '重启' : 'Restart'
-  }
+  return t(`agent.tasks.kind.${kind}`)
 }
 
 function formatGroupSegment(kind: AgentBackgroundTaskKind, count: number): string {
-  const zh = isZh.value
-  if (zh) return `${count} 个${kindShortLabel(kind)}`
-  switch (kind) {
-    case 'shell': return count === 1 ? '1 shell' : `${count} shells`
-    case 'generation': return count === 1 ? '1 generation' : `${count} generations`
-    case 'interrogate': return count === 1 ? '1 tagging job' : `${count} tagging jobs`
-    case 'preprocess': return count === 1 ? '1 preprocess job' : `${count} preprocess jobs`
-    case 'download': return count === 1 ? '1 download' : `${count} downloads`
-    case 'plugin_queue': return count === 1 ? '1 plugin task' : `${count} plugin tasks`
-    case 'comfyui_ready': return count === 1 ? '1 restart' : `${count} restarts`
-  }
+  return count === 1
+    ? t(`agent.tasks.count_one.${kind}`)
+    : t(`agent.tasks.count_other.${kind}`, { count })
 }
 
 const summarySegments = computed<string[]>(() => {
@@ -221,29 +203,28 @@ const detailProgressRows = computed<Array<{ label: string; value: string }>>(() 
   const live = panel.liveStatus.value
   if (!live || live.kind === 'shell') return []
   const rows: Array<{ label: string; value: string }> = []
-  const zh = isZh.value
   if (live.summary) {
-    rows.push({ label: zh ? '状态' : 'Status', value: live.summary })
+    rows.push({ label: t('agent.tasks.field.status'), value: live.summary })
   }
   const extra = live.live
   if (extra && typeof extra === 'object') {
     const obj = extra as Record<string, unknown>
     if (typeof obj.progress === 'number') {
-      rows.push({ label: zh ? '进度' : 'Progress', value: `${Math.round(obj.progress)}%` })
+      rows.push({ label: t('agent.tasks.field.progress'), value: `${Math.round(obj.progress)}%` })
     } else if (obj.progress && typeof obj.progress === 'object') {
       const p = obj.progress as Record<string, unknown>
       if (typeof p.percent === 'number') {
-        rows.push({ label: zh ? '进度' : 'Progress', value: `${Math.round(p.percent)}%` })
+        rows.push({ label: t('agent.tasks.field.progress'), value: `${Math.round(p.percent)}%` })
       }
     }
     if (typeof obj.speed === 'string' && obj.speed) {
-      rows.push({ label: zh ? '速度' : 'Speed', value: obj.speed })
+      rows.push({ label: t('agent.tasks.field.speed'), value: obj.speed })
     }
     if (typeof obj.done_count === 'number' && typeof obj.total_count === 'number') {
-      rows.push({ label: zh ? '队列' : 'Queue', value: `${obj.done_count} / ${obj.total_count}` })
+      rows.push({ label: t('agent.tasks.field.queue'), value: `${obj.done_count} / ${obj.total_count}` })
     }
     if (typeof obj.class_type === 'string' && obj.class_type) {
-      rows.push({ label: zh ? '当前节点' : 'Node', value: obj.class_type })
+      rows.push({ label: t('agent.tasks.field.node'), value: obj.class_type })
     }
   }
   return rows
@@ -253,20 +234,19 @@ const endedBadge = computed<{ text: string; tone: 'ok' | 'danger' | 'muted' } | 
   if (panel.detailStage.value !== 'ended') return null
   const task = detailTask.value
   if (!task) return null
-  const zh = isZh.value
   if (task.status === 'done') {
-    return { text: zh ? '已完成' : 'Completed', tone: 'ok' }
+    return { text: t('agent.tasks.status.done'), tone: 'ok' }
   }
   if (task.status === 'cancelled') {
-    return { text: zh ? '已停止' : 'Stopped', tone: 'muted' }
+    return { text: t('agent.tasks.status.stopped'), tone: 'muted' }
   }
   if (task.status === 'lost') {
-    return { text: zh ? '已失联' : 'Lost', tone: 'muted' }
+    return { text: t('agent.tasks.status.lost'), tone: 'muted' }
   }
   if (typeof task.exit_code === 'number' && task.exit_code !== 0) {
-    return { text: zh ? `退出码 ${task.exit_code}` : `Exit ${task.exit_code}`, tone: 'danger' }
+    return { text: t('agent.tasks.status.exit_code', { code: task.exit_code }), tone: 'danger' }
   }
-  return { text: zh ? '失败' : 'Failed', tone: 'danger' }
+  return { text: t('agent.tasks.status.failed'), tone: 'danger' }
 })
 
 watch(detailShellTail, async () => {
@@ -280,7 +260,7 @@ async function onStopClick(taskId: string, event?: Event) {
   event?.stopPropagation()
   const res = await panel.stopTask(taskId)
   if (!res.ok) {
-    toast(res.error || (isZh.value ? '停止后台任务失败' : 'Failed to stop task'), 'error')
+    toast(res.error || t('agent.tasks.stop_failed'), 'error')
   }
 }
 </script>
@@ -316,7 +296,7 @@ async function onStopClick(taskId: string, event?: Event) {
         :style="popoverStyle"
         data-agent-takeover-allow
         role="dialog"
-        :aria-label="isZh ? '后台任务' : 'Background tasks'"
+        :aria-label="t('agent.tasks.title')"
       >
         <!-- List View -->
         <div v-if="panel.view.value === 'list'" class="bg-tasks-list" role="menu" data-scrollable>
@@ -352,8 +332,8 @@ async function onStopClick(taskId: string, event?: Event) {
                 tabindex="-1"
                 :disabled="panel.isStopping(task.id)"
                 :aria-busy="panel.isStopping(task.id)"
-                :title="isZh ? '停止任务' : 'Stop task'"
-                :aria-label="isZh ? '停止任务' : 'Stop task'"
+                :title="t('agent.tasks.stop_task')"
+                :aria-label="t('agent.tasks.stop_task')"
                 @pointerdown.prevent.stop
                 @pointerup.stop
                 @click.stop="onStopClick(task.id, $event)"
@@ -375,8 +355,8 @@ async function onStopClick(taskId: string, event?: Event) {
               ref="backBtnRef"
               type="button"
               class="bg-task-detail__back"
-              :title="isZh ? '返回列表' : 'Back to list'"
-              :aria-label="isZh ? '返回列表' : 'Back to list'"
+              :title="t('agent.tasks.back_to_list')"
+              :aria-label="t('agent.tasks.back_to_list')"
               @click="panel.backToList()"
             >
               <MsIcon name="arrow_back" size="xxs" />
@@ -406,8 +386,8 @@ async function onStopClick(taskId: string, event?: Event) {
               class="bg-task-detail__stop"
               :disabled="panel.isStopping(detailTask.id) || panel.detailStage.value === 'ending'"
               :aria-busy="panel.isStopping(detailTask.id) || panel.detailStage.value === 'ending'"
-              :title="isZh ? '停止任务' : 'Stop task'"
-              :aria-label="isZh ? '停止任务' : 'Stop task'"
+              :title="t('agent.tasks.stop_task')"
+              :aria-label="t('agent.tasks.stop_task')"
               @click="onStopClick(detailTask.id, $event)"
             >
               <MsIcon
@@ -415,7 +395,7 @@ async function onStopClick(taskId: string, event?: Event) {
                 size="xxs"
                 :class="{ 'is-spin': panel.isStopping(detailTask.id) || panel.detailStage.value === 'ending' }"
               />
-              <span>{{ isZh ? '停止' : 'Stop' }}</span>
+              <span>{{ t('common.btn.stop') }}</span>
             </button>
           </div>
 
@@ -425,12 +405,12 @@ async function onStopClick(taskId: string, event?: Event) {
             class="bg-task-detail__terminal"
             data-scrollable
           >
-            <pre><code>{{ detailShellTail || (panel.detailLoading.value ? (isZh ? '正在获取输出…' : 'Loading output…') : (isZh ? '(暂无输出)' : '(No output yet)')) }}</code></pre>
+            <pre><code>{{ detailShellTail || (panel.detailLoading.value ? t('agent.tasks.loading_output') : t('agent.tasks.no_output')) }}</code></pre>
           </div>
 
           <div v-else class="bg-task-detail__info" data-scrollable>
             <div v-if="detailProgressRows.length === 0" class="bg-task-detail__empty">
-              {{ detailTask.summary || (isZh ? '正在后台运行中…' : 'Running in background…') }}
+              {{ detailTask.summary || t('agent.tasks.running_bg') }}
             </div>
             <div
               v-for="(item, idx) in detailProgressRows"
@@ -478,21 +458,16 @@ async function onStopClick(taskId: string, event?: Event) {
   align-items: center;
   gap: 7px;
   padding: 0 10px 0 8px;
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
+  border: 1px solid var(--bd-surface);
   border-radius: var(--r-md);
   background: var(--bg3);
   color: var(--t2);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--sh-dock);
   font: inherit;
   font-size: var(--text-xs);
   line-height: 1;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
-}
-
-:global([data-theme="light"]) .bg-tasks-pill {
-  border-color: var(--bd);
-  box-shadow: var(--sh);
 }
 
 .bg-tasks-pill:hover,
@@ -591,17 +566,12 @@ async function onStopClick(taskId: string, event?: Event) {
 .bg-tasks-popover {
   z-index: var(--z-popover, 700);
   border-radius: var(--r-lg);
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
+  border: 1px solid var(--bd-surface);
   background: var(--bg3);
   color: var(--t1);
-  box-shadow: var(--sh);
+  box-shadow: var(--sh-popover);
   padding: 4px;
   animation: bg-popover-in 0.15s ease-out;
-}
-
-[data-theme="light"] .bg-tasks-popover {
-  border-color: var(--bd);
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--t1) 10%, transparent), var(--sh);
 }
 
 @keyframes bg-popover-in {
@@ -689,7 +659,7 @@ async function onStopClick(taskId: string, event?: Event) {
 .bg-task-row__elapsed {
   font-family: var(--font-tabular);
   font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--t3);
   white-space: nowrap;
 }
@@ -798,7 +768,7 @@ async function onStopClick(taskId: string, event?: Event) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--t1);
 }
@@ -812,7 +782,7 @@ async function onStopClick(taskId: string, event?: Event) {
   flex-shrink: 0;
   font-family: var(--font-tabular);
   font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--t3);
 }
 
@@ -828,7 +798,7 @@ async function onStopClick(taskId: string, event?: Event) {
   background: color-mix(in srgb, var(--red) 12%, transparent);
   color: var(--red);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   font-weight: 500;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
@@ -915,7 +885,7 @@ async function onStopClick(taskId: string, event?: Event) {
 
 .bg-task-detail__k {
   color: var(--t3);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }
 
 .bg-task-detail__v {

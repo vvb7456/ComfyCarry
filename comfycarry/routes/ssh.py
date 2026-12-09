@@ -660,13 +660,8 @@ def ssh_restart():
 
 @bp.route("/api/ssh/logs")
 def ssh_logs():
-    from ..services.log_service import read_history
-    try:
-        lines = int(request.args.get("lines", "200"))
-    except (ValueError, TypeError):
-        lines = 200
-    before = request.args.get("before")
-    before = int(before) if before and before.isdigit() else None
+    from ..services.log_service import parse_log_query, read_history
+    lines, before = parse_log_query(request.args)
     return jsonify(read_history(SSHD_LOG_FILE, before=before, lines=lines))
 
 

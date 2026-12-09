@@ -261,7 +261,6 @@
     "civitai": "CivitAI API Key",
     "plugin_count": "插件数量",
     "plugins_detail": "{count} 个",
-    "not_configured": "未配置",
     "items_set": "已设置 {count} 项",
     "attn": "Attention 方案",
     "attn_imported": "使用导入的启动参数",

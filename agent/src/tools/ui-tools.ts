@@ -1,6 +1,8 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { truncateHeadTail } from "../flask-client.js";
 import type { TaskRuntime } from "../task-runtime.js";
+import { formatCaughtError, toolError, toolOk } from "./result.js";
 
 export type UiToolDispatcher = (
   callId: string,
@@ -33,25 +35,49 @@ export type QuestionDispatcher = (
   signal?: AbortSignal
 ) => Promise<AskUserAnswer>;
 
-function formatUiResult(res: { ok: boolean; result?: unknown; error?: string }) {
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  return err instanceof Error && err.name === "AbortError";
+}
+
+function wrapSafeUiExecute(tool: ToolDefinition, maxOutputChars: number): ToolDefinition {
+  const origExecute = tool.execute;
+  return {
+    ...tool,
+    async execute(toolCallId, params, signal, onUpdate, ctx) {
+      try {
+        return await origExecute(toolCallId, params, signal, onUpdate, ctx);
+      } catch (err) {
+        if (isAbortError(err, signal)) throw err;
+        return formatCaughtError(err, maxOutputChars);
+      }
+    },
+  };
+}
+
+function formatUiResult(
+  res: { ok: boolean; result?: unknown; error?: string },
+  maxChars = 16_000
+) {
   if (!res.ok) {
     const errorMsg = res.error || "Frontend UI tool execution failed";
-    const errPayload: Record<string, unknown> =
-      res.result && typeof res.result === "object"
-        ? { ok: false, error: errorMsg, ...(res.result as Record<string, unknown>) }
-        : { ok: false, error: errorMsg };
-    return {
-      content: [{ type: "text" as const, text: JSON.stringify(errPayload) }],
-      details: errPayload,
-      isError: true,
-    };
+    const extra = isPlainRecord(res.result)
+      ? res.result
+      : Array.isArray(res.result)
+        ? { result: res.result }
+        : undefined;
+    return toolError({ error: errorMsg, extra }, maxChars);
   }
-  const text =
+  const rawText =
     typeof res.result === "string"
       ? res.result
       : JSON.stringify(res.result ?? { ok: true });
   return {
-    content: [{ type: "text" as const, text }],
+    content: [{ type: "text" as const, text: truncateHeadTail(rawText, maxChars) }],
     details: res.result ?? { ok: true },
   };
 }
@@ -94,7 +120,8 @@ export interface UiTaskContext {
 export function createUiTools(
   dispatch: UiToolDispatcher,
   dispatchQuestion?: QuestionDispatcher,
-  taskCtx?: UiTaskContext
+  taskCtx?: UiTaskContext,
+  maxOutputChars = 16_000
 ): ToolDefinition[] {
   const uiGetContext = defineTool({
     name: "ui_get_context",
@@ -103,7 +130,7 @@ export function createUiTools(
     parameters: Type.Object({}),
     async execute(toolCallId, params, signal) {
       const res = await dispatch(toolCallId, "ui_get_context", params as Record<string, unknown>, signal);
-      return formatUiResult(res);
+      return formatUiResult(res, maxOutputChars);
     },
   });
 
@@ -136,7 +163,7 @@ export function createUiTools(
     }),
     async execute(toolCallId, params, signal) {
       const res = await dispatch(toolCallId, "ui_navigate", params as Record<string, unknown>, signal);
-      return formatUiResult(res);
+      return formatUiResult(res, maxOutputChars);
     },
   });
 
@@ -348,7 +375,7 @@ export function createUiTools(
     }),
     async execute(toolCallId, params, signal) {
       const res = await dispatch(toolCallId, "ui_generate_set_params", params as Record<string, unknown>, signal);
-      return formatUiResult(res);
+      return formatUiResult(res, maxOutputChars);
     },
   });
 
@@ -369,9 +396,9 @@ export function createUiTools(
       const uiArgs: Record<string, unknown> = {};
       if (params.mode !== undefined) uiArgs.mode = params.mode;
       const res = await dispatch(toolCallId, "ui_generate_submit", uiArgs, signal);
-      if (!res.ok) return formatUiResult(res);
+      if (!res.ok) return formatUiResult(res, maxOutputChars);
 
-      const rec = res.result && typeof res.result === "object" ? (res.result as Record<string, unknown>) : null;
+      const rec = isPlainRecord(res.result) ? res.result : null;
       const promptId = typeof rec?.prompt_id === "string" ? rec.prompt_id : "";
       const mode = typeof rec?.mode === "string" ? rec.mode : params.mode || "normal";
       if (taskCtx && promptId && rec?.submitted === true && mode === "normal") {
@@ -386,22 +413,19 @@ export function createUiTools(
           signal,
         });
         const failed = !tracked.background && (tracked.status === "error" || tracked.status === "cancelled");
-        const merged = {
+        const payload = {
           ...rec,
-          ...(failed ? { ok: false, error: tracked.summary } : { ok: true }),
           background: tracked.background,
           ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
           status: tracked.status,
           summary: tracked.summary,
           ...(tracked.result && typeof tracked.result === "object" ? { task_result: tracked.result } : {}),
         };
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(merged) }],
-          details: merged,
-          ...(failed ? { isError: true } : {}),
-        };
+        return failed
+          ? toolError({ error: tracked.summary, extra: payload }, maxOutputChars)
+          : toolOk({ ...payload, ok: true }, maxOutputChars);
       }
-      return formatUiResult(res);
+      return formatUiResult(res, maxOutputChars);
     },
   });
 
@@ -427,7 +451,7 @@ export function createUiTools(
           taskCtx.runtime.cancelGenerationTasks(taskCtx.sessionId, { promptIds: params.delete_prompt_ids });
         }
       }
-      return formatUiResult(res);
+      return formatUiResult(res, maxOutputChars);
     },
   });
 
@@ -449,15 +473,10 @@ export function createUiTools(
     }),
     async execute(toolCallId, params, signal) {
       if (!dispatchQuestion) {
-        const errPayload: unknown = {
-          ok: false,
-          error: "Interactive user prompts are not supported in this environment",
-        };
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(errPayload) }],
-          details: errPayload,
-          isError: true,
-        };
+        return toolError(
+          { error: "Interactive user prompts are not supported in this environment" },
+          maxOutputChars
+        );
       }
       const answer = await dispatchQuestion(
         toolCallId,
@@ -469,14 +488,11 @@ export function createUiTools(
         },
         signal
       );
-      return {
-        content: [{ type: "text" as const, text: JSON.stringify(answer) }],
-        details: answer as unknown,
-      };
+      return toolOk(answer, maxOutputChars);
     },
   });
 
-  return [
+  const tools: ToolDefinition[] = [
     uiGetContext,
     uiNavigate,
     uiGenerateSetParams,
@@ -484,4 +500,5 @@ export function createUiTools(
     uiGenerateInterrupt,
     askUser,
   ];
+  return tools.map((t) => wrapSafeUiExecute(t, maxOutputChars));
 }

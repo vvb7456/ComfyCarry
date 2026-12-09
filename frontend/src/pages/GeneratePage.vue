@@ -294,7 +294,7 @@ function scheduleTourAuto() {
     tourAutoTimer = null
     // frozen 时机上后于 gate ready (后台运行先起): 触发瞬间再判一次
     if (gate.state.value !== 'ready' || frozen.value || tour.isDone.value || tourAutoFired) return
-    // AI 接管界面期间禁止弹出导览遮罩 (z-index 10100 会盖住 AI 浮窗与接管条)
+    // AI 接管界面期间禁止弹出导览遮罩 (--z-tour 高于 AI 浮窗与接管条)
     if (agentStore.isTakeoverActive) return
     // 抽屉开着时不弹 (URL ?panel=queue 直达场景), 避免遮罩与抽屉叠层
     if (drawerOpen.value) return

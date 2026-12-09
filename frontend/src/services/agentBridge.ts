@@ -2,9 +2,11 @@ import { useGenerateStore, type LoraEntry, type RefItem } from '@/stores/generat
 import { useGenerateQueueStore } from '@/stores/generateQueue'
 import { useBackgroundRunStore } from '@/stores/backgroundRun'
 import { useDownloadsStore } from '@/stores/downloads'
+import { useApiFetch } from '@/composables/useApiFetch'
 import { MODEL_TYPES } from '@/config/model-types'
 import { HF_VERSION_INDEX, fileDirectory } from '@/config/huggingface-models'
 import { joinFilePath } from '@/utils/filePath'
+import type { AgentTurnContext } from '@/types/agent'
 import router from '@/router'
 
 export interface AgentDepFileInfo {
@@ -108,11 +110,7 @@ export function registerRefreshHook(scope: RefreshHookScope, fn: RefreshHookFn):
   }
 }
 
-export function getGenerateExecutor(): GenerateExecutor | null {
-  return generateExecutor
-}
-
-export function getTurnContextHint(): { route?: string; tab?: string; model_type?: string } | undefined {
+export function getTurnContextHint(): AgentTurnContext | undefined {
   try {
     const cur = router.currentRoute.value
     const rawPath = (cur?.path || '').replace(/^\/+/, '').trim()
@@ -995,6 +993,7 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
   let clearedQueue = false
   const deletedPromptIds: string[] = []
   const runningPromptIds: string[] = []
+  const { getResult, postResult, delResult } = useApiFetch()
   const notFoundPromptIds: string[] = []
   const deleteErrors: Record<string, string> = {}
 
@@ -1009,38 +1008,31 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
 
   // 2. 清队列或删待执行项必须在 interrupt 之前，防止当前任务中断瞬间下一条 pending 抢跑进入运行态。
   if (clearQueue) {
-    const res = await fetch('/api/comfyui/queue', { method: 'DELETE' })
+    const res = await delResult('/api/comfyui/queue', undefined, { silent: true })
     clearedQueue = res.ok
     if (!res.ok) {
-      deleteErrors._clear = `HTTP ${res.status}`
+      deleteErrors._clear = res.error || `HTTP ${res.status}`
     }
   } else if (deleteIds.length > 0) {
     // ComfyUI /queue delete 仅对 queue_pending 生效且对运行中/不存在的 ID 仍返回 200，需先核对当前队列。
     let runningSet: Set<string> | null = null
     let pendingSet: Set<string> | null = null
-    try {
-      const qRes = await fetch('/api/comfyui/queue')
-      if (qRes.ok) {
-        const qData = await qRes.json() as {
-          queue_running?: unknown[][]
-          queue_pending?: unknown[][]
-          error_key?: string
-        }
-        if (!qData.error_key) {
-          runningSet = new Set(
-            (Array.isArray(qData.queue_running) ? qData.queue_running : [])
-              .map(item => (Array.isArray(item) && item[1] !== undefined ? String(item[1]) : ''))
-              .filter(Boolean),
-          )
-          pendingSet = new Set(
-            (Array.isArray(qData.queue_pending) ? qData.queue_pending : [])
-              .map(item => (Array.isArray(item) && item[1] !== undefined ? String(item[1]) : ''))
-              .filter(Boolean),
-          )
-        }
-      }
-    } catch {
-      // 队列拉取失败时降级直接请求删除
+    const qRes = await getResult<{
+      queue_running?: unknown[][]
+      queue_pending?: unknown[][]
+      error_key?: string
+    }>('/api/comfyui/queue', { silent: true })
+    if (qRes.ok && qRes.data && !qRes.data.error_key) {
+      runningSet = new Set(
+        (Array.isArray(qRes.data.queue_running) ? qRes.data.queue_running : [])
+          .map(item => (Array.isArray(item) && item[1] !== undefined ? String(item[1]) : ''))
+          .filter(Boolean),
+      )
+      pendingSet = new Set(
+        (Array.isArray(qRes.data.queue_pending) ? qRes.data.queue_pending : [])
+          .map(item => (Array.isArray(item) && item[1] !== undefined ? String(item[1]) : ''))
+          .filter(Boolean),
+      )
     }
 
     for (const pid of deleteIds) {
@@ -1054,11 +1046,11 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
         deleteErrors[pid] = 'Prompt not found in queue_pending.'
         continue
       }
-      const res = await fetch(`/api/comfyui/queue/${encodeURIComponent(pid)}`, { method: 'DELETE' })
+      const res = await delResult(`/api/comfyui/queue/${encodeURIComponent(pid)}`, undefined, { silent: true })
       if (res.ok) {
         deletedPromptIds.push(pid)
       } else {
-        deleteErrors[pid] = `HTTP ${res.status}`
+        deleteErrors[pid] = res.error || `HTTP ${res.status}`
       }
     }
   }
@@ -1067,16 +1059,12 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
   let alreadyIdle = false
   if (target === 'comfyui' || (target === 'auto' && !stoppedBackground)) {
     let hasRunning: boolean | null = null
-    try {
-      const qRes = await fetch('/api/comfyui/queue')
-      if (qRes.ok) {
-        const qData = await qRes.json() as { queue_running?: unknown[]; error_key?: string }
-        if (!qData.error_key && Array.isArray(qData.queue_running)) {
-          hasRunning = qData.queue_running.length > 0
-        }
-      }
-    } catch {
-      // 队列检查失败时回退直接发送中断请求
+    const qRes = await getResult<{ queue_running?: unknown[]; error_key?: string }>(
+      '/api/comfyui/queue',
+      { silent: true },
+    )
+    if (qRes.ok && qRes.data && !qRes.data.error_key && Array.isArray(qRes.data.queue_running)) {
+      hasRunning = qRes.data.queue_running.length > 0
     }
 
     if (hasRunning === false) {
@@ -1085,7 +1073,7 @@ async function handleGenerateInterrupt(args: Record<string, unknown>): Promise<U
     } else if (generateExecutor) {
       stoppedComfyui = await generateExecutor.interrupt()
     } else {
-      const res = await fetch('/api/comfyui/interrupt', { method: 'POST' })
+      const res = await postResult('/api/comfyui/interrupt', undefined, { silent: true })
       stoppedComfyui = res.ok
     }
   }

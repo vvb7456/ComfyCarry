@@ -2,24 +2,27 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useApiFetch } from '@/composables/useApiFetch'
 import { useWizardState } from './useWizardState'
-import { apiErrorText, httpStatusFallback } from '@/utils/apiError'
+import { apiErrorText } from '@/utils/apiError'
 import {
   cloneCustomModel,
   countConfiguredAgentProviders,
   hasConfiguredAgentConfig,
 } from '@/utils/agentConfig'
 import {
+  fetchAgentCustomModels,
+  isValidHttpUrl,
+  testAgentConnection,
+} from '@/utils/agentProviderHelpers'
+import {
   createDefaultAgentConfig,
   type AgentCatalogProvider,
   type AgentCustomApiType,
   type AgentCustomEndpoint,
   type AgentCustomModel,
-  type AgentCustomModelsResponse,
   type AgentModelCatalog,
-  type AgentTestResponse,
 } from '@/types/agent'
 
-export type WizardLlmMode = '' | 'builtin' | 'custom'
+export type WizardAgentMode = '' | 'builtin' | 'custom'
 
 // 向导阶段聚焦单 Key 快速接入；需多字段云 IAM / 服务账号 JSON 的厂商留在部署后的 Pi Agent 服务页配置
 const WIZARD_EXCLUDED_PROVIDERS = new Set([
@@ -29,7 +32,7 @@ const WIZARD_EXCLUDED_PROVIDERS = new Set([
   'cloudflare-ai-gateway',
 ])
 
-const llmMode = ref<WizardLlmMode>('')
+const agentMode = ref<WizardAgentMode>('')
 const catalog = ref<AgentModelCatalog | null>(null)
 const catalogLoading = ref(false)
 const catalogError = ref('')
@@ -63,8 +66,13 @@ function generateCustomId(): string {
   return `custom-${Date.now().toString(36)}`
 }
 
-export function resetWizardLlm() {
-  llmMode.value = ''
+export function resetWizardAgent() {
+  testReqSeq += 1
+  fetchReqSeq += 1
+  testing.value = false
+  fetchingModels.value = false
+  catalogError.value = ''
+  agentMode.value = ''
   builtinProviderId.value = ''
   builtinApiKey.value = ''
   builtinBaseUrl.value = ''
@@ -81,21 +89,9 @@ export function resetWizardLlm() {
   testResult.value = null
 }
 
-export function formatContextShort(tokens?: number): string {
-  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return ''
-  if (tokens >= 1_000_000) {
-    const m = tokens / 1_000_000
-    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`
-  }
-  if (tokens >= 1000) {
-    return `${Math.round(tokens / 1000)}k`
-  }
-  return String(tokens)
-}
-
-export function useWizardLlm() {
+export function useWizardAgent() {
   const { t } = useI18n({ useScope: 'global' })
-  const { getResult, postResult } = useApiFetch()
+  const { getResult } = useApiFetch()
   const { config, importedConfig } = useWizardState()
 
   const builtInProviders = computed<AgentCatalogProvider[]>(() =>
@@ -109,7 +105,7 @@ export function useWizardLlm() {
   )
 
   const requiresBuiltInBaseUrl = computed(() =>
-    builtinProviderId.value === 'azure-openai-responses',
+    builtinProviderId.value === 'azure',
   )
 
   const hasImportedAgentConfig = computed(() =>
@@ -139,31 +135,39 @@ export function useWizardLlm() {
   })
 
   const isCustomComplete = computed(() =>
-    Boolean(customBaseUrl.value.trim() && customModelId.value.trim()),
+    Boolean(customBaseUrl.value.trim() && isValidHttpUrl(customBaseUrl.value) && customModelId.value.trim()),
   )
 
   const canProceed = computed(() => {
-    if (llmMode.value === 'builtin') return isBuiltInComplete.value
-    if (llmMode.value === 'custom') return isCustomComplete.value
+    if (agentMode.value === 'builtin') return isBuiltInComplete.value
+    if (agentMode.value === 'custom') return isCustomComplete.value
     return true
   })
 
   const willConfigureOnNext = computed(() =>
-    llmMode.value === 'builtin' || llmMode.value === 'custom' || hasImportedAgentConfig.value,
+    agentMode.value === 'builtin' || agentMode.value === 'custom' || hasImportedAgentConfig.value,
   )
 
   function clearFeedback() {
+    testReqSeq += 1
+    testing.value = false
     testResult.value = null
     fetchModelsError.value = ''
   }
 
-  function selectMode(mode: 'builtin' | 'custom') {
+  function invalidateCustomFetch() {
+    fetchReqSeq += 1
+    fetchingModels.value = false
     clearFeedback()
-    if (llmMode.value === mode) {
-      llmMode.value = ''
+  }
+
+  function selectMode(mode: 'builtin' | 'custom') {
+    invalidateCustomFetch()
+    if (agentMode.value === mode) {
+      agentMode.value = ''
       return
     }
-    llmMode.value = mode
+    agentMode.value = mode
     if (mode === 'builtin' && !builtinProviderId.value && builtInProviders.value.length > 0) {
       onBuiltInProviderChange(builtInProviders.value[0]!.id)
     }
@@ -185,7 +189,7 @@ export function useWizardLlm() {
       const res = await getResult<AgentModelCatalog>('/api/agent/models', { silent: true })
       if (res.ok && res.data) {
         catalog.value = res.data
-        if (llmMode.value === 'builtin' && !builtinProviderId.value && builtInProviders.value.length > 0) {
+        if (agentMode.value === 'builtin' && !builtinProviderId.value && builtInProviders.value.length > 0) {
           onBuiltInProviderChange(builtInProviders.value[0]!.id)
         }
       } else {
@@ -227,53 +231,36 @@ export function useWizardLlm() {
     if (fetchingModels.value) return
     fetchModelsError.value = ''
     fetchModelsCount.value = 0
-    const baseUrl = customBaseUrl.value.trim()
-    if (!baseUrl) {
-      fetchModelsError.value = t('agent.config.custom.base_url_required')
-      return
-    }
-    if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) {
-      fetchModelsError.value = t('agent.config.custom.invalid_base_url')
-      return
-    }
     const seq = ++fetchReqSeq
     fetchingModels.value = true
     try {
-      const body: Record<string, unknown> = {
-        base_url: baseUrl,
+      const result = await fetchAgentCustomModels({
+        base_url: customBaseUrl.value,
         api: customApi.value,
-      }
-      if (customApiKey.value.trim()) {
-        body.api_key = customApiKey.value.trim()
-      }
-      const res = await postResult<AgentCustomModelsResponse, AgentCustomModelsResponse>(
-        '/api/agent/custom-models/fetch',
-        body,
-        { silent: true },
-      )
+        api_key: customApiKey.value,
+      })
       if (seq !== fetchReqSeq) return
-      if (res.ok && res.data?.ok) {
-        const seen = new Set<string>()
-        const normalized: AgentCustomModel[] = []
-        for (const raw of res.data.models ?? []) {
-          const id = (raw?.id || '').trim()
-          if (!id || seen.has(id)) continue
-          seen.add(id)
-          normalized.push(cloneCustomModel({ ...raw, id, enabled: true }))
-        }
-        if (!normalized.length) {
-          fetchModelsError.value = t('agent.config.custom.fetch_empty')
-          return
-        }
-        customFetchedModels.value = normalized
-        fetchModelsCount.value = normalized.length
-        if (!customModelId.value.trim() || !normalized.some(m => m.id === customModelId.value.trim())) {
-          customModelId.value = normalized[0]!.id
+      if (result.ok) {
+        customFetchedModels.value = result.models
+        fetchModelsCount.value = result.models.length
+        if (!customModelId.value.trim() || !result.models.some(m => m.id === customModelId.value.trim())) {
+          customModelId.value = result.models[0]!.id
         }
         return
       }
-      const errMsg = apiErrorText(res.errorData ?? res.data, res.error || httpStatusFallback(res.status))
-      fetchModelsError.value = t('agent.config.custom.fetch_failed', { error: errMsg })
+      if (result.reason === 'base_url_required') {
+        fetchModelsError.value = t('agent.config.custom.base_url_required')
+        return
+      }
+      if (result.reason === 'invalid_base_url') {
+        fetchModelsError.value = t('agent.config.custom.invalid_base_url')
+        return
+      }
+      if (result.reason === 'empty') {
+        fetchModelsError.value = t('agent.config.custom.fetch_empty')
+        return
+      }
+      fetchModelsError.value = t('agent.config.custom.fetch_failed', { error: result.error })
     } finally {
       if (seq === fetchReqSeq) fetchingModels.value = false
     }
@@ -284,7 +271,7 @@ export function useWizardLlm() {
     testResult.value = null
     const body: Record<string, unknown> = {}
 
-    if (llmMode.value === 'builtin') {
+    if (agentMode.value === 'builtin') {
       if (!isBuiltInComplete.value) return
       const defaultUrl = (selectedBuiltInProvider.value?.base_url ?? '').trim()
       const enteredUrl = builtinBaseUrl.value.trim()
@@ -292,7 +279,7 @@ export function useWizardLlm() {
       body.model = builtinModelId.value.trim()
       body.api_key = builtinApiKey.value.trim()
       body.base_url = enteredUrl && enteredUrl !== defaultUrl ? enteredUrl : ''
-    } else if (llmMode.value === 'custom') {
+    } else if (agentMode.value === 'custom') {
       if (!isCustomComplete.value) return
       const ep = buildCustomEndpointDraft()
       body.provider = ep.id
@@ -308,18 +295,17 @@ export function useWizardLlm() {
     const seq = ++testReqSeq
     testing.value = true
     try {
-      const res = await postResult<AgentTestResponse, AgentTestResponse>('/api/agent/test', body, { silent: true })
+      const result = await testAgentConnection(body)
       if (seq !== testReqSeq) return
-      if (res.ok && res.data?.ok) {
+      if (result.ok) {
         testResult.value = {
           ok: true,
-          message: t('wizard.step6.test_ok', { ms: res.data.latency_ms ?? 0 }),
+          message: t('wizard.step6.test_ok', { ms: result.latencyMs }),
         }
       } else {
-        const errMsg = apiErrorText(res.errorData ?? res.data, res.error || httpStatusFallback(res.status))
         testResult.value = {
           ok: false,
-          message: t('wizard.step6.test_failed', { error: errMsg }),
+          message: t('wizard.step6.test_failed', { error: result.error }),
         }
       }
     } finally {
@@ -328,7 +314,7 @@ export function useWizardLlm() {
   }
 
   function commitToWizardConfig() {
-    if (llmMode.value === 'builtin' && isBuiltInComplete.value) {
+    if (agentMode.value === 'builtin' && isBuiltInComplete.value) {
       const next = createDefaultAgentConfig()
       const defaultUrl = (selectedBuiltInProvider.value?.base_url ?? '').trim()
       const enteredUrl = builtinBaseUrl.value.trim()
@@ -343,7 +329,7 @@ export function useWizardLlm() {
       return
     }
 
-    if (llmMode.value === 'custom' && isCustomComplete.value) {
+    if (agentMode.value === 'custom' && isCustomComplete.value) {
       const next = createDefaultAgentConfig()
       const ep = buildCustomEndpointDraft()
       next.custom_endpoints = [ep]
@@ -360,7 +346,7 @@ export function useWizardLlm() {
   }
 
   return {
-    llmMode,
+    agentMode,
     catalogLoading,
     catalogError,
     builtInProviders,
@@ -395,5 +381,6 @@ export function useWizardLlm() {
     testConnection,
     commitToWizardConfig,
     clearFeedback,
+    invalidateCustomFetch,
   }
 }

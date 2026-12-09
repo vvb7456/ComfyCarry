@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import { useFileViewerStore } from '@/stores/fileViewer'
 import type { AgentImageAttachment, AgentMessage } from '@/types/agent'
+import { findScrollParent } from '@/utils/dom'
 import AgentMarkdown from './AgentMarkdown.vue'
 import {
   formatAttachmentSize,
@@ -65,16 +66,6 @@ function measureUserTextOverflow() {
   const style = window.getComputedStyle(el)
   const lh = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) * 1.6) || 22
   userOverflowing.value = el.scrollHeight > lh * (USER_FOLD_OVER_LINES + 0.3)
-}
-
-function findScrollParent(el: HTMLElement | null): HTMLElement | null {
-  let cur = el?.parentElement ?? null
-  while (cur) {
-    const oy = window.getComputedStyle(cur).overflowY
-    if (oy === 'auto' || oy === 'scroll') return cur
-    cur = cur.parentElement
-  }
-  return null
 }
 
 function toggleUserFold() {

@@ -155,7 +155,7 @@ export function getPromptsInfo(
 ): PromptsInfo {
   return {
     defaults: {
-      native: buildPreviewSystemPrompt("default", bundleDir, dataDir, workspaceRoot, managedCloud),
+      native: buildPreviewSystemPrompt("native", bundleDir, dataDir, workspaceRoot, managedCloud),
       bash: buildPreviewSystemPrompt("bash", bundleDir, dataDir, workspaceRoot, managedCloud),
     },
     agents_md_path: getUserAgentsMdPath(dataDir),

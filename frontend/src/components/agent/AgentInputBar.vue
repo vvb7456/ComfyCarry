@@ -9,11 +9,8 @@ import type { IconName } from '@/config/icon-codepoints'
 import { useToast } from '@/composables/useToast'
 import { getEscapeStackSize, useEscapeLayer } from '@/composables/useEscapeStack'
 import { usePopoverDismiss } from '@/composables/usePopoverDismiss'
-import {
-  isImeEvent,
-  shouldHandlePasteAsAttachment,
-  useStopAfterSendGuard,
-} from '@/composables/agent/useArrivalGuard'
+import { useGlobalKeyTracker, useStopAfterSendGuard } from '@/composables/agent/useArrivalGuard'
+import { isImeEvent, shouldHandlePasteAsAttachment } from '@/utils/agentInput'
 import { useAgentStore } from '@/stores/agent'
 import { findCatalogModel, isMacPlatform } from '@/utils/agentConfig'
 import {
@@ -58,7 +55,7 @@ const agentStore = useAgentStore()
 
 const MAX_SESSION_DRAFTS = 30
 
-export interface ComposerDraftSnapshot {
+interface ComposerDraftSnapshot {
   text: string
   attachments: AgentImageAttachment[]
 }
@@ -75,6 +72,7 @@ const attachments = ref<AgentImageAttachment[]>([])
 const attachmentFingerprints = new WeakMap<AgentImageAttachment, string>()
 const sessionDrafts = new Map<string, StoredSessionDraft>()
 const stopGuard = useStopAfterSendGuard()
+useGlobalKeyTracker()
 const isMac = isMacPlatform()
 
 function draftKey(sessionId: string | null | undefined): string {
@@ -201,7 +199,6 @@ const modelDisplayName = computed(() => {
 
 const isRunning = computed(() => agentStore.activeSessionRunning)
 const hasDraftContent = computed(() => Boolean(text.value.trim() || attachments.value.length > 0))
-const canSend = computed(() => hasDraftContent.value)
 
 // ── 模型选择器悬浮菜单（统一使用 @floating-ui/vue） ──────────
 const modelMenuOpen = ref(false)
@@ -602,7 +599,7 @@ watch(modelMenuOpen, (open) => {
 })
 
 const MODE_ICONS: Record<AgentMode, IconName> = {
-  default: 'auto_awesome',
+  native: 'auto_awesome',
   bash: 'terminal',
 }
 const modeMenuOpen = ref(false)
@@ -1107,18 +1104,30 @@ function goManageModels() {
   void router.push('/agent')
 }
 
+const FINGERPRINT_SAMPLE_BYTES = 64 * 1024
+
+// 仅对大文件做头尾各 64KB 采样计算 FNV-1a，避免最大 50MB 附件全量读入内存并阻塞主线程。
 async function computeFileFingerprint(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer())
+  const chunks: ArrayBuffer[] = file.size <= FINGERPRINT_SAMPLE_BYTES * 2
+    ? [await file.arrayBuffer()]
+    : await Promise.all([
+        file.slice(0, FINGERPRINT_SAMPLE_BYTES).arrayBuffer(),
+        file.slice(file.size - FINGERPRINT_SAMPLE_BYTES, file.size).arrayBuffer(),
+      ])
+
   let h1 = 0x811c9dc5
   let h2 = 0x9e3779b9
-  for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i]!
-    h1 ^= b
-    h1 = Math.imul(h1, 0x01000193)
-    h2 ^= b
-    h2 = Math.imul(h2, 0x85ebca6b)
+  for (const buf of chunks) {
+    const bytes = new Uint8Array(buf)
+    for (let i = 0; i < bytes.length; i += 1) {
+      const b = bytes[i]!
+      h1 ^= b
+      h1 = Math.imul(h1, 0x01000193)
+      h2 ^= b
+      h2 = Math.imul(h2, 0x85ebca6b)
+    }
   }
-  return `${file.type}:${file.size}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`
+  return `${file.type}:${file.size}:${file.lastModified}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`
 }
 
 async function addFiles(files: FileList | File[]) {
@@ -1220,35 +1229,14 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 async function submitInput(event?: Event) {
-  if (!canSend.value) {
+  if (!hasDraftContent.value) {
     return
   }
 
   const content = text.value.trim()
   const imgs = [...attachments.value]
   const sourceDraftKey = draftKey(agentStore.activeSessionId)
-
-  if (isRunning.value) {
-    text.value = ''
-    attachments.value = []
-    sessionDrafts.delete(sourceDraftKey)
-    await nextTick(resizeTextarea)
-    const res = await agentStore.steer(content, queueMode.value, imgs)
-    if (!res.ok) {
-      if (draftKey(agentStore.activeSessionId) === sourceDraftKey && !text.value.trim() && attachments.value.length === 0) {
-        text.value = content
-        attachments.value = imgs
-        await nextTick(resizeTextarea)
-      } else {
-        revokeAttachmentPreviews(imgs)
-      }
-      toast(res.error || 'Failed', 'error')
-    } else {
-      emit('sent')
-    }
-    return
-  }
-
+  const wasRunning = isRunning.value
   const sendMode = effectiveMode.value
   const sendProvider = effectiveProvider.value || undefined
   const sendModel = effectiveModel.value || undefined
@@ -1258,13 +1246,17 @@ async function submitInput(event?: Event) {
   const savedDraftMode = draftMode.value
   const savedDraftThinking = draftThinking.value
 
-  stopGuard.markSent(event?.timeStamp)
+  if (!wasRunning) {
+    stopGuard.markSent(event?.timeStamp)
+  }
   text.value = ''
   attachments.value = []
-  draftProvider.value = null
-  draftModel.value = null
-  draftMode.value = null
-  draftThinking.value = null
+  if (!wasRunning) {
+    draftProvider.value = null
+    draftModel.value = null
+    draftMode.value = null
+    draftThinking.value = null
+  }
   sessionDrafts.delete(sourceDraftKey)
   await nextTick(resizeTextarea)
 
@@ -1272,26 +1264,25 @@ async function submitInput(event?: Event) {
   const res = await agentStore.sendMessage({
     text: content,
     images: imgs,
+    behavior: queueMode.value,
     mode: sendMode,
     provider: sendProvider,
     model: sendModel,
     thinking: sendThinking,
   })
   if (!res.ok) {
-    if (!res.streamStarted) {
-      if (draftKey(agentStore.activeSessionId) === sourceDraftKey && !text.value.trim() && attachments.value.length === 0) {
-        text.value = content
-        attachments.value = imgs
-        if (sourceDraftKey === '__new__') {
-          draftProvider.value = savedDraftProvider
-          draftModel.value = savedDraftModel
-          draftMode.value = savedDraftMode
-          draftThinking.value = savedDraftThinking
-        }
-        await nextTick(resizeTextarea)
-      } else {
-        revokeAttachmentPreviews(imgs)
+    if (draftKey(agentStore.activeSessionId) === sourceDraftKey && !text.value.trim() && attachments.value.length === 0) {
+      text.value = content
+      attachments.value = imgs
+      if (sourceDraftKey === '__new__') {
+        draftProvider.value = savedDraftProvider
+        draftModel.value = savedDraftModel
+        draftMode.value = savedDraftMode
+        draftThinking.value = savedDraftThinking
       }
+      await nextTick(resizeTextarea)
+    } else {
+      revokeAttachmentPreviews(imgs)
     }
     if (res.error) {
       toast(res.error, 'error')
@@ -1630,7 +1621,7 @@ onBeforeUnmount(() => {
             v-if="hasDraftContent || !isRunning"
             type="button"
             class="action-btn action-btn--send"
-            :disabled="!canSend"
+            :disabled="!hasDraftContent"
             :title="isRunning ? runningSendLabel : t('agent.composer.send')"
             :aria-label="isRunning ? runningSendLabel : t('agent.composer.send')"
             @pointerdown.prevent
@@ -2117,23 +2108,15 @@ onBeforeUnmount(() => {
   border: 1px solid var(--read-bd);
   border-radius: var(--r-lg);
   background: var(--read-surface);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--sh-dock);
   display: flex;
   flex-direction: column;
   transition: border-color .16s ease, box-shadow .16s ease;
 }
 
-:global([data-theme="light"]) .composer-box {
-  box-shadow: var(--sh);
-}
-
 .composer-box:focus-within {
   border-color: color-mix(in srgb, var(--ac) 65%, var(--bd));
-  box-shadow: 0 0 0 2px var(--acg), 0 2px 10px rgba(0, 0, 0, 0.22);
-}
-
-:global([data-theme="light"]) .composer-box:focus-within {
-  box-shadow: 0 0 0 2px var(--acg), var(--sh);
+  box-shadow: 0 0 0 2px var(--acg), var(--sh-dock);
 }
 
 .att-strip {
@@ -2476,27 +2459,26 @@ onBeforeUnmount(() => {
 
 <style>
 /* Teleport 到 body 的模型与模式弹出菜单样式 */
-.model-popover {
+.model-popover,
+.model-submenu,
+.mode-popover,
+.context-popover {
   position: fixed;
   z-index: var(--z-popover);
-  width: max-content;
-  min-width: 228px;
-  max-width: min(320px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
   border-radius: var(--r-lg);
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
+  border: 1px solid var(--bd-surface);
   background: var(--bg3);
-  box-shadow: var(--sh);
+  box-shadow: var(--sh-popover);
   color: var(--t1);
-  overflow: hidden;
 }
 
-[data-theme="light"] .model-popover,
-[data-theme="light"] .model-submenu,
-[data-theme="light"] .mode-popover,
-[data-theme="light"] .context-popover {
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--t1) 10%, transparent), var(--sh);
+.model-popover {
+  width: max-content;
+  min-width: 228px;
+  max-width: min(320px, calc(100vw - 16px));
+  overflow: hidden;
 }
 
 .model-popover .popover-search {
@@ -2658,21 +2640,13 @@ onBeforeUnmount(() => {
 }
 
 .model-submenu {
-  position: fixed;
   z-index: calc(var(--z-popover) + 10);
   min-width: 128px;
   max-width: min(200px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   overflow-y: auto;
   padding: 5px;
-  display: flex;
-  flex-direction: column;
   gap: 2px;
-  border-radius: var(--r-lg);
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
-  background: var(--bg3);
-  box-shadow: var(--sh);
-  color: var(--t1);
 }
 
 .model-submenu .model-submenu-item {
@@ -2731,19 +2705,10 @@ onBeforeUnmount(() => {
 }
 
 .mode-popover {
-  position: fixed;
-  z-index: var(--z-popover);
   min-width: 260px;
   max-width: min(300px, calc(100vw - 16px));
   padding: 6px;
-  display: flex;
-  flex-direction: column;
   gap: 2px;
-  border-radius: var(--r-lg);
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
-  background: var(--bg3);
-  box-shadow: var(--sh);
-  color: var(--t1);
 }
 
 .mode-popover .mode-popover-header {
@@ -2872,18 +2837,9 @@ onBeforeUnmount(() => {
 }
 
 .context-popover {
-  position: fixed;
-  z-index: var(--z-popover);
   width: min(252px, calc(100vw - 16px));
   padding: 12px;
-  display: flex;
-  flex-direction: column;
   gap: 10px;
-  border-radius: var(--r-lg);
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
-  background: var(--bg3);
-  box-shadow: var(--sh);
-  color: var(--t1);
 }
 
 .context-popover .context-popover-head {

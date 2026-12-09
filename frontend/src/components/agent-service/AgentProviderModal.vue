@@ -42,19 +42,19 @@ import BaseTextarea from '@/components/form/BaseTextarea.vue'
 import FormField from '@/components/form/FormField.vue'
 import FieldLabel from '@/components/form/FieldLabel.vue'
 import BaseSelect, { type SelectOption } from '@/components/form/BaseSelect.vue'
-import { useApiFetch } from '@/composables/useApiFetch'
 import { useToast } from '@/composables/useToast'
-import { apiErrorText, httpStatusFallback } from '@/utils/apiError'
 import { cloneCustomModel as cloneSharedCustomModel } from '@/utils/agentConfig'
+import {
+  fetchAgentCustomModels,
+  getCustomProtocolOptions,
+  testAgentConnection,
+} from '@/utils/agentProviderHelpers'
 import {
   hasProviderCredential,
   type AgentCatalogProvider,
   type AgentCustomApiType,
   type AgentCustomModel,
-  type AgentCustomModelsRequest,
-  type AgentCustomModelsResponse,
   type AgentModelCatalog,
-  type AgentTestResponse,
 } from '@/types/agent'
 
 defineOptions({ name: 'AgentProviderModal' })
@@ -83,7 +83,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { postResult } = useApiFetch()
 const { toast } = useToast()
 
 const open = computed({
@@ -380,12 +379,7 @@ const modalTitle = computed(() => {
 
 const modalIcon = computed(() => (step.value === 'custom' ? 'dns' : 'psychology'))
 
-const customApiOptions = computed<SelectOption[]>(() => [
-  { value: 'openai-completions', label: t('agent.config.custom.api_openai_completions') },
-  { value: 'openai-responses', label: t('agent.config.custom.api_openai_responses') },
-  { value: 'anthropic-messages', label: t('agent.config.custom.api_anthropic') },
-  { value: 'google-generative-ai', label: t('agent.config.custom.api_google') },
-])
+const customApiOptions = computed<SelectOption[]>(() => getCustomProtocolOptions(t))
 
 const isEditingExistingCustomEndpoint = computed(() =>
   props.mode === 'edit' && props.editTarget?.kind === 'custom' && Boolean(customDraft.id.trim()),
@@ -506,63 +500,42 @@ async function fetchCustomModels() {
   if (fetchingModels.value) return
   fetchModelsError.value = ''
 
-  const baseUrl = customDraft.base_url.trim()
-  if (!baseUrl) {
-    fetchModelsError.value = t('agent.config.custom.base_url_required')
-    return
-  }
-  if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) {
-    fetchModelsError.value = t('agent.config.custom.invalid_base_url')
-    return
-  }
-
-  const body: AgentCustomModelsRequest = {
-    base_url: baseUrl,
-    api: customDraft.api || 'openai-completions',
-  }
-  const keyTrimmed = customDraft.api_key.trim()
-  if (keyTrimmed) {
-    body.api_key = keyTrimmed
-  } else if (isEditingExistingCustomEndpoint.value) {
-    body.custom_endpoint_id = customDraft.id.trim()
-  }
-
   const seq = ++fetchModelsReqSeq
   fetchingModels.value = true
   try {
-    const res = await postResult<AgentCustomModelsResponse, AgentCustomModelsResponse>(
-      '/api/agent/custom-models/fetch',
-      body as unknown as Record<string, unknown>,
-      { silent: true },
-    )
+    const result = await fetchAgentCustomModels({
+      base_url: customDraft.base_url,
+      api: customDraft.api || 'openai-completions',
+      api_key: customDraft.api_key,
+      custom_endpoint_id: isEditingExistingCustomEndpoint.value ? customDraft.id : undefined,
+    })
     if (seq !== fetchModelsReqSeq || !open.value) return
-    if (res.ok && res.data?.ok) {
-      const seen = new Set<string>()
-      const normalized: AgentCustomModel[] = []
-      for (const raw of res.data.models ?? []) {
-        const id = (raw?.id || '').trim()
-        if (!id || seen.has(id)) continue
-        seen.add(id)
-        normalized.push(cloneCustomModel({ ...raw, id, enabled: true }))
-      }
-      if (!normalized.length) {
-        toast(t('agent.config.custom.fetch_empty'), 'warning')
-        return
-      }
+    if (result.ok) {
       const existing = customDraft.models.filter(m => !isBlankCustomModel(m))
       const existingIds = new Set(existing.map(m => m.id.trim()).filter(Boolean))
-      for (const model of normalized) {
+      for (const model of result.models) {
         if (!existingIds.has(model.id)) {
           existingIds.add(model.id)
           existing.push(model)
         }
       }
       customDraft.models = existing.length > 0 ? existing : [makeEmptyCustomModel()]
-      toast(t('agent.config.custom.fetched_models_count', { count: normalized.length }), 'success')
+      toast(t('agent.config.custom.fetched_models_count', { count: result.models.length }), 'success')
       return
     }
-    const errMsg = apiErrorText(res.errorData ?? res.data, res.error || httpStatusFallback(res.status))
-    fetchModelsError.value = t('agent.config.custom.fetch_failed', { error: errMsg })
+    if (result.reason === 'base_url_required') {
+      fetchModelsError.value = t('agent.config.custom.base_url_required')
+      return
+    }
+    if (result.reason === 'invalid_base_url') {
+      fetchModelsError.value = t('agent.config.custom.invalid_base_url')
+      return
+    }
+    if (result.reason === 'empty') {
+      toast(t('agent.config.custom.fetch_empty'), 'warning')
+      return
+    }
+    fetchModelsError.value = t('agent.config.custom.fetch_failed', { error: result.error })
   } finally {
     if (seq === fetchModelsReqSeq) {
       fetchingModels.value = false
@@ -842,21 +815,19 @@ async function testConnection() {
   const seq = ++testReqSeq
   testing.value = true
   try {
-    const res = await postResult<AgentTestResponse, AgentTestResponse>('/api/agent/test', body, { silent: true })
+    const result = await testAgentConnection(body)
     if (seq !== testReqSeq || !open.value) return
-    if (res.ok && res.data?.ok) {
-      const ms = res.data.latency_ms ?? 0
-      const reply = res.data.reply ? ` — ${res.data.reply}` : ''
+    if (result.ok) {
+      const reply = result.reply ? ` — ${result.reply}` : ''
       testResult.value = {
         ok: true,
-        message: `${t('agent.config.test_success', { ms })}${reply}`,
+        message: `${t('agent.config.test_success', { ms: result.latencyMs })}${reply}`,
       }
       return
     }
-    const errMsg = apiErrorText(res.errorData ?? res.data, res.error || httpStatusFallback(res.status))
     testResult.value = {
       ok: false,
-      message: t('agent.config.test_failed', { error: errMsg }),
+      message: t('agent.config.test_failed', { error: result.error }),
     }
   } finally {
     if (seq === testReqSeq) {

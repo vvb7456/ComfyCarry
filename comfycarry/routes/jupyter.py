@@ -312,13 +312,8 @@ def jupyter_delete_session(session_id):
 @bp.route("/api/jupyter/logs")
 def jupyter_logs():
     """行号游标分页, 读 /workspace/jupyter.log"""
-    from ..services.log_service import read_history
-    try:
-        lines = int(request.args.get("lines", "200"))
-    except (ValueError, TypeError):
-        lines = 200
-    before = request.args.get("before")
-    before = int(before) if before and before.isdigit() else None
+    from ..services.log_service import parse_log_query, read_history
+    lines, before = parse_log_query(request.args)
     return jsonify(read_history(str(WORKSPACE_ROOT / "jupyter.log"), before=before, lines=lines))
 
 

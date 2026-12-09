@@ -222,6 +222,7 @@
     "fav_not_found": "收藏不存在",
     "file_not_found": "文件不存在",
     "internal": "服务器内部错误：{detail}",
+    "invalid_hash": "模型哈希无效",
     "model_not_found": "本地模型不存在",
     "no_json_body": "请求体不能为空",
     "not_in_comfy_dir": "路径不在 ComfyUI 目录内",

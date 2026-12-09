@@ -8,15 +8,16 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { RuntimeEnv } from "./config.js";
 import { normalizeMode, normalizeThinking } from "./config.js";
+import { writeFileAtomicSync } from "./fs-utils.js";
+import { clipLogText, getAgentLogger, shortSessionId } from "./logger.js";
 import { resolveEffectiveThinkingLevel } from "./thinking.js";
 import { extractFileDiff, type FileDiffInfo } from "./tools/file-diff.js";
 import { getToolLabel } from "./tools/metadata.js";
-import { getToolCategory } from "./tools/permissions.js";
+import { getToolCategory } from "./tools/registry.js";
 import type {
   AgentConfig,
   AgentDefaultThinking,
   AgentMode,
-  AgentThinkingLevel,
   CatalogModel,
   RunInputAttachment,
   RunTurnContext,
@@ -24,12 +25,23 @@ import type {
   SerializedMessage,
   SerializedToolCall,
   SessionMeta,
+  SessionStatus,
   SessionSummary,
   TreeNodeSummary,
 } from "./types.js";
 
+const storeLog = getAgentLogger("session-store");
+
+function isEnoentError(err: unknown): boolean {
+  return Boolean(err && typeof err === "object" && (err as NodeJS.ErrnoException).code === "ENOENT");
+}
+
+function formatError(err: unknown): string {
+  return clipLogText(err instanceof Error ? err.message : String(err));
+}
+
 const ATTACHED_IMAGE_LINE_RE =
-  /^\[Uploaded (attachment|input image):\s*([^\s|\]]+)(?:\s*\|([^\]]*))?\]$/gm;
+  /^\[Uploaded attachment:\s*([^\s|\]]+)(?:\s*\|([^\]]*))?\]$/gm;
 const TURN_CONTEXT_BLOCK_RE = /\n*<turn_context>[\s\S]*?<\/turn_context>\n*/g;
 
 const IMAGE_EXT_TO_MIME: Record<string, string> = {
@@ -197,21 +209,14 @@ export function extractUploadedAttachmentImages(rawText: string): {
 } {
   const images: SerializedImage[] = [];
   const withoutTurnCtx = stripTurnContextBlock(rawText);
-  if (
-    !withoutTurnCtx ||
-    (!withoutTurnCtx.includes("[Uploaded attachment:") &&
-      !withoutTurnCtx.includes("[Uploaded input image:"))
-  ) {
+  if (!withoutTurnCtx || !withoutTurnCtx.includes("[Uploaded attachment:")) {
     return { text: withoutTurnCtx, images };
   }
   const cleaned = withoutTurnCtx
-    .replace(ATTACHED_IMAGE_LINE_RE, (_full, kind: string, filename: string, metaRaw?: string) => {
+    .replace(ATTACHED_IMAGE_LINE_RE, (_full, filename: string, metaRaw?: string) => {
       const cleanName = filename.trim();
       if (cleanName) {
-        const url =
-          kind === "input image"
-            ? `/api/generate/input-image-preview?name=${encodeURIComponent(cleanName)}`
-            : `/api/agent/attachments/${encodeURIComponent(cleanName)}`;
+        const url = `/api/agent/attachments/${encodeURIComponent(cleanName)}`;
         let origName: string | undefined;
         let mime: string | undefined;
         let attPath: string | undefined;
@@ -231,15 +236,12 @@ export function extractUploadedAttachmentImages(rawText: string): {
             }
           }
         }
-        const resolvedMime =
-          kind === "input image"
-            ? inferAttachmentMime(cleanName, mime || "image/png")
-            : inferAttachmentMime(cleanName, mime);
+        const resolvedMime = inferAttachmentMime(cleanName, mime);
         images.push({
           data: url,
           mime_type: resolvedMime,
           name: origName || cleanName,
-          ...(kind === "attachment" ? { uploaded_filename: cleanName } : {}),
+          uploaded_filename: cleanName,
           ...(size !== undefined ? { size } : {}),
           ...(attPath ? { path: attPath } : {}),
         });
@@ -305,6 +307,24 @@ function extractTextAndImages(content: unknown): {
     thinking: thinkingParts.join(""),
     images,
     toolCalls,
+  };
+}
+
+export function extractUserMessageContent(content: unknown): {
+  text: string;
+  images: SerializedImage[];
+} {
+  const extracted = extractTextAndImages(content);
+  const fromMarkers = extractUploadedAttachmentImages(extracted.text);
+  const inlineImages = extracted.images
+    .filter((img) => Boolean(img.data))
+    .map((img) => ({
+      ...img,
+      mime_type: img.mime_type.trim() || "image/png",
+    }));
+  return {
+    text: fromMarkers.text,
+    images: [...inlineImages, ...fromMarkers.images],
   };
 }
 
@@ -375,16 +395,14 @@ export function serializeBranchMessages(entries: SessionEntry[]): SerializedMess
     const timestamp = Number(msg.timestamp || Date.parse(entry.timestamp) || Date.now());
 
     if (role === "user") {
-      const extracted = extractTextAndImages(msg.content);
-      const fromMarkers = extractUploadedAttachmentImages(extracted.text);
-      const mergedImages = [...extracted.images, ...fromMarkers.images];
+      const { text, images } = extractUserMessageContent(msg.content);
       messages.push({
         id: entry.id,
         parent_id: entry.parentId ?? null,
         role: "user",
         timestamp,
-        text: fromMarkers.text,
-        ...(mergedImages.length > 0 ? { images: mergedImages } : {}),
+        text,
+        ...(images.length > 0 ? { images } : {}),
       });
     } else if (role === "assistant") {
       const { text, thinking, images, toolCalls } = extractTextAndImages(msg.content);
@@ -550,10 +568,6 @@ export class SessionStore {
     this.loadIndex();
   }
 
-  getSessionsDir(): string {
-    return this.sessionsDir;
-  }
-
   getSessionCount(): number {
     return this.index.size;
   }
@@ -588,7 +602,7 @@ export class SessionStore {
                 file: item.file,
                 created_at: typeof item.created_at === "string" ? item.created_at : now,
                 updated_at: typeof item.updated_at === "string" ? item.updated_at : now,
-                mode: normalizeMode(item.mode, "default"),
+                mode: normalizeMode(item.mode, "native"),
                 provider: typeof item.provider === "string" ? item.provider : "",
                 model: typeof item.model === "string" ? item.model : "",
                 thinking: normalizeThinking(item.thinking, "off"),
@@ -599,8 +613,10 @@ export class SessionStore {
           }
         }
       }
-    } catch {
-      // Rebuild index if corrupt
+    } catch (err) {
+      if (!isEnoentError(err)) {
+        storeLog.warning`failed to load sessions index path=${this.indexPath} error=${formatError(err)}`;
+      }
     }
 
     // Reconcile any .jsonl session files present on disk that aren't in index
@@ -621,32 +637,33 @@ export class SessionStore {
             file: fullPath,
             created_at: stat.birthtime.toISOString(),
             updated_at: stat.mtime.toISOString(),
-            mode: "default",
+            mode: "native",
             provider: "",
             model: "",
             thinking: "off",
             leaf_id: sm.getLeafId(),
             message_count: serializeBranchMessages(sm.getBranch()).length,
           });
-        } catch {
-          // Skip invalid jsonl
+        } catch (err) {
+          if (!isEnoentError(err)) {
+            storeLog.warning`skipping unreadable session file file=${name} error=${formatError(err)}`;
+          }
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (!isEnoentError(err)) {
+        storeLog.warning`failed to scan sessions dir dir=${this.sessionsDir} error=${formatError(err)}`;
+      }
     }
     this.saveIndex();
   }
 
   private saveIndex(): void {
     try {
-      fs.mkdirSync(this.env.dataDir, { recursive: true });
       const list = Array.from(this.index.values());
-      const tmp = `${this.indexPath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(list, null, 2), "utf8");
-      fs.renameSync(tmp, this.indexPath);
-    } catch {
-      // ignore
+      writeFileAtomicSync(this.indexPath, JSON.stringify(list, null, 2));
+    } catch (err) {
+      storeLog.warning`failed to persist sessions index path=${this.indexPath} error=${formatError(err)}`;
     }
   }
 
@@ -814,7 +831,7 @@ export class SessionStore {
     if (
       !existing.title_customized &&
       autoTitleFromText &&
-      (existing.title === "新对话" || existing.title === "New Chat" || !existing.title)
+      (existing.title === "新对话" || !existing.title)
     ) {
       const cleaned = autoTitleFromText.replace(/\s+/g, " ").trim();
       if (cleaned) {
@@ -835,14 +852,16 @@ export class SessionStore {
       if (fs.existsSync(existing.file)) {
         fs.unlinkSync(existing.file);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (!isEnoentError(err)) {
+        storeLog.warning`failed to delete session file session=${shortSessionId(sessionId)} error=${formatError(err)}`;
+      }
     }
     this.saveIndex();
     return true;
   }
 
-  listSessions(isRunningFn: (id: string) => boolean): SessionSummary[] {
+  listSessions(getStatusFn: (id: string) => SessionStatus): SessionSummary[] {
     const items: SessionSummary[] = [];
     let indexDirty = false;
     for (const meta of this.index.values()) {
@@ -856,15 +875,19 @@ export class SessionStore {
               messageCount = serializeBranchMessages(sm.getBranch()).length;
             }
           }
-        } catch {
-          // ignore
+        } catch (err) {
+          if (!isEnoentError(err)) {
+            storeLog.debug`failed to backfill message count session=${shortSessionId(meta.id)} error=${formatError(err)}`;
+          }
         }
         meta.message_count = messageCount;
         indexDirty = true;
       }
+      const status = getStatusFn(meta.id);
       items.push({
         ...meta,
-        running: isRunningFn(meta.id),
+        status,
+        running: status === "running",
         message_count: messageCount,
       });
     }

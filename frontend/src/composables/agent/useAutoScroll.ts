@@ -122,7 +122,7 @@ export function useAutoScroll(options: UseAutoScrollOptions) {
     dispatch({ type: 'flight.started', top: after })
   }
 
-  function scrollToBottom(opts?: { force?: boolean; behavior?: ScrollBehavior }) {
+  function scrollToBottom(opts?: { force?: boolean }) {
     dispatch({ type: 'scroll.bottom', force: opts?.force ?? false })
     const el = options.scrollEl.value
     if (el && el.isConnected) {
@@ -130,12 +130,8 @@ export function useAutoScroll(options: UseAutoScrollOptions) {
     }
   }
 
-  function forceScrollToBottom(behavior: ScrollBehavior = 'auto') {
-    scrollToBottom({ force: true, behavior })
-  }
-
-  function resume(behavior: ScrollBehavior = 'auto') {
-    scrollToBottom({ force: true, behavior })
+  function resume() {
+    scrollToBottom({ force: true })
   }
 
   function pause() {
@@ -294,7 +290,6 @@ export function useAutoScroll(options: UseAutoScrollOptions) {
     bottomInset,
     overflowAnchor,
     scrollToBottom,
-    forceScrollToBottom,
     resume,
     pause,
     handleScroll,

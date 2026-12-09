@@ -15,12 +15,11 @@ import AgentProviderModal, {
   type AgentProviderModalResult,
   type AgentProviderModalTarget,
 } from './AgentProviderModal.vue'
-import { useApiFetch } from '@/composables/useApiFetch'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import { useAgentStore } from '@/stores/agent'
-import { apiErrorText } from '@/utils/apiError'
 import { cloneCustomModel, normalizeAgentConfig } from '@/utils/agentConfig'
+import { formatContextTokens, testAgentConnection } from '@/utils/agentProviderHelpers'
 import {
   createDefaultAgentConfig,
   hasProviderCredential,
@@ -30,54 +29,31 @@ import {
   type AgentCustomEndpoint,
   type AgentModelCatalog,
   type AgentProviderCredential,
-  type AgentTestResponse,
 } from '@/types/agent'
 
 defineOptions({ name: 'AgentModelsSection' })
 
-const props = withDefaults(defineProps<{
-  mode?: 'service' | 'wizard'
-  modelValue?: AgentConfig
-}>(), {
-  mode: 'service',
-})
-
 const emit = defineEmits<{
-  'update:modelValue': [value: AgentConfig]
   changed: [value: AgentConfig]
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-const { getResult, postResult } = useApiFetch()
 const { toast } = useToast()
 const { confirm } = useConfirm()
-const agentStore = props.mode === 'service' ? useAgentStore() : null
+const agentStore = useAgentStore()
 
-const wizardLoading = ref(false)
 const loadError = ref('')
-const wizardCatalog = ref<AgentModelCatalog | null>(null)
-const wizardCatalogLoading = ref(false)
-const wizardCatalogError = ref('')
 
-const loading = computed(() =>
-  agentStore ? (agentStore.configLoading && !agentStore.configLoaded) : wizardLoading.value,
-)
-const catalog = computed<AgentModelCatalog | null>(() =>
-  agentStore ? agentStore.catalog : wizardCatalog.value,
-)
-const catalogLoading = computed(() =>
-  agentStore ? agentStore.catalogLoading : wizardCatalogLoading.value,
-)
-const catalogError = computed(() =>
-  agentStore ? agentStore.catalogError : wizardCatalogError.value,
-)
+const loading = computed(() => agentStore.configLoading && !agentStore.configLoaded)
+const catalog = computed<AgentModelCatalog | null>(() => agentStore.catalog)
+const catalogLoading = computed(() => agentStore.catalogLoading)
+const catalogError = computed(() => agentStore.catalogError)
 
 const expandedIds = ref<Set<string>>(new Set())
 
 const saving = ref(false)
 const testing = ref(false)
 const testingProviderId = ref('')
-const testResult = ref<{ ok: boolean; message: string } | null>(null)
 const groupTestResults = reactive<Record<string, { ok: boolean; short: string; message: string } | undefined>>({})
 
 const modalOpen = ref(false)
@@ -240,17 +216,6 @@ function expandGroup(groupId: string) {
   setExpanded(groupId, true)
 }
 
-function formatContextWindow(tokens?: number): string {
-  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return ''
-  if (tokens >= 1_000_000) {
-    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
-  }
-  if (tokens >= 1000) {
-    return `${Math.round(tokens / 1000)}k`
-  }
-  return String(Math.round(tokens))
-}
-
 function extractHost(url: string): string {
   if (!url) return ''
   try {
@@ -263,7 +228,7 @@ function extractHost(url: string): string {
 function modelFacts(m: ProviderModelRow): string[] {
   const facts: string[] = []
   if (m.name !== m.id) facts.push(m.id)
-  const cw = formatContextWindow(m.contextWindow)
+  const cw = formatContextTokens(m.contextWindow)
   if (cw) facts.push(cw)
   if (m.vision) facts.push(t('agent.config.cap_vision'))
   if (m.reasoning) facts.push(t('agent.config.cap_reasoning'))
@@ -282,40 +247,26 @@ function applyDraft(src?: Partial<AgentConfig> | null) {
   draft.queue_mode = next.queue_mode
   draft.auto_compaction = next.auto_compaction
   draft.ui = { ...next.ui }
-  draft.prompts = next.prompts
   draft.tools = next.tools
   ensureDefaultModel()
 }
 
-if (props.mode === 'wizard' && props.modelValue) {
-  applyDraft(props.modelValue)
-} else if (agentStore?.configLoaded) {
+if (agentStore.configLoaded) {
   applyDraft(agentStore.config)
 }
 
 watch(
-  () => props.modelValue,
+  () => agentStore.config,
   (val) => {
-    if (props.mode === 'wizard' && val) {
+    if (!saving.value) {
       applyDraft(val)
+      if (expandedIds.value.size === 0 && providerGroups.value.length === 1) {
+        expandGroup(providerGroups.value[0]!.id)
+      }
     }
   },
+  { deep: true },
 )
-
-if (agentStore) {
-  watch(
-    () => agentStore.config,
-    (val) => {
-      if (!saving.value) {
-        applyDraft(val)
-        if (expandedIds.value.size === 0 && providerGroups.value.length === 1) {
-          expandGroup(providerGroups.value[0]!.id)
-        }
-      }
-    },
-    { deep: true },
-  )
-}
 
 watch(
   () => catalog.value,
@@ -324,7 +275,7 @@ watch(
   },
 )
 
-// ── 提交载荷构建 & 向导同步 ─────────────────────────────────
+// ── 提交载荷构建 ────────────────────────────────────────────
 function buildSubmitPayload(): AgentConfig {
   const providers: Record<string, AgentProviderCredential> = {}
   for (const [pid, cred] of Object.entries(draft.providers)) {
@@ -365,19 +316,6 @@ function buildSubmitPayload(): AgentConfig {
     if (!shouldInclude) continue
     entry.base_url = baseUrlTrimmed
     entry.disabled_models = disabledModels
-    if (props.mode === 'wizard') {
-      if (cred.api_key_set && !keyTrimmed) {
-        entry.api_key_set = true
-        entry.api_key_masked = cred.api_key_masked
-      }
-      if (cred.service_account_set && !hasSaInput) {
-        entry.service_account_set = true
-        entry.service_account_project = cred.service_account_project
-      }
-      if (hasExtraSecrets && cred.extra_secret_set) {
-        entry.extra_secret_set = { ...cred.extra_secret_set }
-      }
-    }
     providers[pid] = entry
   }
 
@@ -397,9 +335,6 @@ function buildSubmitPayload(): AgentConfig {
       }
       if (keyTrimmed) {
         cleaned.api_key = keyTrimmed
-      } else if (props.mode === 'wizard' && ep.api_key_set) {
-        cleaned.api_key_set = true
-        cleaned.api_key_masked = ep.api_key_masked
       }
       return cleaned
     })
@@ -415,29 +350,14 @@ function buildSubmitPayload(): AgentConfig {
     queue_mode: draft.queue_mode,
     auto_compaction: draft.auto_compaction,
     ui: { ...draft.ui },
-    prompts: {
-      native: draft.prompts?.native ?? '',
-      bash: draft.prompts?.bash ?? '',
-    },
     tools: {
-      native: { ...(draft.tools?.native ?? {}) },
       bash: { ...(draft.tools?.bash ?? {}) },
     },
   }
 }
 
-function syncWizardModel() {
-  if (props.mode === 'wizard') {
-    emit('update:modelValue', buildSubmitPayload())
-  }
-}
-
 async function persistConfig(opts?: { silentSuccess?: boolean; rollbackSnapshot?: AgentConfig }): Promise<boolean> {
   ensureDefaultModel()
-  if (props.mode === 'wizard' || !agentStore) {
-    syncWizardModel()
-    return true
-  }
   saving.value = true
   try {
     const fullPayload = buildSubmitPayload()
@@ -561,7 +481,6 @@ async function setDefaultModel(providerId: string, modelId: string) {
   const snapshot = normalizeAgentConfig(draft)
   draft.default_provider = providerId
   draft.default_model = modelId
-  testResult.value = null
   await persistConfig({ silentSuccess: true, rollbackSnapshot: snapshot })
 }
 
@@ -589,33 +508,14 @@ async function removeProvider(group: ProviderGroup) {
 
 // ── 目录 / 配置 / 测试连接 ─────────────────────────────────
 async function loadCatalog(refresh = false): Promise<AgentModelCatalog | null> {
-  if (agentStore) {
-    const data = await agentStore.loadCatalog({ refresh })
-    if (!data) return null
-    ensureDefaultModel()
-    if (refresh) toast(t('agent.config.refresh_catalog_done'), 'success')
-    return data
-  }
-  wizardCatalogLoading.value = true
-  wizardCatalogError.value = ''
-  try {
-    const url = refresh ? '/api/agent/models?refresh=1' : '/api/agent/models'
-    const res = await getResult<AgentModelCatalog>(url, { silent: true })
-    if (!res.ok || !res.data) {
-      wizardCatalogError.value = res.error || `HTTP ${res.status}`
-      return null
-    }
-    wizardCatalog.value = res.data
-    ensureDefaultModel()
-    if (refresh) toast(t('agent.config.refresh_catalog_done'), 'success')
-    return res.data
-  } finally {
-    wizardCatalogLoading.value = false
-  }
+  const data = await agentStore.loadCatalog({ refresh })
+  if (!data) return null
+  ensureDefaultModel()
+  if (refresh) toast(t('agent.config.refresh_catalog_done'), 'success')
+  return data
 }
 
 async function loadConfig(): Promise<AgentConfig | null> {
-  if (props.mode === 'wizard' || !agentStore) return draft
   loadError.value = ''
   const data = await agentStore.loadConfig()
   if (!data) {
@@ -630,21 +530,17 @@ async function loadConfig(): Promise<AgentConfig | null> {
 }
 
 async function loadAll() {
-  if (agentStore) {
-    const tasks: Promise<unknown>[] = []
-    if (agentStore.configLoaded) {
-      applyDraft(agentStore.config)
-    } else if (!agentStore.configLoading) {
-      tasks.push(loadConfig())
-    }
-    if (!agentStore.catalog && !agentStore.catalogLoading) {
-      tasks.push(loadCatalog(false))
-    }
-    if (tasks.length) {
-      await Promise.all(tasks)
-    }
-  } else {
-    await loadCatalog(false)
+  const tasks: Promise<unknown>[] = []
+  if (agentStore.configLoaded) {
+    applyDraft(agentStore.config)
+  } else if (!agentStore.configLoading) {
+    tasks.push(loadConfig())
+  }
+  if (!agentStore.catalog && !agentStore.catalogLoading) {
+    tasks.push(loadCatalog(false))
+  }
+  if (tasks.length) {
+    await Promise.all(tasks)
   }
   if (expandedIds.value.size === 0 && providerGroups.value.length === 1) {
     expandGroup(providerGroups.value[0]!.id)
@@ -669,7 +565,6 @@ async function testConnection(targetProvider?: string, targetModel?: string): Pr
 
   if (!provider || !model) {
     const msg = t('agent.config.test_need_model')
-    testResult.value = { ok: false, message: msg }
     if (provider) groupTestResults[provider] = { ok: false, short: t('agent.config.test_failed_short'), message: msg }
     toast(msg, 'warning')
     return false
@@ -677,7 +572,6 @@ async function testConnection(targetProvider?: string, targetModel?: string): Pr
 
   testing.value = true
   testingProviderId.value = provider
-  testResult.value = null
   delete groupTestResults[provider]
   try {
     const customEp = draft.custom_endpoints.find(ep => ep.id === provider)
@@ -704,19 +598,15 @@ async function testConnection(targetProvider?: string, targetModel?: string): Pr
       }
     }
 
-    const res = await postResult<AgentTestResponse, AgentTestResponse>('/api/agent/test', body, { silent: true })
-    if (res.ok && res.data?.ok) {
-      const ms = res.data.latency_ms ?? 0
-      const reply = res.data.reply ? ` — ${res.data.reply}` : ''
-      const message = `${t('agent.config.test_success', { ms })}${reply}`
-      testResult.value = { ok: true, message }
-      groupTestResults[provider] = { ok: true, short: `${ms}ms`, message }
-      toast(t('agent.config.test_success', { ms }), 'success')
+    const result = await testAgentConnection(body)
+    if (result.ok) {
+      const reply = result.reply ? ` — ${result.reply}` : ''
+      const message = `${t('agent.config.test_success', { ms: result.latencyMs })}${reply}`
+      groupTestResults[provider] = { ok: true, short: `${result.latencyMs}ms`, message }
+      toast(t('agent.config.test_success', { ms: result.latencyMs }), 'success')
       return true
     }
-    const errMsg = apiErrorText(res.errorData ?? res.data, res.error || `HTTP ${res.status}`)
-    const message = t('agent.config.test_failed', { error: errMsg })
-    testResult.value = { ok: false, message }
+    const message = t('agent.config.test_failed', { error: result.error })
     groupTestResults[provider] = { ok: false, short: t('agent.config.test_failed_short'), message }
     toast(message, 'error')
     return false
@@ -731,31 +621,13 @@ onMounted(() => {
 })
 
 defineExpose({
-  draft,
-  catalog,
-  testing,
-  testResult,
-  saving,
-  providerGroups,
-  effectiveDefault,
   openAddModal,
-  loadAll,
-  loadCatalog,
-  loadConfig,
-  testConnection,
-  persistConfig,
-  buildSubmitPayload,
-  applyModalResult,
-  toggleModelEnabled,
-  setDefaultModel,
-  removeProvider,
-  ensureDefaultModel,
 })
 </script>
 
 <template>
   <div class="agent-models">
-    <SectionHeader icon="psychology" :flush="mode === 'wizard'">
+    <SectionHeader icon="psychology">
       {{ t('agent.service.models.title') }}
       <span v-if="providerGroups.length" class="agent-models__count">{{ providerGroups.length }}</span>
       <template #actions>

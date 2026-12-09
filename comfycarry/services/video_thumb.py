@@ -26,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from ..config import COMFYUI_DIR, WORKSPACE_ROOT, get_comfyui_output_dir
+from ..config import COMFYUI_DIR, get_agent_attachments_dir, get_comfyui_output_dir
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,7 @@ def _resolve_local_path(filename: str, subfolder: str, img_type: str) -> Path | 
     if img_type == "output":
         base_dir = get_comfyui_output_dir()
     elif img_type == "attachment":
-        base_dir = WORKSPACE_ROOT / ".Pi_Agent" / "attachments"
+        base_dir = get_agent_attachments_dir()
     else:
         base_dir = Path(COMFYUI_DIR) / img_type
     candidate = base_dir / subfolder / filename

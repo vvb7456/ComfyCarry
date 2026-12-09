@@ -2,7 +2,6 @@ import type { IconName } from '@/config/icon-codepoints'
 import type { AgentImageAttachment } from '@/types/agent'
 
 export const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp', 'image/gif'])
-export const MAX_IMAGE_BYTES = 50 * 1024 * 1024
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|bmp|gif)$/i
@@ -144,37 +143,6 @@ export function fileToPendingUpload(file: File): AgentImageAttachment {
     file,
     ...(previewUrl ? { preview_url: previewUrl } : {}),
   }
-}
-
-export function fileToAttachment(file: File): Promise<AgentImageAttachment> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : ''
-      if (!dataUrl) {
-        reject(new Error('Failed to read image'))
-        return
-      }
-      const marker = ';base64,'
-      const markerIdx = dataUrl.indexOf(marker)
-      const mime = dataUrl.startsWith('data:') && markerIdx > 5
-        ? dataUrl.slice(5, markerIdx)
-        : (file.type || 'image/png')
-      const base64 = markerIdx >= 0 ? dataUrl.slice(markerIdx + marker.length) : dataUrl
-      // 预览改用轻量 ObjectURL，避免在 data 与 preview_url 中存双份大体积 base64
-      const previewUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-        ? URL.createObjectURL(file)
-        : undefined
-      resolve({
-        data: base64,
-        mime_type: mime,
-        name: file.name || 'image.png',
-        ...(previewUrl ? { preview_url: previewUrl } : {}),
-      })
-    }
-    reader.onerror = () => reject(reader.error ?? new Error('Failed to read image'))
-    reader.readAsDataURL(file)
-  })
 }
 
 export function toEpochMs(ts: number | string | undefined | null): number {

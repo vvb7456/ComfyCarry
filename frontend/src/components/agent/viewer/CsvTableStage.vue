@@ -21,8 +21,7 @@ const emit = defineEmits<{
   info: [payload: { rows: number; columns: number }]
 }>()
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 const { toast } = useToast()
 
 const parsed = computed(() => parseDelimited(props.text, props.delimiter, MAX_ROWS))
@@ -44,7 +43,7 @@ const bodyRows = computed(() => parsed.value.rows.slice(1))
 async function copyCell(value: string): Promise<void> {
   const ok = await copyTextToClipboard(value)
   if (ok) {
-    toast(isZh.value ? '已复制单元格内容' : 'Copied cell', 'success')
+    toast(t('agent.viewer.copied_cell'), 'success')
   }
 }
 </script>
@@ -52,7 +51,7 @@ async function copyCell(value: string): Promise<void> {
 <template>
   <div class="csv-stage" data-scrollable>
     <div v-if="parsed.columns === 0" class="csv-empty">
-      {{ isZh ? '空表格文件' : 'Empty table' }}
+      {{ t('agent.viewer.empty_table') }}
     </div>
 
     <template v-else>
@@ -66,8 +65,8 @@ async function copyCell(value: string): Promise<void> {
                 <button
                   type="button"
                   class="csv-cell-copy"
-                  :title="isZh ? '复制单元格' : 'Copy cell'"
-                  :aria-label="isZh ? '复制单元格' : 'Copy cell'"
+                  :title="t('agent.viewer.copy_cell')"
+                  :aria-label="t('agent.viewer.copy_cell')"
                   @click="copyCell(col)"
                 >
                   <MsIcon name="content_copy" size="xxs" />
@@ -86,8 +85,8 @@ async function copyCell(value: string): Promise<void> {
                 <button
                   type="button"
                   class="csv-cell-copy"
-                  :title="isZh ? '复制单元格' : 'Copy cell'"
-                  :aria-label="isZh ? '复制单元格' : 'Copy cell'"
+                  :title="t('agent.viewer.copy_cell')"
+                  :aria-label="t('agent.viewer.copy_cell')"
                   @click="copyCell(row[colIdx] ?? '')"
                 >
                   <MsIcon name="content_copy" size="xxs" />
@@ -102,9 +101,10 @@ async function copyCell(value: string): Promise<void> {
         <MsIcon name="info" size="xs" color="var(--blue)" />
         <span>
           {{
-            isZh
-              ? `表格数据较多，仅展示前 ${Math.max(0, parsed.rows.length - 1).toLocaleString()} 行（共 ${Math.max(0, parsed.total - 1).toLocaleString()} 行），可切换源码或下载查看完整文件。`
-              : `Showing first ${Math.max(0, parsed.rows.length - 1).toLocaleString()} of ${Math.max(0, parsed.total - 1).toLocaleString()} rows. Switch to Source or Download to view all.`
+            t('agent.viewer.table_truncated', {
+              shown: Math.max(0, parsed.rows.length - 1).toLocaleString(),
+              total: Math.max(0, parsed.total - 1).toLocaleString(),
+            })
           }}
         </span>
       </div>

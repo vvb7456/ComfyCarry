@@ -65,7 +65,7 @@ const hasMain = computed(() => !!slots.default)
 .page-header-row:not(.page-header-row--static) {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: var(--z-sticky);
   background: var(--bg-ambient);
   background-attachment: fixed;
   margin-top: calc(-1 * var(--page-body-pt));

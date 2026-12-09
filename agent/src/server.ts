@@ -21,7 +21,8 @@ import type {
   AgentThinkingLevel,
   CustomEndpointApi,
   FetchCustomModelsRequest,
-  RunRequestBody,
+  NavigateTreeAction,
+  SubmitMessageBody,
 } from "./types.js";
 
 declare const __PI_VERSION__: string | undefined;
@@ -39,6 +40,10 @@ const serverLog = getAgentLogger("server");
 const httpLog = getAgentLogger("http");
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  if (res.headersSent) {
+    if (!res.writableEnded && !res.destroyed) res.end();
+    return;
+  }
   if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(status, {
@@ -229,7 +234,7 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
 
       // === Sessions list / create ===
       if (method === "GET" && pathname === "/sessions") {
-        const sessions = store.listSessions((id) => runManager.isSessionRunning(id));
+        const sessions = store.listSessions((id) => runManager.getSessionStatus(id));
         sendJson(res, 200, { sessions });
         return;
       }
@@ -254,7 +259,8 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
       if (sessionMatch) {
         const [sessionId] = sessionMatch;
         if (method === "GET") {
-          const detail = runManager.getSessionDetail(sessionId);
+          const connId = (url.searchParams.get("conn_id") || "").trim() || undefined;
+          const detail = runManager.getSessionDetail(sessionId, connId);
           if (!detail) {
             sendJson(res, 404, { ok: false, error: "会话不存在" });
             return;
@@ -285,23 +291,17 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
             (restBody.model !== undefined && nextModel !== existing.model);
 
           let resolvedThinking: AgentThinkingLevel | undefined;
-          if (rawThinking === "" || rawThinking === "auto") {
+          if (rawThinking !== undefined || modelChanged) {
             const targetModel = catalog.resolveDefaultModelMeta(nextProvider, nextModel);
-            resolvedThinking = getDefaultThinkingLevel(targetModel);
-          } else if (rawThinking !== undefined) {
-            const targetModel = catalog.resolveDefaultModelMeta(nextProvider, nextModel);
-            resolvedThinking = resolveEffectiveThinkingLevel({
-              requested: rawThinking,
-              configDefault: catalog.getConfig().default_thinking,
-              model: targetModel,
-            });
-          } else if (modelChanged) {
-            const targetModel = catalog.resolveDefaultModelMeta(nextProvider, nextModel);
-            resolvedThinking = resolveEffectiveThinkingLevel({
-              requested: undefined,
-              configDefault: catalog.getConfig().default_thinking,
-              model: targetModel,
-            });
+            if (rawThinking === "" || rawThinking === "auto") {
+              resolvedThinking = getDefaultThinkingLevel(targetModel);
+            } else {
+              resolvedThinking = resolveEffectiveThinkingLevel({
+                requested: rawThinking,
+                configDefault: catalog.getConfig().default_thinking,
+                model: targetModel,
+              });
+            }
           }
           const hasCustomTitle = typeof restBody.title === "string" && restBody.title.trim().length > 0;
           const updated = store.updateMeta(sessionId, {
@@ -349,36 +349,53 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
       const navMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/navigate$/);
       if (navMatch && method === "POST") {
         const [sessionId] = navMatch;
-        const body = await readJsonBody<{ target_id?: string; abort_running?: boolean; exact?: boolean }>(req);
+        const body = await readJsonBody<{
+          target_id?: string;
+          abort_running?: boolean;
+          action?: NavigateTreeAction;
+        }>(req);
         if (!body.target_id) {
           sendJson(res, 400, { ok: false, error: "缺少 target_id" });
           return;
         }
+        const action: NavigateTreeAction = body.action === "edit_user" ? "edit_user" : "switch_branch";
         const navRes = await runManager.navigateTree(
           sessionId,
           body.target_id,
           body.abort_running !== false,
-          Boolean(body.exact)
+          action
         );
         if (!navRes.ok) {
-          sendJson(res, navRes.status, { ok: false, error: navRes.error });
+          sendJson(res, navRes.status, {
+            ok: false,
+            ...(navRes.code ? { code: navRes.code } : {}),
+            error: navRes.error,
+          });
           return;
         }
         sendJson(res, 200, navRes);
         return;
       }
 
-      // === Manual context compaction ===
+      // === Manual context compaction (async) ===
       const compactMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/compact$/);
       if (compactMatch && method === "POST") {
         const [sessionId] = compactMatch;
         const body = await readJsonBody<{ custom_instructions?: string }>(req);
         const compactRes = await runManager.compactSession(sessionId, body.custom_instructions);
         if (!compactRes.ok) {
-          sendJson(res, compactRes.status, { ok: false, error: compactRes.error });
+          sendJson(res, compactRes.status, {
+            ok: false,
+            ...(compactRes.code ? { code: compactRes.code } : {}),
+            error: compactRes.error,
+          });
           return;
         }
-        sendJson(res, 200, compactRes);
+        sendJson(res, compactRes.status, {
+          ok: true,
+          session_id: compactRes.session_id,
+          status: compactRes.session_status,
+        });
         return;
       }
 
@@ -391,7 +408,7 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
           sendJson(res, clearRes.status, { ok: false, error: clearRes.error });
           return;
         }
-        sendJson(res, 200, { ok: true });
+        sendJson(res, 200, { ok: true, queued: clearRes.queued });
         return;
       }
 
@@ -404,7 +421,7 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
           sendJson(res, removeRes.status, { ok: false, error: removeRes.error });
           return;
         }
-        sendJson(res, 200, { ok: true, removed: removeRes.removed });
+        sendJson(res, 200, { ok: true, removed: removeRes.removed, queued: removeRes.queued });
         return;
       }
 
@@ -416,7 +433,7 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
           sendJson(res, promoteRes.status, { ok: false, error: promoteRes.error });
           return;
         }
-        sendJson(res, 200, { ok: true });
+        sendJson(res, 200, { ok: true, queued: promoteRes.queued });
         return;
       }
 
@@ -451,70 +468,80 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
         const [taskId] = taskCancelMatch;
         const cancelRes = await runManager.cancelBackgroundTask(taskId);
         if (!cancelRes.ok) {
-          sendJson(res, 404, { ok: false, error: cancelRes.error || "取消后台任务失败" });
+          sendJson(res, cancelRes.status || 502, { ok: false, error: cancelRes.error || "取消后台任务失败" });
           return;
         }
         sendJson(res, 200, { ok: true, task: cancelRes.task });
         return;
       }
 
-      // === Start run (SSE) ===
-      const runsMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/runs$/);
-      if (runsMatch && method === "POST") {
-        const [sessionId] = runsMatch;
-        const body = await readJsonBody<RunRequestBody>(req);
-        const started = await runManager.startRun(sessionId, body, res);
-        if (!started.handled) {
-          sendJson(res, started.status || 400, { ok: false, error: started.error || "启动运行失败" });
-        }
-        return;
-      }
-
-      // === Global lightweight SSE (background task finishes & session wakeups) ===
+      // === Unified persistent SSE event stream ===
       if (pathname === "/events" && method === "GET") {
-        runManager.subscribeGlobalEvents(res);
+        runManager.subscribeEventsStream(res);
         return;
       }
 
-      // === Reconnect SSE event stream ===
-      const eventsMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/events$/);
-      if (eventsMatch && method === "GET") {
-        const [sessionId] = eventsMatch;
-        const afterSeq = Math.max(0, Number(url.searchParams.get("after_seq") || "0") || 0);
-        const subRes = runManager.subscribeEvents(sessionId, afterSeq, res);
-        if (!subRes.handled) {
-          sendJson(res, subRes.status || 404, {
+      // === Unified submit message (start run / queue steer or followUp / retry) ===
+      const messagesMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/messages$/);
+      if (messagesMatch && method === "POST") {
+        const [sessionId] = messagesMatch;
+        const body = await readJsonBody<SubmitMessageBody>(req);
+        const submitRes = await runManager.submitMessage(sessionId, body);
+        if (!submitRes.ok) {
+          sendJson(res, submitRes.status, {
             ok: false,
-            ...(subRes.code ? { code: subRes.code } : {}),
-            error: subRes.error,
+            ...(submitRes.code ? { code: submitRes.code } : {}),
+            error: submitRes.error || "提交消息失败",
           });
+          return;
         }
+        sendJson(res, submitRes.status, {
+          ok: true,
+          status: submitRes.result_status,
+          ...(submitRes.behavior ? { behavior: submitRes.behavior } : {}),
+          ...(submitRes.run_id ? { run_id: submitRes.run_id } : {}),
+          session_id: submitRes.session_id || sessionId,
+          ...(submitRes.queued ? { queued: submitRes.queued } : {}),
+        });
         return;
       }
 
-      // === Steer / Follow-up ===
-      const steerMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/steer$/);
-      if (steerMatch && method === "POST") {
-        const [sessionId] = steerMatch;
-        const body = await readJsonBody<{
-          text?: string;
-          images?: RunRequestBody["images"];
-          attachments?: RunRequestBody["attachments"];
-          turn_context?: RunRequestBody["turn_context"];
-          behavior?: "steer" | "followUp";
-        }>(req);
-        const steerRes = await runManager.steer(sessionId, body);
-        const { status: steerStatus, ...steerBody } = steerRes;
-        sendJson(res, steerStatus, steerBody);
+      // === Attach active session ownership onto the unified SSE connection ===
+      const attachMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/attach$/);
+      if (attachMatch && method === "POST") {
+        const [sessionId] = attachMatch;
+        const body = await readJsonBody<{ conn_id?: string; after_seq?: number }>(req);
+        const afterSeq = Math.max(0, Number(body.after_seq || 0) || 0);
+        const attachRes = runManager.attachSession(sessionId, body.conn_id || "", afterSeq);
+        if (!attachRes.ok) {
+          sendJson(res, attachRes.status, {
+            ok: false,
+            ...(attachRes.code ? { code: attachRes.code } : {}),
+            error: attachRes.error || "认领会话失败",
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          status: attachRes.session_status,
+          attached: Boolean(attachRes.attached),
+          ...(attachRes.run_id ? { run_id: attachRes.run_id } : {}),
+          last_seq: attachRes.last_seq ?? 0,
+          ...(attachRes.resync_required ? { resync_required: true } : {}),
+        });
         return;
       }
 
-      // === Abort run ===
+      // === Abort run / compaction ===
       const abortMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/abort$/);
       if (abortMatch && method === "POST") {
         const [sessionId] = abortMatch;
         const abortRes = await runManager.abort(sessionId);
-        sendJson(res, 200, abortRes);
+        if (!abortRes.ok) {
+          sendJson(res, abortRes.status, { ok: false, error: abortRes.error || "停止失败" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, aborted: abortRes.aborted });
         return;
       }
 

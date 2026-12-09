@@ -4,9 +4,10 @@ import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useAgentStore } from '@/stores/agent'
+import { useAgentSessionList } from '@/composables/agent/useAgentSessionList'
 import { useAgentShellLayout } from '@/composables/agent/useAgentShellLayout'
 import type { AgentSessionSummary } from '@/types/agent'
-import { formatShortTime, toEpochMs } from './agentImageUtils'
+import { isImeEvent } from '@/utils/agentInput'
 
 defineOptions({ name: 'AgentSessionSidebar' })
 
@@ -29,8 +30,9 @@ const emit = defineEmits<{
   headerDblclick: [event: MouseEvent]
 }>()
 
-const { t, locale } = useI18n({ useScope: 'global' })
+const { t } = useI18n({ useScope: 'global' })
 const agentStore = useAgentStore()
+const { sortedSessions, isRunning, displayTitle, formatSessionTime: formatTime } = useAgentSessionList()
 const shellLayout = useAgentShellLayout()
 
 const resolvedMode = computed<'squeeze' | 'drawer'>(() =>
@@ -44,28 +46,6 @@ const editingTitle = ref('')
 const renameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
 const confirmDeleteId = ref<string | null>(null)
 const deletingId = ref<string | null>(null)
-
-const sortedSessions = computed(() =>
-  [...agentStore.sessions].sort(
-    (a, b) => toEpochMs(b.updated_at || b.created_at) - toEpochMs(a.updated_at || a.created_at),
-  ),
-)
-
-function isRunning(session: AgentSessionSummary): boolean {
-  return agentStore.runningSessionIds.has(session.id) || Boolean(session.running)
-}
-
-function displayTitle(session: AgentSessionSummary): string {
-  return session.title?.trim() || t('agent.sessions.untitled')
-}
-
-function formatTime(session: AgentSessionSummary): string {
-  return formatShortTime(
-    session.updated_at || session.created_at,
-    locale.value,
-    t('agent.sessions.created_just_now'),
-  )
-}
 
 function handleClose() {
   emit('close')
@@ -104,7 +84,7 @@ function cancelRename() {
 }
 
 function onRenameKeydown(event: KeyboardEvent, session: AgentSessionSummary) {
-  if (event.isComposing || event.keyCode === 229) return
+  if (isImeEvent(event)) return
   if (event.key === 'Enter') {
     event.preventDefault()
     event.stopPropagation()

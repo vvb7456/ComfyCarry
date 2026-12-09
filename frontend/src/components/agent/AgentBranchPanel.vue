@@ -197,7 +197,8 @@ async function checkoutNode(node: AgentTreeNode) {
   if (node.id === agentStore.leafId && node.role !== 'user') return
   navigatingId.value = node.id
   try {
-    const res = await agentStore.navigateTree(node.id)
+    const action = node.role === 'user' ? 'edit_user' : 'switch_branch'
+    const res = await agentStore.navigateTree(node.id, undefined, { action })
     if (res.ok) {
       if (res.editorText !== undefined || (res.editorImages && res.editorImages.length > 0)) {
         emit('restoreInput', { text: res.editorText ?? '', images: res.editorImages })
@@ -212,12 +213,13 @@ async function checkoutNode(node: AgentTreeNode) {
 
 watch(
   () => [props.active, agentStore.activeSessionId] as const,
-  async ([isActive, sessionId]) => {
-    if (isActive && sessionId) {
-      await scrollToCurrentLeaf()
+  async ([isActive, sessionId], prev) => {
+    if (!isActive || !sessionId) return
+    const newlyOpened = !prev || !prev[0]
+    if (newlyOpened) {
       await agentStore.loadTree()
-      await scrollToCurrentLeaf()
     }
+    await scrollToCurrentLeaf()
   },
   { immediate: true },
 )
@@ -588,26 +590,5 @@ watch(
 
 .is-spin {
   animation: spin 1s linear infinite;
-}
-
-.popover-fade-enter-active,
-.popover-fade-leave-active {
-  transition: opacity .15s ease;
-}
-
-.popover-fade-enter-active .branch-popover,
-.popover-fade-leave-active .branch-popover {
-  transition: opacity .15s ease, transform .16s cubic-bezier(.22, 1, .36, 1);
-}
-
-.popover-fade-enter-from,
-.popover-fade-leave-to {
-  opacity: 0;
-}
-
-.popover-fade-enter-from .branch-popover,
-.popover-fade-leave-to .branch-popover {
-  opacity: 0;
-  transform: translateY(-4px) scale(0.98);
 }
 </style>

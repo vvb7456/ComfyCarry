@@ -6,7 +6,7 @@ import type {
   DetectedImageType, SetupStateEnvVars,
 } from '@/types/wizard'
 import { resetRcloneState } from './wizardRcloneState'
-import { resetWizardLlm } from './useWizardLlm'
+import { resetWizardAgent } from './useWizardAgent'
 import { errorMessage } from '@/utils/errorMessage'
 import { normalizeAgentConfig } from '@/utils/agentConfig'
 import type { ExportedConfig } from '@/types/config-export'
@@ -49,7 +49,7 @@ function resetWizardConfig(target: WizardConfig) {
   delete target._imported_history
   delete target._rclone_display_method
   delete target.ssh_pw_follow
-  resetWizardLlm()
+  resetWizardAgent()
   Object.assign(target, createDefaultConfig())
 }
 

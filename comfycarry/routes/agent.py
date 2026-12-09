@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 bp = Blueprint("agent", __name__)
 _err = partial(api_err, "agent")
 
-VALID_MODES = ("default", "bash")
+VALID_MODES = ("native", "bash")
 VALID_QUEUE_MODES = frozenset({"steer", "followUp"})
 VALID_UI_SEND_KEYS = frozenset({"enter", "ctrl_enter"})
 VALID_UI_WINDOW_SIZES = frozenset({"compact", "standard", "wide"})
@@ -84,13 +84,12 @@ DEFAULT_AGENT_CONFIG: dict = {
     "default_provider": "",
     "default_model": "",
     "default_thinking": "auto",
-    "default_mode": "default",
+    "default_mode": "native",
     "bash_confirm": True,
     "queue_mode": "steer",
     "auto_compaction": True,
     "ui": deepcopy(DEFAULT_AGENT_UI),
-    "prompts": {"native": "", "bash": ""},
-    "tools": {"native": {}, "bash": {}},
+    "tools": {"bash": {}},
     "configured": False,
 }
 
@@ -171,46 +170,71 @@ def _normalize_model_id_list(raw_models) -> list[str]:
     return out
 
 
-def _normalize_mode(raw, *, fallback: str | None = "default") -> str | None:
+def _normalize_mode(raw, *, fallback: str | None = "native") -> str | None:
     if not isinstance(raw, str):
         return fallback
     mode = raw.strip()
-    if mode == "native":
-        return "default"
-    if mode == "full":
-        return "bash"
     return mode if mode in VALID_MODES else fallback
+
+
+_UI_ENUM_FIELDS = (
+    ("send_key", VALID_UI_SEND_KEYS),
+    ("window_size", VALID_UI_WINDOW_SIZES),
+    ("font_size", VALID_UI_FONT_SIZES),
+)
+_UI_BOOL_FIELDS = ("sound_enabled", "notify_enabled")
 
 
 def _normalize_ui(raw) -> dict:
     out = deepcopy(DEFAULT_AGENT_UI)
     if not isinstance(raw, dict):
         return out
-    send_key = raw.get("send_key")
-    if isinstance(send_key, str) and send_key.strip() in VALID_UI_SEND_KEYS:
-        out["send_key"] = send_key.strip()
-    for bool_key in ("sound_enabled", "notify_enabled"):
+    for key, valid_values in _UI_ENUM_FIELDS:
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip() in valid_values:
+            out[key] = val.strip()
+    for bool_key in _UI_BOOL_FIELDS:
         val = raw.get(bool_key)
         if isinstance(val, bool):
             out[bool_key] = val
-    window_size = raw.get("window_size")
-    if isinstance(window_size, str) and window_size.strip() in VALID_UI_WINDOW_SIZES:
-        out["window_size"] = window_size.strip()
-    font_size = raw.get("font_size")
-    if isinstance(font_size, str) and font_size.strip() in VALID_UI_FONT_SIZES:
-        out["font_size"] = font_size.strip()
     return out
 
 
-def _normalize_prompts(raw) -> dict[str, str]:
-    out = {"native": "", "bash": ""}
-    if not isinstance(raw, dict):
-        return out
-    for mode in ("native", "bash"):
-        val = raw.get(mode)
-        if isinstance(val, str) and val.strip():
-            out[mode] = val
-    return out
+def _merge_ui_config(raw_ui, existing_ui) -> dict:
+    if not isinstance(raw_ui, dict):
+        raise AgentConfigError("invalid_config")
+    next_ui = _normalize_ui(existing_ui)
+    for key, valid_values in _UI_ENUM_FIELDS:
+        if key in raw_ui and raw_ui[key] is not None:
+            val = raw_ui[key]
+            if not isinstance(val, str) or val.strip() not in valid_values:
+                raise AgentConfigError("invalid_config")
+            next_ui[key] = val.strip()
+    for bool_key in _UI_BOOL_FIELDS:
+        if bool_key in raw_ui and raw_ui[bool_key] is not None:
+            if not isinstance(raw_ui[bool_key], bool):
+                raise AgentConfigError("invalid_config")
+            next_ui[bool_key] = raw_ui[bool_key]
+    return next_ui
+
+
+def _merge_optional_str_field(
+    target: dict,
+    incoming: dict,
+    prev: dict,
+    key: str,
+    *,
+    validator=None,
+) -> None:
+    """字段缺失或为 None 时保留 prev 旧值；传入非空值时更新，传入空串时清空。"""
+    if key not in incoming or incoming[key] is None:
+        prev_val = prev.get(key, "")
+        if prev_val:
+            target[key] = prev_val
+        return
+    new_val = validator(incoming[key]) if validator else str(incoming[key]).strip()
+    if new_val:
+        target[key] = new_val
 
 
 def _normalize_tool_overrides(raw) -> dict[str, bool]:
@@ -226,7 +250,7 @@ def _normalize_tool_overrides(raw) -> dict[str, bool]:
 
 
 def _normalize_tools(raw) -> dict[str, dict[str, bool]]:
-    out: dict[str, dict[str, bool]] = {"native": {}, "bash": {}}
+    out: dict[str, dict[str, bool]] = {"bash": {}}
     if not isinstance(raw, dict):
         return out
     out["bash"] = _normalize_tool_overrides(raw.get("bash"))
@@ -526,7 +550,6 @@ def _normalize_stored_config(raw) -> dict:
     if isinstance(raw_auto_compaction, bool):
         base["auto_compaction"] = raw_auto_compaction
     base["ui"] = _normalize_ui(raw.get("ui"))
-    base["prompts"] = _normalize_prompts(raw.get("prompts"))
     base["tools"] = _normalize_tools(raw.get("tools"))
 
     _converge_default_model(base)
@@ -569,7 +592,6 @@ def _mask_config(config: dict) -> dict:
         masked_endpoints.append(ep)
     masked["custom_endpoints"] = masked_endpoints
     masked["ui"] = _normalize_ui(masked.get("ui"))
-    masked["prompts"] = _normalize_prompts(masked.get("prompts"))
     masked["tools"] = _normalize_tools(masked.get("tools"))
     masked["configured"] = is_agent_configured(config)
     return masked
@@ -615,31 +637,7 @@ def save_agent_config(payload: dict, *, notify: bool = True, replace: bool = Fal
             merged["auto_compaction"] = payload["auto_compaction"]
 
         if "ui" in payload and payload["ui"] is not None:
-            raw_ui = payload["ui"]
-            if not isinstance(raw_ui, dict):
-                raise AgentConfigError("invalid_config")
-            next_ui = _normalize_ui(existing.get("ui"))
-            if "send_key" in raw_ui and raw_ui["send_key"] is not None:
-                val = raw_ui["send_key"]
-                if not isinstance(val, str) or val.strip() not in VALID_UI_SEND_KEYS:
-                    raise AgentConfigError("invalid_config")
-                next_ui["send_key"] = val.strip()
-            for bool_key in ("sound_enabled", "notify_enabled"):
-                if bool_key in raw_ui and raw_ui[bool_key] is not None:
-                    if not isinstance(raw_ui[bool_key], bool):
-                        raise AgentConfigError("invalid_config")
-                    next_ui[bool_key] = raw_ui[bool_key]
-            if "window_size" in raw_ui and raw_ui["window_size"] is not None:
-                val = raw_ui["window_size"]
-                if not isinstance(val, str) or val.strip() not in VALID_UI_WINDOW_SIZES:
-                    raise AgentConfigError("invalid_config")
-                next_ui["window_size"] = val.strip()
-            if "font_size" in raw_ui and raw_ui["font_size"] is not None:
-                val = raw_ui["font_size"]
-                if not isinstance(val, str) or val.strip() not in VALID_UI_FONT_SIZES:
-                    raise AgentConfigError("invalid_config")
-                next_ui["font_size"] = val.strip()
-            merged["ui"] = next_ui
+            merged["ui"] = _merge_ui_config(payload["ui"], existing.get("ui"))
 
         if "default_thinking" in payload and payload["default_thinking"] is not None:
             thinking = str(payload["default_thinking"]).strip()
@@ -668,32 +666,15 @@ def save_agent_config(payload: dict, *, notify: bool = True, replace: bool = Fal
                 prev_entry = prev_providers.get(pid_str) or {}
                 item: dict = {}
 
-                if "api_key" not in entry or entry["api_key"] is None:
-                    prev_key = prev_entry.get("api_key", "")
-                    if prev_key:
-                        item["api_key"] = prev_key
-                else:
-                    new_key = str(entry["api_key"]).strip()
-                    if new_key:
-                        item["api_key"] = new_key
-
-                if "base_url" not in entry or entry["base_url"] is None:
-                    prev_url = prev_entry.get("base_url", "")
-                    if prev_url:
-                        item["base_url"] = prev_url
-                else:
-                    new_url = str(entry["base_url"]).strip()
-                    if new_url:
-                        item["base_url"] = new_url
-
-                if "service_account_json" not in entry or entry["service_account_json"] is None:
-                    prev_sa = prev_entry.get("service_account_json", "")
-                    if prev_sa:
-                        item["service_account_json"] = prev_sa
-                else:
-                    new_sa = _validate_service_account_json(entry["service_account_json"])
-                    if new_sa:
-                        item["service_account_json"] = new_sa
+                _merge_optional_str_field(item, entry, prev_entry, "api_key")
+                _merge_optional_str_field(item, entry, prev_entry, "base_url")
+                _merge_optional_str_field(
+                    item,
+                    entry,
+                    prev_entry,
+                    "service_account_json",
+                    validator=_validate_service_account_json,
+                )
 
                 prev_extra = _normalize_extra(prev_entry.get("extra"))
                 if "extra" not in entry or entry["extra"] is None:
@@ -755,14 +736,7 @@ def save_agent_config(payload: dict, *, notify: bool = True, replace: bool = Fal
                     "base_url": base_url,
                     "models": [],
                 }
-                if "api_key" not in ep or ep["api_key"] is None:
-                    prev_key = prev_ep.get("api_key", "")
-                    if prev_key:
-                        ep_out["api_key"] = prev_key
-                else:
-                    new_key = str(ep["api_key"]).strip()
-                    if new_key:
-                        ep_out["api_key"] = new_key
+                _merge_optional_str_field(ep_out, ep, prev_ep, "api_key")
 
                 raw_models = ep.get("models")
                 if isinstance(raw_models, list):
@@ -774,22 +748,6 @@ def save_agent_config(payload: dict, *, notify: bool = True, replace: bool = Fal
                             ep_out["models"].append(norm_m)
                 next_endpoints.append(ep_out)
             merged["custom_endpoints"] = next_endpoints
-
-        if "prompts" in payload and payload["prompts"] is not None:
-            raw_prompts = payload["prompts"]
-            if not isinstance(raw_prompts, dict):
-                raise AgentConfigError("invalid_prompts")
-            next_prompts = _normalize_prompts(existing.get("prompts"))
-            for mode in ("native", "bash"):
-                if mode in raw_prompts:
-                    val = raw_prompts[mode]
-                    if val is None:
-                        next_prompts[mode] = ""
-                    elif isinstance(val, str):
-                        next_prompts[mode] = val if val.strip() else ""
-                    else:
-                        raise AgentConfigError("invalid_prompts")
-            merged["prompts"] = next_prompts
 
         if "tools" in payload and payload["tools"] is not None:
             raw_tools = payload["tools"]
@@ -812,7 +770,6 @@ def save_agent_config(payload: dict, *, notify: bool = True, replace: bool = Fal
                     next_tools["bash"] = cleaned
                 else:
                     raise AgentConfigError("invalid_tools")
-            next_tools["native"] = {}
             merged["tools"] = next_tools
 
         _converge_default_model(merged)
@@ -1020,7 +977,7 @@ def _proxy_request(
             mimetype="text/event-stream",
             headers={
                 "Content-Type": "text/event-stream; charset=utf-8",
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "X-Accel-Buffering": "no",
             },
         )
@@ -1137,13 +1094,8 @@ def api_agent_restart():
 
 @bp.route("/api/agent/logs", methods=["GET"])
 def api_agent_logs():
-    from ..services.log_service import read_history
-    try:
-        lines = int(request.args.get("lines", "200"))
-    except (ValueError, TypeError):
-        lines = 200
-    before = request.args.get("before")
-    before = int(before) if before and before.isdigit() else None
+    from ..services.log_service import parse_log_query, read_history
+    lines, before = parse_log_query(request.args, default_lines=200)
     return jsonify(read_history(str(agent_serve.get_log_path()), before=before, lines=lines))
 
 
@@ -1183,27 +1135,7 @@ def api_agent_test():
     return _proxy_request("/test", method="POST", json_body=resolved, timeout=(5.0, 60.0))
 
 
-# ── 模型目录、提示词/工具元数据、会话、树形分叉、流式运行、桥接回执与确认代理 ──
-
-@bp.route("/api/agent/models", methods=["GET"])
-def api_agent_models():
-    return _proxy_request("/models", method="GET", timeout=(5.0, 30.0))
-
-
-@bp.route("/api/agent/prompts", methods=["GET"])
-def api_agent_prompts():
-    return _proxy_request("/prompts", method="GET", timeout=(5.0, 15.0))
-
-
-@bp.route("/api/agent/agents-md", methods=["GET", "PUT"])
-def api_agent_agents_md():
-    return _proxy_request("/agents-md", timeout=(5.0, 15.0))
-
-
-@bp.route("/api/agent/tools", methods=["GET"])
-def api_agent_tools():
-    return _proxy_request("/tools", method="GET", timeout=(5.0, 15.0))
-
+# ── 模型目录、提示词/工具元数据、会话、树形分叉、事件流、桥接回执与确认代理 ──
 
 @bp.route("/api/agent/custom-models/fetch", methods=["POST"])
 def api_agent_custom_models_fetch():
@@ -1216,135 +1148,84 @@ def api_agent_custom_models_fetch():
     return _proxy_request("/custom-models/fetch", method="POST", json_body=resolved, timeout=(5.0, 20.0))
 
 
-@bp.route("/api/agent/sessions", methods=["GET", "POST"])
-def api_agent_sessions():
-    return _proxy_request("/sessions")
+_PROXY_PATH_PARAM_RE = re.compile(r"<(\w+)>")
 
 
-@bp.route("/api/agent/sessions/<session_id>", methods=["GET", "PATCH", "DELETE"])
-def api_agent_session_detail(session_id: str):
-    return _proxy_request(f"/sessions/{quote(session_id, safe='')}")
+def _register_proxy_route(
+    endpoint: str,
+    upstream_rule: str,
+    methods: tuple[str, ...],
+    *,
+    allow_sse: bool = False,
+    timeout: float | tuple[float, float | None] = (5.0, 60.0),
+) -> None:
+    fixed_method = methods[0] if len(methods) == 1 else None
+    upstream_tpl = _PROXY_PATH_PARAM_RE.sub(r"{\1}", upstream_rule)
 
+    def _view(**path_params):
+        quoted = {k: quote(str(v), safe="") for k, v in path_params.items()}
+        upstream_path = upstream_tpl.format(**quoted) if quoted else upstream_tpl
+        return _proxy_request(
+            upstream_path,
+            method=fixed_method,
+            allow_sse=allow_sse,
+            timeout=timeout,
+        )
 
-@bp.route("/api/agent/sessions/<session_id>/tree", methods=["GET"])
-def api_agent_session_tree(session_id: str):
-    return _proxy_request(f"/sessions/{quote(session_id, safe='')}/tree", method="GET")
-
-
-@bp.route("/api/agent/sessions/<session_id>/navigate", methods=["POST"])
-def api_agent_session_navigate(session_id: str):
-    return _proxy_request(f"/sessions/{quote(session_id, safe='')}/navigate", method="POST")
-
-
-@bp.route("/api/agent/sessions/<session_id>/runs", methods=["POST"])
-def api_agent_session_runs(session_id: str):
-    return _proxy_request(
-        f"/sessions/{quote(session_id, safe='')}/runs",
-        method="POST",
-        allow_sse=True,
+    _view.__name__ = endpoint
+    bp.add_url_rule(
+        f"/api/agent{upstream_rule}",
+        endpoint=endpoint,
+        view_func=_view,
+        methods=list(methods),
     )
-
-
-@bp.route("/api/agent/events", methods=["GET"])
-def api_agent_global_events():
-    return _proxy_request("/events", method="GET", allow_sse=True)
-
-
-@bp.route("/api/agent/sessions/<session_id>/events", methods=["GET"])
-def api_agent_session_events(session_id: str):
-    return _proxy_request(
-        f"/sessions/{quote(session_id, safe='')}/events",
-        method="GET",
-        allow_sse=True,
-    )
-
-
-@bp.route("/api/agent/sessions/<session_id>/steer", methods=["POST"])
-def api_agent_session_steer(session_id: str):
-    return _proxy_request(f"/sessions/{quote(session_id, safe='')}/steer", method="POST")
-
-
-@bp.route("/api/agent/sessions/<session_id>/abort", methods=["POST"])
-def api_agent_session_abort(session_id: str):
-    return _proxy_request(f"/sessions/{quote(session_id, safe='')}/abort", method="POST")
-
-
-@bp.route("/api/agent/sessions/<session_id>/compact", methods=["POST"])
-def api_agent_session_compact(session_id: str):
-    return _proxy_request(
-        f"/sessions/{quote(session_id, safe='')}/compact",
-        method="POST",
-        timeout=(5.0, 120.0),
-    )
-
-
-@bp.route("/api/agent/sessions/<session_id>/queue", methods=["DELETE"])
-def api_agent_session_queue_clear(session_id: str):
-    return _proxy_request(
-        f"/sessions/{quote(session_id, safe='')}/queue",
-        method="DELETE",
-        timeout=(5.0, 15.0),
-    )
-
-
-@bp.route("/api/agent/sessions/<session_id>/queue/<item_id>", methods=["DELETE"])
-def api_agent_session_queue_remove(session_id: str, item_id: str):
-    return _proxy_request(
-        f"/sessions/{quote(session_id, safe='')}/queue/{quote(item_id, safe='')}",
-        method="DELETE",
-        timeout=(5.0, 15.0),
-    )
-
-
-@bp.route("/api/agent/sessions/<session_id>/queue/<item_id>/promote", methods=["POST"])
-def api_agent_session_queue_promote(session_id: str, item_id: str):
-    return _proxy_request(
-        f"/sessions/{quote(session_id, safe='')}/queue/{quote(item_id, safe='')}/promote",
-        method="POST",
-        timeout=(5.0, 15.0),
-    )
-
-
-@bp.route("/api/agent/sessions/<session_id>/tasks", methods=["GET"])
-def api_agent_session_tasks(session_id: str):
-    return _proxy_request(
-        f"/sessions/{quote(session_id, safe='')}/tasks",
-        method="GET",
-        timeout=(5.0, 15.0),
-    )
-
-
-@bp.route("/api/agent/tasks/<task_id>", methods=["GET"])
-def api_agent_task_detail(task_id: str):
-    return _proxy_request(
-        f"/tasks/{quote(task_id, safe='')}",
-        method="GET",
-        timeout=(5.0, 15.0),
-    )
-
-
-@bp.route("/api/agent/tasks/<task_id>/cancel", methods=["POST"])
-def api_agent_task_cancel(task_id: str):
-    return _proxy_request(
-        f"/tasks/{quote(task_id, safe='')}/cancel",
-        method="POST",
-        timeout=(5.0, 20.0),
-    )
-
-
-@bp.route("/api/agent/tool-results/<call_id>", methods=["POST"])
-def api_agent_tool_results(call_id: str):
-    return _proxy_request(f"/tool-results/{quote(call_id, safe='')}", method="POST")
 
 
 @bp.route("/api/agent/confirmations/<call_id>", methods=["POST"])
 def api_agent_confirmations(call_id: str):
-    return _proxy_request(f"/confirmations/{quote(call_id, safe='')}", method="POST")
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = {}
+    resp = _proxy_request(
+        f"/confirmations/{quote(str(call_id), safe='')}",
+        method="POST",
+        json_body=body,
+    )
+    status_code = resp[1] if isinstance(resp, tuple) else getattr(resp, "status_code", 500)
+    if body.get("decision") == "allow_always" and status_code == 200:
+        try:
+            save_agent_config({"bash_confirm": False}, notify=False)
+        except Exception as exc:
+            logger.warning("[agent] 持久化 bash_confirm=false 失败: %s", exc)
+    return resp
 
 
-@bp.route("/api/agent/questions/<call_id>", methods=["POST"])
-def api_agent_questions(call_id: str):
-    return _proxy_request(f"/questions/{quote(call_id, safe='')}", method="POST")
+_AGENT_PROXY_ROUTES: tuple[tuple[str, str, tuple[str, ...], dict], ...] = (
+    ("api_agent_models", "/models", ("GET",), {"timeout": (5.0, 30.0)}),
+    ("api_agent_prompts", "/prompts", ("GET",), {"timeout": (5.0, 15.0)}),
+    ("api_agent_agents_md", "/agents-md", ("GET", "PUT"), {"timeout": (5.0, 15.0)}),
+    ("api_agent_tools", "/tools", ("GET",), {"timeout": (5.0, 15.0)}),
+    ("api_agent_sessions", "/sessions", ("GET", "POST"), {}),
+    ("api_agent_session_detail", "/sessions/<session_id>", ("GET", "PATCH", "DELETE"), {}),
+    ("api_agent_session_tree", "/sessions/<session_id>/tree", ("GET",), {}),
+    ("api_agent_session_navigate", "/sessions/<session_id>/navigate", ("POST",), {}),
+    ("api_agent_global_events", "/events", ("GET",), {"allow_sse": True}),
+    ("api_agent_session_messages", "/sessions/<session_id>/messages", ("POST",), {}),
+    ("api_agent_session_attach", "/sessions/<session_id>/attach", ("POST",), {"timeout": (5.0, 15.0)}),
+    ("api_agent_session_abort", "/sessions/<session_id>/abort", ("POST",), {}),
+    ("api_agent_session_compact", "/sessions/<session_id>/compact", ("POST",), {"timeout": (5.0, 15.0)}),
+    ("api_agent_session_queue_clear", "/sessions/<session_id>/queue", ("DELETE",), {"timeout": (5.0, 15.0)}),
+    ("api_agent_session_queue_remove", "/sessions/<session_id>/queue/<item_id>", ("DELETE",), {"timeout": (5.0, 15.0)}),
+    ("api_agent_session_queue_promote", "/sessions/<session_id>/queue/<item_id>/promote", ("POST",), {"timeout": (5.0, 15.0)}),
+    ("api_agent_session_tasks", "/sessions/<session_id>/tasks", ("GET",), {"timeout": (5.0, 15.0)}),
+    ("api_agent_task_detail", "/tasks/<task_id>", ("GET",), {"timeout": (5.0, 15.0)}),
+    ("api_agent_task_cancel", "/tasks/<task_id>/cancel", ("POST",), {"timeout": (5.0, 20.0)}),
+    ("api_agent_tool_results", "/tool-results/<call_id>", ("POST",), {}),
+    ("api_agent_questions", "/questions/<call_id>", ("POST",), {}),
+)
+
+for _ep, _rule, _methods, _opts in _AGENT_PROXY_ROUTES:
+    _register_proxy_route(_ep, _rule, _methods, **_opts)
 
 
 # ── Agent 独立聊天附件目录（.Pi_Agent/attachments，避免污染 ComfyUI input/） ──
@@ -1371,7 +1252,7 @@ _USER_SKILL_KEY_RE = re.compile(
 
 
 def _agent_data_dir() -> Path:
-    return (cfg.WORKSPACE_ROOT / ".Pi_Agent").resolve()
+    return cfg.get_agent_data_dir()
 
 
 def read_user_agents_md() -> str:
@@ -1479,7 +1360,7 @@ def import_user_agent_skills(skills_map: dict) -> int:
 
 
 def _agent_attachments_dir() -> Path:
-    d = (_agent_data_dir() / "attachments").resolve()
+    d = cfg.get_agent_attachments_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d
 

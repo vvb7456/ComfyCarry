@@ -193,6 +193,20 @@ function collectMarkdownImageSources(nodes: readonly unknown[], baseDir?: string
   return out
 }
 
+let cachedImageNodes: readonly unknown[] | null = null
+let cachedImageBaseDir: string | undefined
+let cachedImageSources: string[] = []
+
+function getCachedMarkdownImageSources(nodes: readonly unknown[], baseDir?: string): string[] {
+  if (nodes === cachedImageNodes && baseDir === cachedImageBaseDir) {
+    return cachedImageSources
+  }
+  cachedImageNodes = nodes
+  cachedImageBaseDir = baseDir
+  cachedImageSources = collectMarkdownImageSources(nodes, baseDir)
+  return cachedImageSources
+}
+
 // 接管 Markdown <img> 渲染：在 hardenOptions 用 defaultOrigin 改写相对路径之前，
 // 将工作区本地/相对图片路径映射为后端安全文件预览接口 /api/files/raw，同时保留 ImageRenderer 内置缩放与灯箱。
 const LocalAwareImage = defineComponent({
@@ -206,6 +220,9 @@ const LocalAwareImage = defineComponent({
   },
   setup(imgProps) {
     const mdCtx = useContext()
+    const sources = computed(() =>
+      getCachedMarkdownImageSources(mdCtx.documentNodes.value ?? [], props.baseDir),
+    )
     return () => {
       const nodeVal = imgProps.node as unknown
       const rawSrc = Array.isArray(nodeVal) && nodeVal[1] && typeof nodeVal[1] === 'object'
@@ -215,13 +232,13 @@ const LocalAwareImage = defineComponent({
       const nextNode = rewritten && Array.isArray(nodeVal) && nodeVal[1] && typeof nodeVal[1] === 'object'
         ? [nodeVal[0], { ...(nodeVal[1] as Record<string, unknown>), src: rewritten }, ...nodeVal.slice(2)]
         : imgProps.node
-      const sources = collectMarkdownImageSources(mdCtx.documentNodes.value ?? [], props.baseDir)
+      const resolvedSources = sources.value
 
       return h(ImageRenderer as unknown as Component, {
         node: nextNode,
         nodeKey: imgProps.nodeKey,
         loading: imgProps.loading,
-        ...(sources.length > 0 ? { sources } : {}),
+        ...(resolvedSources.length > 0 ? { sources: resolvedSources } : {}),
       })
     }
   },
@@ -497,6 +514,8 @@ async function runPathScan(): Promise<void> {
         }
       }
     } finally {
+      // MutationObserver 回调在微任务中触发，复位标志前必须同步排空自身改动产生的记录，避免二次全树扫描。
+      domObserver?.takeRecords()
       decoratingDom = false
     }
   }
@@ -530,6 +549,7 @@ async function runPathScan(): Promise<void> {
         decorateBarePathNode(target.node, target.matches, existing)
       }
     } finally {
+      domObserver?.takeRecords()
       decoratingDom = false
     }
   } catch {
@@ -616,6 +636,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopDomObserver()
   cancelPathScan()
+  cachedImageNodes = null
+  cachedImageSources = []
 })
 </script>
 

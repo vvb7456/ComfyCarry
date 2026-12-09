@@ -130,7 +130,7 @@ export function searchOfficialModels(params: {
   q?: string;
   model_type?: string;
   base_model?: string;
-  sort_by?: "relevancy" | "downloads" | "rating" | "newest";
+  sort_by?: "relevancy" | "downloads";
   limit?: number;
   offset?: number;
 }): { total: number; hits: Array<Record<string, unknown>> } {

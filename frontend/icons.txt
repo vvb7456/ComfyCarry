@@ -29,7 +29,6 @@ build
 cancel
 casino
 category
-celebration
 chat_bubble
 check
 check_box
@@ -60,7 +59,6 @@ devices
 dns
 dock_to_right
 download
-drag_indicator
 eco
 edit
 edit_note
@@ -99,12 +97,10 @@ label
 layers
 library_books
 light_mode
-lightbulb
 line_curve
 link
 local_fire_department
 lock
-lock_open
 logout
 loop
 menu
@@ -113,9 +109,7 @@ movie
 music_note
 new_releases
 notes
-open_in_full
 open_in_new
-pan_tool
 pause
 pending
 play_arrow
@@ -138,8 +132,6 @@ settings
 shield
 shuffle
 skip_next
-smart_toy
-star
 stop
 stop_circle
 storage

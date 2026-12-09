@@ -372,10 +372,7 @@ onUnmounted(() => {
         </ServiceHero>
 
         <section class="agent-block">
-          <AgentModelsSection
-            ref="modelsSectionRef"
-            mode="service"
-          />
+          <AgentModelsSection ref="modelsSectionRef" />
         </section>
 
         <section class="agent-block">

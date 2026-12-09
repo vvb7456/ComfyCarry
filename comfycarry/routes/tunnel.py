@@ -612,13 +612,8 @@ _CF_NOISE_RE = re.compile(
 
 @bp.route("/api/tunnel/logs")
 def api_tunnel_logs():
-    from ..services.log_service import read_history
-    try:
-        lines = int(request.args.get("lines", "100"))
-    except (ValueError, TypeError):
-        lines = 100
-    before = request.args.get("before")
-    before = int(before) if before and before.isdigit() else None
+    from ..services.log_service import parse_log_query, read_history
+    lines, before = parse_log_query(request.args, default_lines=100)
     return jsonify(read_history(str(WORKSPACE_ROOT / "tunnel.log"), before=before, lines=lines, filter_re=_CF_NOISE_RE))
 
 

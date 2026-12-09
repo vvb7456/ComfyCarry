@@ -137,31 +137,6 @@ function deactivateEntry(id: number): void {
   syncListener()
 }
 
-export function registerPopoverDismiss(options: PopoverDismissEntryOptions): PopoverDismissHandle {
-  const id = ++nextPopoverId
-  const parentId = options.parentId ?? null
-  knownParents.set(id, parentId)
-  activateEntry({
-    id,
-    parentId,
-    elements: options.elements,
-    onDismiss: options.onDismiss,
-    isInside: options.isInside,
-  })
-
-  const depth = computed(() => computeDepth(id))
-
-  let disposed = false
-  const dispose = () => {
-    if (disposed) return
-    disposed = true
-    deactivateEntry(id)
-    knownParents.delete(id)
-  }
-
-  return { id, depth, dispose }
-}
-
 export function usePopoverDismiss(options: UsePopoverDismissOptions): PopoverDismissHandle {
   const id = ++nextPopoverId
   const instance = getCurrentInstance()

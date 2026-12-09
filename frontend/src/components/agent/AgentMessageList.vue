@@ -24,11 +24,11 @@ import AgentStatusLane, {
 } from '@/components/agent/timeline/AgentStatusLane.vue'
 import type { TurnDiffFileEntry } from '@/composables/agent/timelineProjection'
 import { useAutoScroll } from '@/composables/agent/useAutoScroll'
+import { useCopyFeedback } from '@/composables/useCopyFeedback'
 import { useToast } from '@/composables/useToast'
 import { useAgentStore } from '@/stores/agent'
 import { useFileViewerStore } from '@/stores/fileViewer'
 import type { AgentMessage, AgentPendingConfirm } from '@/types/agent'
-import { copyTextToClipboard } from '@/utils/clipboard'
 import AgentMessageItem from './AgentMessageItem.vue'
 import AgentToolCard from './AgentToolCard.vue'
 import { formatShortTime } from './agentImageUtils'
@@ -74,7 +74,7 @@ const listContentRef = ref<HTMLElement | null>(null)
 const dockRef = toRef(props, 'dockEl')
 
 const hasNewReply = ref(false)
-const copiedKey = ref<string | null>(null)
+const { copiedKey, copy: copyWithFeedback } = useCopyFeedback()
 const nowTick = ref(0)
 
 const disclosureCache = new Map<string, SessionDisclosureState>()
@@ -107,7 +107,6 @@ function getSessionDisclosure(sessionId: string | null): SessionDisclosureState 
 
 const activeDisclosure = computed(() => getSessionDisclosure(agentStore.activeSessionId))
 
-let copiedResetTimer: ReturnType<typeof setTimeout> | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let pendingActiveScroll = false
 
@@ -152,7 +151,7 @@ const scrollBtnBottom = computed(() => {
   return '12px'
 })
 
-async function scrollToBottom(force = false, smooth = false) {
+async function scrollToBottom(force = false) {
   await nextTick()
   if (!props.active) {
     pendingActiveScroll = true
@@ -162,12 +161,7 @@ async function scrollToBottom(force = false, smooth = false) {
   if (force) {
     hasNewReply.value = false
   }
-  autoScroll.scrollToBottom({ force, behavior: smooth ? 'smooth' : 'auto' })
-}
-
-function forceScrollToBottom(behavior: ScrollBehavior = 'auto') {
-  hasNewReply.value = false
-  autoScroll.forceScrollToBottom(behavior)
+  autoScroll.scrollToBottom({ force })
 }
 
 function onImageLoad() {
@@ -185,7 +179,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  if (copiedResetTimer) clearTimeout(copiedResetTimer)
   if (clockTimer) clearInterval(clockTimer)
 })
 
@@ -362,17 +355,6 @@ const quickPrompts = computed(() => [
 ])
 
 // ── 复制 / 回溯 / 重试 ─────────────────────────────────────
-async function copyWithFeedback(key: string, text: string) {
-  if (!text) return
-  const ok = await copyTextToClipboard(text)
-  if (!ok) return
-  copiedKey.value = key
-  if (copiedResetTimer) clearTimeout(copiedResetTimer)
-  copiedResetTimer = setTimeout(() => {
-    if (copiedKey.value === key) copiedKey.value = null
-  }, 1500)
-}
-
 function onCopyUserMessage(msg: AgentMessage) {
   void copyWithFeedback(msg.id, msg.text)
 }
@@ -405,7 +387,6 @@ async function onRetryLastRun() {
 
 defineExpose({
   scrollToBottom,
-  forceScrollToBottom,
   measureScrollState,
   following,
   userScrolled,
@@ -656,7 +637,7 @@ defineExpose({
         :aria-label="hasNewReply ? t('agent.composer.new_messages') : t('agent.composer.scroll_bottom')"
         :title="hasNewReply ? t('agent.composer.new_messages') : t('agent.composer.scroll_bottom')"
         @pointerdown.prevent
-        @click="autoScroll.resume('smooth')"
+        @click="autoScroll.resume()"
       >
         <span v-if="hasNewReply" class="scroll-bottom-dot" aria-hidden="true" />
         <MsIcon name="arrow_downward" size="xs" />

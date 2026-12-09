@@ -193,13 +193,8 @@ def api_sync_status():
 
 @bp.route("/api/sync/logs")
 def api_sync_logs():
-    from ..services.log_service import read_history
-    try:
-        lines = int(request.args.get("lines", "200"))
-    except (ValueError, TypeError):
-        lines = 200
-    before = request.args.get("before")
-    before = int(before) if before and before.isdigit() else None
+    from ..services.log_service import parse_log_query, read_history
+    lines, before = parse_log_query(request.args)
     return jsonify(read_history(str(WORKSPACE_ROOT / "sync.log"), before=before, lines=lines))
 
 

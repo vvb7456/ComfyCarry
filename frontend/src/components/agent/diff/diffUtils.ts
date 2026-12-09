@@ -6,6 +6,8 @@ import {
   type FileDiffMetadata,
   type VirtualFileMetrics,
 } from '@pierre/diffs'
+import { findScrollParent } from '@/utils/dom'
+import { getDirAndName } from '@/components/agent/viewer/artifactUtils'
 import type { DiffItem } from './types'
 
 export const MAX_DIFF_CHANGED_LINES = 500
@@ -324,15 +326,7 @@ export function diffExpectsRows(fileDiff: FileDiffMetadata, expandUnchanged: boo
   return false
 }
 
-export function splitFilePath(path: string): { dir: string; name: string } {
-  const clean = path.replace(/[/\\]+$/, '')
-  const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
-  if (idx < 0) return { dir: '', name: clean }
-  return {
-    dir: clean.slice(0, idx + 1),
-    name: clean.slice(idx + 1),
-  }
-}
+export { getDirAndName as splitFilePath }
 
 interface VirtualizerEntry {
   virtualizer: Virtualizer
@@ -340,20 +334,6 @@ interface VirtualizerEntry {
 }
 
 const virtualizerCache = new WeakMap<Document | HTMLElement, VirtualizerEntry>()
-
-function isScrollableOverflow(value: string): boolean {
-  return value === 'auto' || value === 'scroll' || value === 'overlay'
-}
-
-function findScrollRoot(container: HTMLElement): HTMLElement | undefined {
-  let node = container.parentElement
-  while (node) {
-    const style = getComputedStyle(node)
-    if (isScrollableOverflow(style.overflowY)) return node
-    node = node.parentElement
-  }
-  return undefined
-}
 
 export interface AcquiredVirtualizer {
   virtualizer: Virtualizer
@@ -364,7 +344,7 @@ export interface AcquiredVirtualizer {
 export function acquireVirtualizer(container: HTMLElement): AcquiredVirtualizer | undefined {
   if (typeof document === 'undefined') return undefined
 
-  const scrollRoot = findScrollRoot(container)
+  const scrollRoot = findScrollParent(container, { includeOverlay: true }) ?? undefined
   const key: Document | HTMLElement = scrollRoot ?? document
   let entry = virtualizerCache.get(key)
 

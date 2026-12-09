@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { writeFileAtomicSync } from "./fs-utils.js";
 
 export const MAX_AGENTS_MD_BYTES = 16 * 1024;
 
@@ -125,10 +126,7 @@ export function writeUserAgentsMd(
   }
 
   try {
-    fs.mkdirSync(path.dirname(userPath), { recursive: true });
-    const tmpPath = `${userPath}.tmp.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmpPath, normalized, "utf8");
-    fs.renameSync(tmpPath, userPath);
+    writeFileAtomicSync(userPath, normalized);
   } catch (err) {
     return {
       ok: false,

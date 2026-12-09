@@ -29,6 +29,8 @@ _err = partial(api_err, "system")
 
 # 托管模式下由 entrypoint 拉起的平台侧后台守护进程, 不属于用户可管理服务
 _INTERNAL_DAEMON_PROCS = frozenset({"management-agent", "usage-collector"})
+# 内置 Node Agent 由 agent_serve 子进程守护管理（非 PM2 进程），在 overview / services / logs 统一分流
+_AGENT_SERVICE_NAME = "agent"
 
 
 @bp.route("/api/version")
@@ -355,12 +357,30 @@ def get_services():
         return {"services": [], "error": str(e)}
 
 
+def _dispatch_agent_service_action(action: str):
+    from ..services import agent_serve
+
+    handlers = {
+        "start": agent_serve.start,
+        "stop": agent_serve.stop,
+        "restart": agent_serve.restart,
+    }
+    ok = bool(handlers[action]())
+    if ok:
+        return jsonify({"ok": True, "output": f"agent {action}"})
+    st = agent_serve.status()
+    reason = st.get("reason") or f"{action}_failed"
+    return _err("service_action_failed", 500, detail=reason, _extra={"ok": False, "output": reason})
+
+
 @bp.route("/api/services/<name>/<action>", methods=["POST"])
 def api_service_action(name, action):
     if action not in ("restart", "stop", "start"):
         return _err("invalid_action")
     if not re.match(r'^[\w\-]+$', name) or name in _INTERNAL_DAEMON_PROCS:
         return _err("invalid_service")
+    if name == _AGENT_SERVICE_NAME:
+        return _dispatch_agent_service_action(action)
     out = _run_cmd(f"pm2 {action} {name}", timeout=10)
     return jsonify({"ok": True, "output": out})
 
@@ -383,9 +403,17 @@ def _pm2_log_path(name: str) -> str | None:
     return str(WORKSPACE_ROOT / f"{name}.log") if name in names else None
 
 
+def _service_log_path(name: str) -> str | None:
+    """解析服务日志路径：内置 agent 走 agent_serve，其余服务走 PM2 约定路径。"""
+    if name == _AGENT_SERVICE_NAME:
+        from ..services import agent_serve
+        return str(agent_serve.get_log_path())
+    return _pm2_log_path(name)
+
+
 @bp.route("/api/logs/<name>")
 def api_logs(name):
-    """获取 PM2 进程日志 history (行号游标分页)。
+    """获取服务日志 history (行号游标分页)。
 
     - ?lines=N           末尾 N 行 (默认 100)
     - ?before=K&lines=N  第 K 行 (含) 之前的 N 行 (往上滚懒加载)
@@ -393,30 +421,24 @@ def api_logs(name):
     """
     if not re.match(r'^[\w\-]+$', name):
         return _err("invalid_service")
-    path = _pm2_log_path(name)
+    path = _service_log_path(name)
     if not path:
         return jsonify({"entries": [], "total": 0})
 
-    try:
-        lines = int(request.args.get("lines", "100"))
-    except (ValueError, TypeError):
-        lines = 100
-    before = request.args.get("before")
-    before = int(before) if before and before.isdigit() else None
-
-    from ..services.log_service import read_history
+    from ..services.log_service import parse_log_query, read_history
+    lines, before = parse_log_query(request.args, default_lines=100)
     return jsonify(read_history(path, before=before, lines=lines))
 
 
 @bp.route("/api/logs/<name>/stream")
 def api_logs_stream(name):
-    """SSE - PM2 进程日志实时流 (tail -f 日志文件)。
+    """SSE - 服务日志实时流 (tail -f 日志文件)。
 
     服务没跑时文件仍在磁盘, tail -f 照常打开 -> onopen 触发, 不卡 loading。
     """
     if not re.match(r'^[\w\-]+$', name):
         return _err("invalid_service")
-    path = _pm2_log_path(name)
+    path = _service_log_path(name)
     if not path:
         # 进程不存在: 保持 SSE 挂起 (定期心跳), 每轮检查进程是否出现,
         # 出现则结束心跳让 EventSource 重连到真正的 tail -f。
@@ -425,7 +447,7 @@ def api_logs_stream(name):
             while True:
                 yield ": heartbeat\n\n"
                 _time.sleep(15)
-                if _pm2_log_path(name):
+                if _service_log_path(name):
                     return
         return Response(heartbeat(), mimetype="text/event-stream",
                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -457,9 +479,9 @@ def api_overview():
         if agent_running and agent_pid:
             agent_cpu, agent_mem = agent_serve.get_process_metrics(int(agent_pid))
         services_list = result["services"].setdefault("services", [])
-        if not any(s.get("name") == "agent" for s in services_list):
+        if not any(s.get("name") == _AGENT_SERVICE_NAME for s in services_list):
             services_list.append({
-                "name": "agent",
+                "name": _AGENT_SERVICE_NAME,
                 "status": "online" if agent_running else "stopped",
                 "pid": agent_pid,
                 "uptime": agent_uptime_ms,

@@ -27,7 +27,6 @@ import requests as http_requests  # http_requests 供测试 stub 替换调用对
 
 from ..utils import parse_safetensors_header
 from .arch_detect import (
-    GGUF_DIFFUSION_ARCHS,
     detect_packaging,
     is_diffusion_gguf,
     parse_gguf_header_bytes,
@@ -108,10 +107,6 @@ def probe_download_url(url: str, timeout: int = _PROBE_TIMEOUT) -> bytes:
         resp.close()
 
 
-# 与 arch_detect.GGUF_DIFFUSION_ARCHS 同源（单一真相源，不再维护独立副本）
-_GGUF_IMG_ARCH_LIST = GGUF_DIFFUSION_ARCHS
-
-
 class GGUFHeaderInfo:
     """GGUF 头解析结果。
 
@@ -154,12 +149,12 @@ def classify_from_probe(
 
     判定逻辑:
         safetensors + Checkpoint:
-            parse_safetensors_header → keys (排除 __metadata__) + shapes
-            detect_packaging(keys, shapes) == 'checkpoint' → 'checkpoints'
-                                             == 'split'      → 'diffusion_models'
+            parse_safetensors_header → keys (排除 __metadata__)
+            detect_packaging(keys) == 'checkpoint' → 'checkpoints'
+                                   == 'split'      → 'diffusion_models'
         gguf:
             parse_gguf_header → arch + tensor_names
-            arch ∈ _GGUF_IMG_ARCH_LIST 或 tensor_names 命中扩散锚点 → 'unet_gguf'
+            arch ∈ GGUF_DIFFUSION_ARCHS 或 tensor_names 命中扩散锚点 → 'unet_gguf'
             否则 → 'clip_gguf'
 
     detect_packaging 是现成的且已实测无误判, 直接复用。
@@ -175,12 +170,7 @@ def classify_from_probe(
         keys = set(k for k in header if k != "__metadata__")
         if not keys:
             return None
-        shapes = {}
-        for k in keys:
-            info = header.get(k)
-            if isinstance(info, dict) and "shape" in info:
-                shapes[k] = tuple(info["shape"])
-        packaging = detect_packaging(keys, shapes)
+        packaging = detect_packaging(keys)
         return "checkpoints" if packaging == "checkpoint" else "diffusion_models"
 
     if ext == ".gguf":

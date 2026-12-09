@@ -107,7 +107,6 @@ const markdownExtensions = {
 
 const shellRootRef = ref<HTMLElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
-const chatBodyRef = ref<HTMLElement | null>(null)
 const chatHoldRef = ref<HTMLElement | null>(null)
 const leftAsideRef = ref<HTMLElement | null>(null)
 const rightAsideRef = ref<HTMLElement | null>(null)
@@ -342,7 +341,6 @@ onBeforeUnmount(() => {
 
 defineExpose({
   layout,
-  chatBodyRef,
 })
 </script>
 
@@ -596,7 +594,6 @@ defineExpose({
         <!-- Center chat pane: kept alive via v-show in narrow mode to preserve scroll & draft -->
         <div
           v-show="layout.isWide.value || layout.narrowView.value === 'chat'"
-          ref="chatBodyRef"
           class="shell-chat-pane"
         >
           <div
@@ -1321,7 +1318,7 @@ defineExpose({
   border-radius: var(--r-lg);
   border: 1px solid var(--bd);
   background: var(--bg2);
-  box-shadow: var(--sh-md);
+  box-shadow: var(--sh);
   text-align: center;
 }
 

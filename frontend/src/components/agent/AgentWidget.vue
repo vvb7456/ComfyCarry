@@ -771,7 +771,7 @@ async function onRevertMessage(msg: AgentMessage) {
   const prevDraft = inputBarRef.value?.captureDraftSnapshot() ?? { text: '', attachments: [] }
   revertingMsgId.value = msg.id
   try {
-    const res = await agentStore.navigateTree(msg.entry_id, sessionId)
+    const res = await agentStore.navigateTree(msg.entry_id, sessionId, { action: 'edit_user' })
     if (!res.ok) {
       if (res.error) toast(res.error, 'error')
       return
@@ -812,7 +812,7 @@ async function undoRevert(
   if (revertingMsgId.value) return
   revertingMsgId.value = prevLeafId
   try {
-    const res = await agentStore.navigateTree(prevLeafId, sessionId, { exact: true })
+    const res = await agentStore.navigateTree(prevLeafId, sessionId, { action: 'switch_branch' })
     if (!res.ok) {
       if (res.error) toast(res.error, 'error')
       return
@@ -1306,15 +1306,6 @@ onBeforeUnmount(() => {
 
 :global([data-theme="light"]) .hdr-btn:hover {
   background: var(--bg);
-}
-
-.hdr-btn.is-active {
-  background: color-mix(in srgb, var(--ac) 12%, transparent);
-  color: var(--ac2);
-}
-
-:global([data-theme="light"]) .hdr-btn.is-active {
-  color: var(--ac);
 }
 
 .agent-chat-dock {

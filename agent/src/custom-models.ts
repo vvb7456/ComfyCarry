@@ -7,7 +7,7 @@ import type {
   FetchedCustomModel,
 } from "./types.js";
 
-const VALID_CUSTOM_APIS = new Set<CustomEndpointApi>([
+export const VALID_CUSTOM_APIS = new Set<CustomEndpointApi>([
   "openai-completions",
   "openai-responses",
   "anthropic-messages",
@@ -306,6 +306,9 @@ export function inferModelCapabilities(
       context_window: item.contextWindow ?? matched.context_window,
       max_tokens: item.maxTokens ?? matched.max_tokens,
       thinking_levels: matched.thinking_levels,
+      ...(typeof matched.thinking_can_disable === "boolean"
+        ? { thinking_can_disable: matched.thinking_can_disable }
+        : {}),
     };
   }
 

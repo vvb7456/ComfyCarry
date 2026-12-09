@@ -20,8 +20,7 @@ const emit = defineEmits<{
   error: []
 }>()
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
 
 const stageRef = ref<HTMLDivElement | null>(null)
 const imgRef = ref<HTMLImageElement | null>(null)
@@ -305,8 +304,8 @@ onBeforeUnmount(() => {
         type="button"
         class="img-ctrl-btn"
         :disabled="!loaded || zoom <= minZoom"
-        :title="isZh ? '缩小' : 'Zoom out'"
-        :aria-label="isZh ? '缩小' : 'Zoom out'"
+        :title="t('agent.viewer.zoom_out')"
+        :aria-label="t('agent.viewer.zoom_out')"
         @click="zoomBy(1 / 1.25)"
       >
         <span class="img-ctrl-glyph">−</span>
@@ -318,8 +317,8 @@ onBeforeUnmount(() => {
         type="button"
         class="img-ctrl-btn"
         :disabled="!loaded || zoom >= maxZoom"
-        :title="isZh ? '放大' : 'Zoom in'"
-        :aria-label="isZh ? '放大' : 'Zoom in'"
+        :title="t('agent.viewer.zoom_in')"
+        :aria-label="t('agent.viewer.zoom_in')"
         @click="zoomBy(1.25)"
       >
         <span class="img-ctrl-glyph">+</span>
@@ -332,7 +331,7 @@ onBeforeUnmount(() => {
         class="img-ctrl-btn is-text"
         :class="{ 'is-active': !isZoomed }"
         :disabled="!loaded"
-        :title="isZh ? '适应窗口' : 'Fit to view'"
+        :title="t('agent.viewer.fit_view')"
         @click="resetFit"
       >
         <MsIcon name="fit_screen" size="xxs" />
@@ -344,7 +343,7 @@ onBeforeUnmount(() => {
         class="img-ctrl-btn is-text"
         :class="{ 'is-active': isAtOneToOne && isZoomed }"
         :disabled="!loaded"
-        :title="isZh ? '1:1 原始像素' : 'Actual size (1:1)'"
+        :title="t('agent.viewer.actual_size')"
         @click="setZoom(1 / (fit || 1), 0, 0)"
       >
         <span>1:1</span>

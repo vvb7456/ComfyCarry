@@ -5,7 +5,8 @@ import MsIcon from '@/components/ui/MsIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useToast } from '@/composables/useToast'
 import { useEscapeLayer } from '@/composables/useEscapeStack'
-import { isImeEvent, useArrivalGuard } from '@/composables/agent/useArrivalGuard'
+import { useArrivalGuard } from '@/composables/agent/useArrivalGuard'
+import { isImeEvent } from '@/utils/agentInput'
 import { useAgentStore } from '@/stores/agent'
 
 defineOptions({ name: 'AgentConfirmDock' })
@@ -240,18 +241,12 @@ useEscapeLayer({
   padding: 12px 14px;
   border-radius: var(--r-lg);
   background: var(--bg3);
-  border: 1px solid color-mix(in srgb, var(--bd) 85%, transparent);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--bd-surface);
+  box-shadow: var(--sh-dock);
   display: flex;
   flex-direction: column;
   gap: 10px;
   outline: none;
-}
-
-:global([data-theme="light"]) .confirm-dock-card {
-  background: var(--bg3);
-  border-color: var(--bd);
-  box-shadow: var(--sh);
 }
 
 .confirm-dock-header {

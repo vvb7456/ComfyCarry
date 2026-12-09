@@ -190,7 +190,7 @@ export function useControlNet(
     const unknown: string[] = []
     for (const name of rawModels.value) {
       const arch = controlnetArchs.value[name] ?? 'unknown'
-      const state = checkArchCompat(arch, modelType)
+      const state = checkArchCompat(arch, modelType, 'controlnet')
       if (state === 'incompatible') continue
       if (state === 'unknown') {
         unknown.push(name)

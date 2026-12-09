@@ -1,14 +1,15 @@
-import type { RuntimeEnv } from "../config.js";
-import { FlaskClient } from "../flask-client.js";
 import type {
   AgentConfig,
   AgentMode,
   ToolMetadataCategory,
   ToolMetadataItem,
 } from "../types.js";
-import { createNativeTools } from "./native-tools.js";
-import { BASH_MODE_EXTRA_TOOLS, getToolSpec, TOOL_REGISTRY } from "./registry.js";
-import { createUiTools } from "./ui-tools.js";
+import {
+  BASH_MODE_EXTRA_TOOLS,
+  getToolSpec,
+  TOOL_REGISTRY,
+  type ToolCategory,
+} from "./registry.js";
 
 interface BaseToolDescriptor {
   name: string;
@@ -19,6 +20,7 @@ interface BaseToolDescriptor {
   default_bash: boolean;
 }
 
+const KIND_ORDER: readonly ToolCategory[] = ["native", "ui", "bash"];
 const BASH_TOOL_SET = new Set<string>(BASH_MODE_EXTRA_TOOLS);
 
 let cachedBaseDescriptors: BaseToolDescriptor[] | null = null;
@@ -32,39 +34,21 @@ function ensureCatalogCache(): {
     return { descriptors: cachedBaseDescriptors, labelMap: cachedLabelMap };
   }
 
-  const dummyFlask = new FlaskClient({
-    flaskBaseUrl: "http://127.0.0.1:5000",
-    internalToken: "",
-  } as RuntimeEnv);
-  const dummyDispatch = async () => ({ ok: false, error: "not executable in metadata context" });
-
-  const nativeTools = createNativeTools(dummyFlask);
-  const uiTools = createUiTools(dummyDispatch);
-
+  const entries = Object.entries(TOOL_REGISTRY);
   const descriptors: BaseToolDescriptor[] = [];
 
-  for (const t of [...nativeTools, ...uiTools]) {
-    const spec = getToolSpec(t.name);
-    descriptors.push({
-      name: t.name,
-      label: spec?.label || t.label || t.name,
-      description: spec?.description || t.description || "",
-      category: spec?.category ?? "system",
-      default_native: spec?.defaultNative ?? true,
-      default_bash: spec?.defaultBash ?? true,
-    });
-  }
-
-  for (const name of BASH_MODE_EXTRA_TOOLS) {
-    const spec = TOOL_REGISTRY[name];
-    descriptors.push({
-      name,
-      label: spec?.label || name,
-      description: spec?.description || "",
-      category: spec?.category ?? "bash",
-      default_native: spec?.defaultNative ?? false,
-      default_bash: spec?.defaultBash ?? true,
-    });
+  for (const kind of KIND_ORDER) {
+    for (const [name, spec] of entries) {
+      if (spec.kind !== kind) continue;
+      descriptors.push({
+        name,
+        label: spec.label || name,
+        description: spec.description || "",
+        category: spec.category,
+        default_native: spec.defaultNative,
+        default_bash: spec.defaultBash,
+      });
+    }
   }
 
   const labelMap = new Map<string, string>();
@@ -88,7 +72,7 @@ export function isToolEnabledForMode(
   cfg: AgentConfig,
   defaultEnabled?: boolean
 ): boolean {
-  if (mode === "default") {
+  if (mode === "native") {
     if (typeof defaultEnabled === "boolean") {
       return defaultEnabled;
     }
@@ -112,7 +96,7 @@ export function getToolsMetadata(cfg: AgentConfig): ToolMetadataItem[] {
   const { descriptors } = ensureCatalogCache();
   return descriptors.map((d) => ({
     ...d,
-    enabled_native: isToolEnabledForMode(d.name, "default", cfg, d.default_native),
+    enabled_native: isToolEnabledForMode(d.name, "native", cfg, d.default_native),
     enabled_bash: isToolEnabledForMode(d.name, "bash", cfg, d.default_bash),
   }));
 }

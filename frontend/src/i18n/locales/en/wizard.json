@@ -125,7 +125,7 @@
   },
   "step6": {
     "title": "Pi Agent",
-    "desc": "Connect an LLM provider to enable the built-in AI assistant for prompt crafting, image generation, and troubleshooting",
+    "desc": "Configure a model provider to enable the built-in AI assistant for prompt crafting, image generation, and troubleshooting",
     "builtin_title": "Built-in Provider",
     "builtin_desc": "Connect official APIs such as OpenAI, Anthropic, Google, and DeepSeek",
     "custom_title": "Custom Provider",
@@ -261,7 +261,6 @@
     "civitai": "CivitAI API Key",
     "plugin_count": "Plugin Count",
     "plugins_detail": "{count}",
-    "not_configured": "Not Configured",
     "items_set": "Configured {count}",
     "attn": "Attention Backend",
     "attn_imported": "Use imported launch arguments",

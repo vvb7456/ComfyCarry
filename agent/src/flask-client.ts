@@ -26,39 +26,30 @@ export class FlaskClient {
     return headers;
   }
 
-  async requestJson<T = unknown>(
-    method: string,
+  private buildUrl(
     endpointPath: string,
-    options?: {
-      query?: Record<string, string | number | boolean | undefined | null>;
-      body?: unknown;
-      timeoutMs?: number;
-      signal?: AbortSignal;
-    }
-  ): Promise<FlaskJsonResponse<T>> {
-    const url = new URL(endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`, this.baseUrl);
-    if (options?.query) {
-      for (const [k, v] of Object.entries(options.query)) {
+    query?: Record<string, string | number | boolean | undefined | null>
+  ): URL {
+    const url = new URL(
+      endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`,
+      this.baseUrl
+    );
+    if (query) {
+      for (const [k, v] of Object.entries(query)) {
         if (v !== undefined && v !== null && v !== "") {
           url.searchParams.set(k, String(v));
         }
       }
     }
-    const headers = this.buildHeaders(
-      options?.body !== undefined ? { "Content-Type": "application/json" } : undefined
-    );
-    const timeoutSignal = AbortSignal.timeout(options?.timeoutMs ?? 20_000);
-    const signal = options?.signal
-      ? AbortSignal.any([options.signal, timeoutSignal])
-      : timeoutSignal;
+    return url;
+  }
 
-    const resp = await fetch(url, {
-      method,
-      headers,
-      body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal,
-    });
+  private buildTimeoutSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  }
 
+  private async parseJsonResponse<T>(resp: Response): Promise<FlaskJsonResponse<T>> {
     const text = await resp.text();
     let parsed: unknown = text;
     try {
@@ -73,6 +64,31 @@ export class FlaskClient {
     };
   }
 
+  async requestJson<T = unknown>(
+    method: string,
+    endpointPath: string,
+    options?: {
+      query?: Record<string, string | number | boolean | undefined | null>;
+      body?: unknown;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    }
+  ): Promise<FlaskJsonResponse<T>> {
+    const url = this.buildUrl(endpointPath, options?.query);
+    const headers = this.buildHeaders(
+      options?.body !== undefined ? { "Content-Type": "application/json" } : undefined
+    );
+    const signal = this.buildTimeoutSignal(options?.timeoutMs ?? 20_000, options?.signal);
+
+    const resp = await fetch(url, {
+      method,
+      headers,
+      body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal,
+    });
+    return this.parseJsonResponse<T>(resp);
+  }
+
   async requestFormData<T = unknown>(
     endpointPath: string,
     form: FormData,
@@ -81,12 +97,9 @@ export class FlaskClient {
       signal?: AbortSignal;
     }
   ): Promise<FlaskJsonResponse<T>> {
-    const url = new URL(endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`, this.baseUrl);
+    const url = this.buildUrl(endpointPath);
     const headers = this.buildHeaders();
-    const timeoutSignal = AbortSignal.timeout(options?.timeoutMs ?? 25_000);
-    const signal = options?.signal
-      ? AbortSignal.any([options.signal, timeoutSignal])
-      : timeoutSignal;
+    const signal = this.buildTimeoutSignal(options?.timeoutMs ?? 25_000, options?.signal);
 
     const resp = await fetch(url, {
       method: "POST",
@@ -94,19 +107,7 @@ export class FlaskClient {
       body: form,
       signal,
     });
-
-    const text = await resp.text();
-    let parsed: unknown = text;
-    try {
-      parsed = text ? JSON.parse(text) : {};
-    } catch {
-      parsed = { raw: text };
-    }
-    return {
-      ok: resp.ok,
-      status: resp.status,
-      data: parsed as T,
-    };
+    return this.parseJsonResponse<T>(resp);
   }
 
   async requestBinary(
@@ -118,18 +119,8 @@ export class FlaskClient {
       signal?: AbortSignal;
     }
   ): Promise<{ ok: boolean; status: number; contentType: string; buffer: Buffer; error?: string }> {
-    const url = new URL(endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`, this.baseUrl);
-    if (options?.query) {
-      for (const [k, v] of Object.entries(options.query)) {
-        if (v !== undefined && v !== null && v !== "") {
-          url.searchParams.set(k, String(v));
-        }
-      }
-    }
-    const timeoutSignal = AbortSignal.timeout(options?.timeoutMs ?? 20_000);
-    const signal = options?.signal
-      ? AbortSignal.any([options.signal, timeoutSignal])
-      : timeoutSignal;
+    const url = this.buildUrl(endpointPath, options?.query);
+    const signal = this.buildTimeoutSignal(options?.timeoutMs ?? 20_000, options?.signal);
 
     const resp = await fetch(url, {
       method: "GET",

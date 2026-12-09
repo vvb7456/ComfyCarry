@@ -10,15 +10,16 @@ import FormField from '@/components/form/FormField.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import { useAgentStore } from '@/stores/agent'
+import { useAgentSessionList } from '@/composables/agent/useAgentSessionList'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import type { AgentSessionSummary } from '@/types/agent'
-import { formatShortTime, toEpochMs } from '@/components/agent/agentImageUtils'
 
 defineOptions({ name: 'AgentSessionsSection' })
 
-const { t, locale } = useI18n({ useScope: 'global' })
+const { t } = useI18n({ useScope: 'global' })
 const agentStore = useAgentStore()
+const { sortedSessions, isRunning, displayTitle, formatSessionTime } = useAgentSessionList()
 const { confirm } = useConfirm()
 const { toast } = useToast()
 
@@ -30,23 +31,9 @@ const renameTarget = ref<AgentSessionSummary | null>(null)
 const renameTitle = ref('')
 const renameSaving = ref(false)
 
-const sortedSessions = computed(() =>
-  [...agentStore.sessions].sort(
-    (a, b) => toEpochMs(b.updated_at || b.created_at) - toEpochMs(a.updated_at || a.created_at),
-  ),
-)
-
 const idleSessions = computed(() =>
   sortedSessions.value.filter(s => !isRunning(s)),
 )
-
-function isRunning(session: AgentSessionSummary): boolean {
-  return agentStore.runningSessionIds.has(session.id) || Boolean(session.running)
-}
-
-function displayTitle(session: AgentSessionSummary): string {
-  return session.title?.trim() || t('agent.sessions.untitled')
-}
 
 function sessionFacts(session: AgentSessionSummary): string[] {
   const facts: string[] = []
@@ -59,11 +46,7 @@ function sessionFacts(session: AgentSessionSummary): string[] {
   if (session.mode === 'bash') {
     facts.push(t(`agent.mode.${session.mode}`))
   }
-  const ts = formatShortTime(
-    session.updated_at || session.created_at,
-    locale.value,
-    t('agent.sessions.created_just_now'),
-  )
+  const ts = formatSessionTime(session)
   if (ts) facts.push(ts)
   return facts
 }

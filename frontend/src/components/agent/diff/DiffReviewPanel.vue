@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
+import { getEscapeStackSize } from '@/composables/useEscapeStack'
+import { useAgentStore } from '@/stores/agent'
 import DiffChangesBadge from './DiffChangesBadge.vue'
 import DiffViewer from './DiffViewer.vue'
 import { resolveFileDiff, splitFilePath } from './diffUtils'
@@ -34,8 +36,8 @@ const emit = defineEmits<{
   'update:expandMode': [mode: DiffExpandMode]
 }>()
 
-const { locale } = useI18n({ useScope: 'global' })
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const { t } = useI18n({ useScope: 'global' })
+const agentStore = useAgentStore()
 
 const rootRef = ref<HTMLElement | null>(null)
 const accordionListRef = ref<HTMLElement | null>(null)
@@ -209,6 +211,7 @@ function handleKeydown(event: KeyboardEvent): void {
   if (!props.keyboardEnabled || isNarrow.value || props.diffs.length <= 1) return
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  if (getEscapeStackSize() > 0 || agentStore.isTakeoverActive) return
 
   const target = event.target
   if (
@@ -252,10 +255,10 @@ onBeforeUnmount(() => {
     <div v-if="props.diffs.length === 0" class="diff-review-empty">
       <MsIcon name="edit_note" size="lg" color="var(--t3)" />
       <div class="diff-review-empty-title">
-        {{ isZh ? '当前暂无文件变更' : 'No file changes to review' }}
+        {{ t('agent.diff.empty_title') }}
       </div>
       <div class="diff-review-empty-sub">
-        {{ isZh ? '当 Agent 编辑或写入文件后，变更会汇总显示在这里。' : 'Changes made by the agent will appear here.' }}
+        {{ t('agent.diff.empty_desc') }}
       </div>
     </div>
 
@@ -265,7 +268,11 @@ onBeforeUnmount(() => {
         <div class="review-toolbar">
           <div class="review-toolbar-left">
             <span class="review-sidebar-title">
-              {{ isZh ? `${props.diffs.length} 个变更文件` : `${props.diffs.length} files` }}
+              {{
+                props.diffs.length === 1
+                  ? t('agent.diff.files_count_one')
+                  : t('agent.diff.files_count_other', { count: props.diffs.length })
+              }}
             </span>
             <DiffChangesBadge
               :additions="totalAdditions"
@@ -284,29 +291,29 @@ onBeforeUnmount(() => {
             >
               {{
                 allAccordionExpanded
-                  ? (isZh ? '全部收起' : 'Collapse all')
-                  : (isZh ? '全部展开' : 'Expand all')
+                  ? t('agent.diff.collapse_all')
+                  : t('agent.diff.expand_all')
               }}
             </button>
 
-            <div v-if="!allDiffsPartial" class="review-seg" role="group" :aria-label="isZh ? '上下文展开模式' : 'Context mode'">
+            <div v-if="!allDiffsPartial" class="review-seg" role="group" :aria-label="t('agent.diff.context_mode')">
               <button
                 type="button"
                 class="review-seg-btn"
                 :class="{ 'is-active': localExpandMode === 'collapse' }"
-                :title="isZh ? '折叠未变更行' : 'Collapse unchanged lines'"
+                :title="t('agent.diff.collapse_unchanged')"
                 @click="setExpandMode('collapse')"
               >
-                {{ isZh ? '精简' : 'Hunks' }}
+                {{ t('agent.diff.mode_hunks') }}
               </button>
               <button
                 type="button"
                 class="review-seg-btn"
                 :class="{ 'is-active': localExpandMode === 'expand' }"
-                :title="isZh ? '展开全部未变更上下文' : 'Expand all lines'"
+                :title="t('agent.diff.expand_unchanged')"
                 @click="setExpandMode('expand')"
               >
-                {{ isZh ? '全文' : 'All' }}
+                {{ t('agent.diff.mode_all') }}
               </button>
             </div>
           </div>
@@ -354,8 +361,8 @@ onBeforeUnmount(() => {
                 v-if="item.status !== 'deleted'"
                 type="button"
                 class="review-icon-btn review-acc-open-btn"
-                :title="isZh ? '在查看器中打开源文件' : 'Open file in viewer'"
-                :aria-label="isZh ? '在查看器中打开源文件' : 'Open file in viewer'"
+                :title="t('agent.diff.open_source_title')"
+                :aria-label="t('agent.diff.open_source_title')"
                 @click.stop="emit('openFile', item.path)"
               >
                 <MsIcon name="open_in_new" size="xxs" />
@@ -380,7 +387,7 @@ onBeforeUnmount(() => {
         <aside v-if="sidebarOpen" class="review-sidebar">
           <div class="review-sidebar-header">
             <span class="review-sidebar-title">
-              {{ isZh ? `变更文件 (${props.diffs.length})` : `Changes (${props.diffs.length})` }}
+              {{ t('agent.diff.changes_header', { count: props.diffs.length }) }}
             </span>
             <DiffChangesBadge
               :additions="totalAdditions"
@@ -396,14 +403,14 @@ onBeforeUnmount(() => {
               v-model="filterQuery"
               type="search"
               class="review-search-input"
-              :placeholder="isZh ? '筛选文件…' : 'Filter files…'"
-              :aria-label="isZh ? '筛选变更文件' : 'Filter changed files'"
+              :placeholder="t('agent.diff.filter_placeholder')"
+              :aria-label="t('agent.diff.filter_aria')"
             />
             <button
               v-if="filterQuery"
               type="button"
               class="review-search-clear"
-              :aria-label="isZh ? '清除筛选' : 'Clear filter'"
+              :aria-label="t('agent.diff.clear_filter')"
               @click="filterQuery = ''"
             >
               <MsIcon name="close" size="xxs" />
@@ -412,7 +419,7 @@ onBeforeUnmount(() => {
 
           <div class="review-sidebar-list" data-scrollable>
             <div v-if="filteredDiffs.length === 0" class="review-sidebar-empty">
-              {{ isZh ? '没有匹配的变更文件' : 'No matching files' }}
+              {{ t('agent.diff.no_matching_files') }}
             </div>
             <button
               v-for="item in filteredDiffs"
@@ -447,7 +454,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="review-icon-btn"
                 :class="{ 'is-active': sidebarOpen }"
-                :title="isZh ? '展开/收起变更文件列表' : 'Toggle file list'"
+                :title="t('agent.diff.toggle_file_list')"
                 :aria-expanded="sidebarOpen"
                 @click="sidebarOpen = !sidebarOpen"
               >
@@ -459,7 +466,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="review-icon-btn"
                   :disabled="props.diffs.length <= 1"
-                  :title="isZh ? '上一个文件 (←)' : 'Previous file (←)'"
+                  :title="t('agent.diff.prev_file')"
                   @click="stepFile(-1)"
                 >
                   <MsIcon name="chevron_left" size="xs" />
@@ -471,7 +478,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="review-icon-btn"
                   :disabled="props.diffs.length <= 1"
-                  :title="isZh ? '下一个文件 (→)' : 'Next file (→)'"
+                  :title="t('agent.diff.next_file')"
                   @click="stepFile(1)"
                 >
                   <MsIcon name="chevron_right" size="xs" />
@@ -480,35 +487,35 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="review-toolbar-right">
-              <div v-if="!activeIsPartial" class="review-seg" role="group" :aria-label="isZh ? '上下文展开模式' : 'Context mode'">
+              <div v-if="!activeIsPartial" class="review-seg" role="group" :aria-label="t('agent.diff.context_mode')">
                 <button
                   type="button"
                   class="review-seg-btn"
                   :class="{ 'is-active': localExpandMode === 'collapse' }"
-                  :title="isZh ? '折叠未变更行' : 'Collapse unchanged lines'"
+                  :title="t('agent.diff.collapse_unchanged')"
                   @click="setExpandMode('collapse')"
                 >
-                  {{ isZh ? '精简' : 'Hunks' }}
+                  {{ t('agent.diff.mode_hunks') }}
                 </button>
                 <button
                   type="button"
                   class="review-seg-btn"
                   :class="{ 'is-active': localExpandMode === 'expand' }"
-                  :title="isZh ? '展开全部未变更上下文' : 'Expand all lines'"
+                  :title="t('agent.diff.expand_unchanged')"
                   @click="setExpandMode('expand')"
                 >
-                  {{ isZh ? '全文' : 'All' }}
+                  {{ t('agent.diff.mode_all') }}
                 </button>
               </div>
 
-              <div class="review-seg" role="group" :aria-label="isZh ? 'Diff 布局' : 'Diff layout'">
+              <div class="review-seg" role="group" :aria-label="t('agent.diff.layout_label')">
                 <button
                   type="button"
                   class="review-seg-btn"
                   :class="{ 'is-active': effectiveDiffStyle === 'unified' }"
                   @click="setDiffStyle('unified')"
                 >
-                  {{ isZh ? '单栏' : 'Unified' }}
+                  {{ t('agent.diff.layout_unified') }}
                 </button>
                 <button
                   type="button"
@@ -516,7 +523,7 @@ onBeforeUnmount(() => {
                   :class="{ 'is-active': effectiveDiffStyle === 'split' }"
                   @click="setDiffStyle('split')"
                 >
-                  {{ isZh ? '双栏' : 'Split' }}
+                  {{ t('agent.diff.layout_split') }}
                 </button>
               </div>
             </div>
@@ -544,11 +551,11 @@ onBeforeUnmount(() => {
                 v-if="activeDiff.status !== 'deleted'"
                 type="button"
                 class="review-open-file-btn"
-                :title="isZh ? '在查看器中打开源文件' : 'Open file in viewer'"
+                :title="t('agent.diff.open_source_title')"
                 @click="emit('openFile', activeDiff.path)"
               >
                 <MsIcon name="open_in_new" size="xxs" />
-                <span>{{ isZh ? '查看文件' : 'Open' }}</span>
+                <span>{{ t('agent.diff.open_source_btn') }}</span>
               </button>
             </div>
           </div>

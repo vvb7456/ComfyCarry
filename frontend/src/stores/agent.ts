@@ -1,10 +1,10 @@
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import { useApiFetch, redirectToLogin } from '@/composables/useApiFetch'
 import { useToast } from '@/composables/useToast'
 import i18n from '@/i18n/vue-i18n'
 import { executeUiTool, getTurnContextHint, refreshViews } from '@/services/agentBridge'
-import { apiErrorText, httpStatusFallback, networkErrorText } from '@/utils/apiError'
+import { apiErrorText, httpStatusFallback } from '@/utils/apiError'
 import {
   findCatalogModel,
   hasConfiguredAgentConfig,
@@ -13,10 +13,8 @@ import {
 import { playAgentSound, sendAgentNotification } from '@/utils/agentNotify'
 import { revokeAttachmentPreview, revokeAttachmentPreviews } from '@/components/agent/agentImageUtils'
 import {
-  deriveTurnPhase,
   IDLE_TURN_PHASE,
   viewTurnPhase,
-  type TurnPhase,
   type TurnPhaseView,
 } from '@/composables/agent/turnPhaseMachine'
 import {
@@ -53,26 +51,23 @@ import {
   type AgentModelCatalog,
   type AgentPendingConfirm,
   type AgentPendingQuestion,
-  type AgentPromptsResponse,
   type AgentQuestionDraft,
   type AgentQuestionOption,
   type AgentQueueMode,
   type AgentQueuedItem,
   type AgentQueuedMessages,
   type AgentSessionDetail,
+  type AgentSessionStatus,
   type AgentSessionSummary,
   type AgentSseEvent,
   type AgentStatusNotice,
   type AgentTakeoverState,
-  type AgentTestRequest,
-  type AgentTestResponse,
   type AgentThinkingLevel,
   type AgentToolCall,
   type AgentToolMeta,
   type AgentToolsResponse,
   type AgentTreeNode,
   type AgentTreeResponse,
-  type AgentTurnPhaseStatus,
   type AgentUploadedAttachment,
 } from '@/types/agent'
 
@@ -80,7 +75,7 @@ const TAKEOVER_WATCHDOG_MS = 20_000
 const MAX_HANDLED_UI_CALL_IDS = 500
 const MAX_HANDLED_FINISH_TASK_IDS = 200
 const SSE_BATCH_INTERVAL_MS = 16
-const SSE_IDLE_TIMEOUT_MS = 45_000
+const SSE_HEARTBEAT_TIMEOUT_MS = 25_000
 const FOREGROUND_RESYNC_THRESHOLD_MS = 20_000
 const CONFIRM_REPLY_TIMEOUT_MS = 15_000
 const QUESTION_REPLY_TIMEOUT_MS = 30_000
@@ -232,6 +227,10 @@ function normalizeQueuedMessages(raw: unknown): AgentQueuedMessages {
 }
 
 function pickSessionSummary(raw: Record<string, unknown>): AgentSessionSummary {
+  const status: AgentSessionStatus =
+    raw.status === 'running' || raw.status === 'compacting'
+      ? raw.status
+      : (raw.running === true ? 'running' : 'idle')
   return {
     id: String(raw.id ?? ''),
     title: typeof raw.title === 'string' ? raw.title : '',
@@ -241,7 +240,8 @@ function pickSessionSummary(raw: Record<string, unknown>): AgentSessionSummary {
     provider: typeof raw.provider === 'string' ? raw.provider : '',
     model: typeof raw.model === 'string' ? raw.model : '',
     thinking: (typeof raw.thinking === 'string' ? raw.thinking : 'off') as AgentThinkingLevel,
-    ...(typeof raw.running === 'boolean' ? { running: raw.running } : {}),
+    status,
+    running: status === 'running',
     ...(typeof raw.message_count === 'number' ? { message_count: raw.message_count } : {}),
   }
 }
@@ -293,10 +293,10 @@ function normalizeMessages(raw: unknown): AgentMessage[] {
     let error = typeof obj.error === 'string' ? obj.error : undefined
     if (!error && obj.is_error === true) {
       if (/^\[Error\]\s*/i.test(rawText)) {
-        error = rawText.replace(/^\[Error\]\s*/i, '').trim() || 'Agent run failed'
+        error = rawText.replace(/^\[Error\]\s*/i, '').trim() || i18n.global.t('agent.err.run_failed')
         text = ''
       } else if (!rawText.trim()) {
-        error = 'Agent run failed'
+        error = i18n.global.t('agent.err.run_failed')
         text = ''
       } else {
         error = i18n.global.t('agent.tool.status_error')
@@ -466,16 +466,11 @@ export const useAgentStore = defineStore('agent', () => {
   const catalogLoading = ref(false)
   const catalogError = ref('')
 
-  const prompts = ref<AgentPromptsResponse | null>(null)
-  const promptsLoading = ref(false)
-  const promptsError = ref('')
   const agentsMd = ref<AgentAgentsMdResponse | null>(null)
   const agentsMdLoading = ref(false)
-  const agentsMdError = ref('')
 
   const toolsMeta = ref<AgentToolMeta[]>([])
   const toolsLoading = ref(false)
-  const toolsError = ref('')
 
   // ── 会话与树形历史 ─────────────────────────────────────────
   const sessions = ref<AgentSessionSummary[]>([])
@@ -507,17 +502,14 @@ export const useAgentStore = defineStore('agent', () => {
   const activeAssistantMsgIdBySession = ref<Record<string, string | null>>({})
 
   // Internal runtime maps (non-reactive hot paths)
-  const streamControllers = new Map<string, AbortController>()
-  // Backend may keep SSE open briefly after run_end to push generated title.
-  const endedStreamControllers = new WeakSet<AbortController>()
   const lastSeqBySession = new Map<string, number>()
   const pendingTurnSplitBySession = new Set<string>()
   const runErrorNotifiedBySession = new Set<string>()
   const handledUiCallIds = new Set<string>()
   const handledFinishTaskIds = new Set<string>()
   const takeoverWatchdogs = new Map<string, ReturnType<typeof setTimeout>>()
-  const lastStreamActivityBySession = new Map<string, number>()
-  const inflightResyncBySession = new Map<string, Promise<void>>()
+  const inflightResyncBySession = new Map<string, Promise<boolean>>()
+  const reconcilingBuffersBySession = new Map<string, AgentSseEvent[]>()
 
   // 16ms SSE delta batching per session
   const pendingDeltasBySession = new Map<string, PendingDeltaBatch>()
@@ -535,10 +527,8 @@ export const useAgentStore = defineStore('agent', () => {
   // Previous timeline rows cache per session for stabilizeGroupKey
   const previousTimelineRowsBySession = new Map<string, readonly TimelineRow[]>()
 
-  // Background tasks per session (OpenCode SessionActivityChips / mergeJobList pattern)
+  // Background tasks per session
   const backgroundTasksBySession = ref<Record<string, AgentBackgroundTask[]>>({})
-  const taskSyncPendingBySession = new Map<string, Map<string, AgentBackgroundTask | null>>()
-  const taskSyncAttemptBySession = new Map<string, number>()
 
   function normalizeBackgroundTaskKind(raw: unknown): AgentBackgroundTaskKind {
     if (
@@ -618,7 +608,6 @@ export const useAgentStore = defineStore('agent', () => {
   function applyTaskStart(sessionId: string, data: Record<string, unknown>) {
     const task = normalizeBackgroundTask(data, sessionId)
     if (!task || task.status !== 'running') return
-    taskSyncPendingBySession.get(sessionId)?.set(task.id, task)
     const current = backgroundTasksBySession.value[sessionId] ?? []
     const idx = current.findIndex(t => t.id === task.id)
     const next = idx >= 0
@@ -629,41 +618,9 @@ export const useAgentStore = defineStore('agent', () => {
 
   function removeBackgroundTask(sessionId: string, taskId: string) {
     if (!taskId) return
-    taskSyncPendingBySession.get(sessionId)?.set(taskId, null)
     const current = backgroundTasksBySession.value[sessionId]
     if (!current || !current.some(t => t.id === taskId)) return
     setSessionBackgroundTasks(sessionId, current.filter(t => t.id !== taskId))
-  }
-
-  async function syncSessionTasks(sessionId: string): Promise<void> {
-    if (!sessionId) return
-    const attempt = (taskSyncAttemptBySession.get(sessionId) ?? 0) + 1
-    taskSyncAttemptBySession.set(sessionId, attempt)
-    const pendingUpdates = new Map<string, AgentBackgroundTask | null>()
-    taskSyncPendingBySession.set(sessionId, pendingUpdates)
-    try {
-      const res = await getResult<{ ok?: boolean; tasks?: unknown[] }>(
-        `/api/agent/sessions/${encodeURIComponent(sessionId)}/tasks?status=running`,
-        { silent: true },
-      )
-      if (taskSyncAttemptBySession.get(sessionId) !== attempt) return
-      if (!res.ok || !res.data || !Array.isArray(res.data.tasks)) return
-      const merged = new Map<string, AgentBackgroundTask>()
-      for (const raw of res.data.tasks) {
-        const parsed = normalizeBackgroundTask(raw, sessionId)
-        if (parsed && parsed.status === 'running') merged.set(parsed.id, parsed)
-      }
-      // OpenCode mergeJobList pattern: overlay SSE updates arrived while fetch was in flight.
-      for (const [id, update] of pendingUpdates) {
-        if (update && update.status === 'running') merged.set(id, update)
-        else merged.delete(id)
-      }
-      setSessionBackgroundTasks(sessionId, Array.from(merged.values()))
-    } finally {
-      if (taskSyncPendingBySession.get(sessionId) === pendingUpdates) {
-        taskSyncPendingBySession.delete(sessionId)
-      }
-    }
   }
 
   async function fetchLiveTaskStatus(taskId: string): Promise<AgentLiveTaskStatus | null> {
@@ -707,13 +664,16 @@ export const useAgentStore = defineStore('agent', () => {
     return backgroundTasksBySession.value[sid] ?? []
   })
 
-  let globalEventSource: EventSource | null = null
-  let globalEventReconnectTimer: ReturnType<typeof setTimeout> | null = null
-  let globalEventReconnectDelayMs = 1000
-  let globalEventHadDisconnect = false
-  let globalEventsWanted = false
-  let lastGlobalEventActivityAt = 0
+  const eventConnId = ref<string | null>(null)
+  let eventStreamController: AbortController | null = null
+  let eventStreamReconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let eventStreamHeartbeatTimer: ReturnType<typeof setTimeout> | null = null
+  let eventStreamReconnectDelayMs = 500
+  let eventStreamHadDisconnect = false
+  let eventStreamWanted = false
+  let lastEventStreamActivityAt = 0
   let pageLifecycleInstalled = false
+  const eventConnReadyResolvers: Array<(connId: string | null) => void> = []
 
   function onFileChanged(listener: (event: AgentFileChangedEvent) => void): () => void {
     fileChangedListeners.add(listener)
@@ -835,11 +795,6 @@ export const useAgentStore = defineStore('agent', () => {
       tag: `agent-confirm-${callId}`,
       onClick: () => focusSessionFromNotification(sessionId),
     })
-  }
-
-  function hasActiveRunStream(sessionId: string): boolean {
-    const ctrl = streamControllers.get(sessionId)
-    return Boolean(ctrl && !endedStreamControllers.has(ctrl))
   }
 
   // ── Computed ───────────────────────────────────────────────
@@ -1009,39 +964,6 @@ export const useAgentStore = defineStore('agent', () => {
     return [locked, ...list.filter(q => q.call_id !== locked.call_id)]
   })
 
-  function getTurnPhase(sessionId: string): TurnPhase {
-    const list = messagesBySession.value[sessionId] ?? []
-    const running = runningSessionIds.value.has(sessionId)
-    const notice = statusNoticeBySession.value[sessionId] ?? null
-    const hasPendingConfirm = pendingConfirmations.value.some(
-      c => c.session_id === sessionId && !isConfirmReplied(c.call_id),
-    )
-    const hasPendingQuestion = pendingQuestions.value.some(
-      q => q.session_id === sessionId && !isQuestionReplied(q.call_id),
-    )
-    return deriveTurnPhase({
-      running,
-      messages: list,
-      statusNotice: notice,
-      hasPendingConfirm,
-      hasPendingQuestion,
-      activeAssistantMsgId: activeAssistantMsgIdBySession.value[sessionId] ?? null,
-    })
-  }
-
-  const activeTurnPhaseState = computed<TurnPhase>(() => {
-    if (!activeSessionId.value) return IDLE_TURN_PHASE
-    return getTurnPhase(activeSessionId.value)
-  })
-
-  const activeTurnPhaseView = computed<TurnPhaseView>(() =>
-    viewTurnPhase(activeTurnPhaseState.value),
-  )
-
-  const activeTurnPhase = computed<AgentTurnPhaseStatus | null>(() =>
-    activeSessionId.value ? activeTurnPhaseState.value.status : null,
-  )
-
   const activeTimeline = computed<TimelineProjectionResult>(() => {
     const sid = activeSessionId.value
     if (!sid) {
@@ -1069,6 +991,10 @@ export const useAgentStore = defineStore('agent', () => {
     previousTimelineRowsBySession.set(sid, result.rows)
     return result
   })
+
+  const activeTurnPhaseView = computed<TurnPhaseView>(() =>
+    activeTimeline.value.sessionPhaseView,
+  )
 
   const configuredModels = computed<AgentCatalogModel[]>(() => {
     if (Array.isArray(catalog.value?.configured_models)) return catalog.value.configured_models
@@ -1175,7 +1101,11 @@ export const useAgentStore = defineStore('agent', () => {
     else next.delete(sessionId)
     runningSessionIds.value = next
     const summary = sessions.value.find(s => s.id === sessionId)
-    if (summary) summary.running = running
+    if (summary) {
+      summary.running = running
+      if (running) summary.status = 'running'
+      else if (summary.status === 'running') summary.status = compactingSessionIds.value.has(sessionId) ? 'compacting' : 'idle'
+    }
   }
 
   function markSessionCompacting(sessionId: string, compacting: boolean) {
@@ -1183,6 +1113,11 @@ export const useAgentStore = defineStore('agent', () => {
     if (compacting) next.add(sessionId)
     else next.delete(sessionId)
     compactingSessionIds.value = next
+    const summary = sessions.value.find(s => s.id === sessionId)
+    if (summary) {
+      if (compacting) summary.status = 'compacting'
+      else if (summary.status === 'compacting') summary.status = runningSessionIds.value.has(sessionId) ? 'running' : 'idle'
+    }
   }
 
   function getSessionMessages(sessionId: string): AgentMessage[] {
@@ -1398,7 +1333,7 @@ export const useAgentStore = defineStore('agent', () => {
     const callId = typeof data.call_id === 'string' ? data.call_id : ''
     if (taskId) removeBackgroundTask(sessionId, taskId)
     const status = String(data.status ?? 'done')
-    const label = String(data.label ?? data.tool ?? '后台任务')
+    const label = String(data.label ?? data.tool ?? i18n.global.t('agent.tasks.title'))
     const durationMs = typeof data.duration_ms === 'number' && Number.isFinite(data.duration_ms)
       ? data.duration_ms
       : undefined
@@ -1490,7 +1425,33 @@ export const useAgentStore = defineStore('agent', () => {
     sessionList.push(finishMsg)
   }
 
-  // ── 全局事件流 + 页面生命周期 resync ──────────────────────
+  // ── 唯一持久 SSE 事件流 + 页面生命周期对账 ────────────────
+  function resolveEventConnWaiters(connId: string | null) {
+    if (eventConnReadyResolvers.length === 0) return
+    const waiters = eventConnReadyResolvers.splice(0, eventConnReadyResolvers.length)
+    for (const resolve of waiters) resolve(connId)
+  }
+
+  function resetEventHeartbeatTimer(controller: AbortController) {
+    if (eventStreamHeartbeatTimer) {
+      clearTimeout(eventStreamHeartbeatTimer)
+      eventStreamHeartbeatTimer = null
+    }
+    if (eventStreamController !== controller || controller.signal.aborted) return
+    eventStreamHeartbeatTimer = setTimeout(() => {
+      if (eventStreamController === controller && !controller.signal.aborted) {
+        controller.abort('heartbeat_timeout')
+      }
+    }, SSE_HEARTBEAT_TIMEOUT_MS)
+  }
+
+  function clearEventHeartbeatTimer() {
+    if (eventStreamHeartbeatTimer) {
+      clearTimeout(eventStreamHeartbeatTimer)
+      eventStreamHeartbeatTimer = null
+    }
+  }
+
   function installPageLifecycleListeners() {
     if (pageLifecycleInstalled || typeof window === 'undefined' || typeof document === 'undefined') {
       return
@@ -1501,182 +1462,339 @@ export const useAgentStore = defineStore('agent', () => {
       if (document.visibilityState !== 'visible') return
       const now = Date.now()
       if (
-        globalEventsWanted
-        && lastGlobalEventActivityAt > 0
-        && now - lastGlobalEventActivityAt >= FOREGROUND_RESYNC_THRESHOLD_MS
+        eventStreamWanted
+        && (!eventStreamController || (lastEventStreamActivityAt > 0 && now - lastEventStreamActivityAt >= FOREGROUND_RESYNC_THRESHOLD_MS))
       ) {
-        reconnectGlobalEvents()
+        reconnectGlobalEvents({ markDisconnected: true })
+        return
       }
-
-      const sessionsToCheck = new Set<string>()
-      for (const sid of streamControllers.keys()) sessionsToCheck.add(sid)
-      for (const sid of runningSessionIds.value) sessionsToCheck.add(sid)
-      if (activeSessionId.value) sessionsToCheck.add(activeSessionId.value)
-
-      for (const sid of sessionsToCheck) {
-        const lastAt = lastStreamActivityBySession.get(sid) ?? lastGlobalEventActivityAt
-        if (lastAt > 0 && now - lastAt >= FOREGROUND_RESYNC_THRESHOLD_MS) {
-          void resyncSession(sid)
-        }
+      if (activeSessionId.value && lastEventStreamActivityAt > 0 && now - lastEventStreamActivityAt >= FOREGROUND_RESYNC_THRESHOLD_MS) {
+        void resyncSession(activeSessionId.value)
       }
     })
 
     window.addEventListener('online', () => {
-      if (globalEventsWanted) reconnectGlobalEvents()
-      if (activeSessionId.value) {
+      if (eventStreamWanted) {
+        reconnectGlobalEvents({ markDisconnected: true })
+      } else if (activeSessionId.value) {
         void resyncSession(activeSessionId.value)
       }
     })
   }
 
-  function reconnectGlobalEvents() {
-    if (globalEventSource) {
-      globalEventSource.close()
-      globalEventSource = null
+  function scheduleEventStreamReconnect() {
+    if (!eventStreamWanted || eventStreamReconnectTimer) return
+    const delay = eventStreamReconnectDelayMs
+    eventStreamReconnectDelayMs = Math.min(4000, eventStreamReconnectDelayMs * 2)
+    eventStreamReconnectTimer = setTimeout(() => {
+      eventStreamReconnectTimer = null
+      if (eventStreamWanted) connectGlobalEvents()
+    }, delay)
+  }
+
+  function reconnectGlobalEvents(opts?: { markDisconnected?: boolean }) {
+    clearEventHeartbeatTimer()
+    eventConnId.value = null
+    if (opts?.markDisconnected) {
+      eventStreamHadDisconnect = true
     }
-    if (globalEventsWanted) {
+    if (eventStreamController) {
+      const prev = eventStreamController
+      eventStreamController = null
+      prev.abort('reconnect')
+    }
+    if (eventStreamReconnectTimer) {
+      clearTimeout(eventStreamReconnectTimer)
+      eventStreamReconnectTimer = null
+    }
+    if (eventStreamWanted) {
+      eventStreamReconnectDelayMs = 500
       connectGlobalEvents()
     }
   }
 
+  async function ensureEventConnId(timeoutMs = 4000): Promise<string | null> {
+    if (eventConnId.value) return eventConnId.value
+    if (!eventStreamWanted) connectGlobalEvents()
+    return new Promise<string | null>((resolve) => {
+      if (eventConnId.value) {
+        resolve(eventConnId.value)
+        return
+      }
+      let settled = false
+      const done = (id: string | null) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        const idx = eventConnReadyResolvers.indexOf(done)
+        if (idx >= 0) eventConnReadyResolvers.splice(idx, 1)
+        resolve(id)
+      }
+      const timer = setTimeout(() => done(eventConnId.value), timeoutMs)
+      eventConnReadyResolvers.push(done)
+    })
+  }
+
+  function handleIncomingUnifiedEvent(ev: AgentSseEvent) {
+    lastEventStreamActivityAt = Date.now()
+    const data = ev.data
+    if (ev.type === 'heartbeat') return
+
+    if (ev.type === 'connected') {
+      const cid = typeof data.conn_id === 'string' && data.conn_id ? data.conn_id : null
+      eventConnId.value = cid
+      eventStreamReconnectDelayMs = 500
+      resolveEventConnWaiters(cid)
+
+      const nextRunning = new Set<string>()
+      if (Array.isArray(data.active_sessions)) {
+        for (const sid of data.active_sessions) {
+          if (typeof sid === 'string' && sid) nextRunning.add(sid)
+        }
+      }
+      runningSessionIds.value = nextRunning
+
+      const nextCompacting = new Set<string>()
+      if (Array.isArray(data.compacting_sessions)) {
+        for (const sid of data.compacting_sessions) {
+          if (typeof sid === 'string' && sid) nextCompacting.add(sid)
+        }
+      }
+      compactingSessionIds.value = nextCompacting
+
+      const wasDisconnected = eventStreamHadDisconnect
+      eventStreamHadDisconnect = false
+      if (activeSessionId.value && (wasDisconnected || nextRunning.has(activeSessionId.value) || nextCompacting.has(activeSessionId.value))) {
+        void resyncSession(activeSessionId.value)
+      }
+      return
+    }
+
+    const sessionId = typeof data.session_id === 'string' ? data.session_id : ''
+    if (!sessionId) return
+
+    // Buffer ALL session-scoped events (including status/tasks/title/interactions) while snapshot reconciliation is in flight.
+    const reconcileBuf = reconcilingBuffersBySession.get(sessionId)
+    if (reconcileBuf) {
+      reconcileBuf.push(ev)
+      return
+    }
+
+    enqueueSseEvent(sessionId, ev)
+  }
+
   function connectGlobalEvents() {
-    globalEventsWanted = true
+    eventStreamWanted = true
     installPageLifecycleListeners()
-    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return
-    if (globalEventSource) return
-    if (globalEventReconnectTimer) {
-      clearTimeout(globalEventReconnectTimer)
-      globalEventReconnectTimer = null
+    if (typeof window === 'undefined' || typeof fetch === 'undefined') return
+    if (eventStreamController) return
+    if (eventStreamReconnectTimer) {
+      clearTimeout(eventStreamReconnectTimer)
+      eventStreamReconnectTimer = null
     }
 
-    const es = new EventSource('/api/agent/events')
-    globalEventSource = es
-    lastGlobalEventActivityAt = Date.now()
+    const controller = new AbortController()
+    eventStreamController = controller
+    lastEventStreamActivityAt = Date.now()
+    resetEventHeartbeatTimer(controller)
 
-    es.onopen = () => {
-      lastGlobalEventActivityAt = Date.now()
-      globalEventReconnectDelayMs = 1000
-      const wasDisconnected = globalEventHadDisconnect
-      globalEventHadDisconnect = false
-      if (activeSessionId.value) {
-        void syncSessionTasks(activeSessionId.value)
-        // 断线期间可能漏掉 session_wakeup；重连成功后立即补同步并挂回会话流
-        if (wasDisconnected && !hasActiveRunStream(activeSessionId.value)) {
-          void resyncSession(activeSessionId.value)
+    void (async () => {
+      let shouldReconnect = true
+      try {
+        const res = await fetch('/api/agent/events', {
+          headers: { Accept: 'text/event-stream' },
+          signal: controller.signal,
+        })
+        if (res.status === 401) {
+          shouldReconnect = false
+          redirectToLogin()
+          return
+        }
+        if (!res.ok) {
+          eventStreamHadDisconnect = true
+          return
+        }
+        resetEventHeartbeatTimer(controller)
+        await readSseStream(
+          res,
+          (ev) => {
+            resetEventHeartbeatTimer(controller)
+            handleIncomingUnifiedEvent(ev)
+          },
+          controller.signal,
+          () => {
+            lastEventStreamActivityAt = Date.now()
+            resetEventHeartbeatTimer(controller)
+          },
+        )
+        eventStreamHadDisconnect = true
+      } catch {
+        if (!controller.signal.aborted || controller.signal.reason === 'heartbeat_timeout') {
+          eventStreamHadDisconnect = true
+        }
+      } finally {
+        if (eventStreamController === controller) {
+          clearEventHeartbeatTimer()
+          eventStreamController = null
+          eventConnId.value = null
+        }
+        if (shouldReconnect && eventStreamWanted && controller.signal.reason !== 'disconnect' && controller.signal.reason !== 'reconnect') {
+          eventStreamHadDisconnect = true
+          scheduleEventStreamReconnect()
         }
       }
-    }
-
-    es.onmessage = () => {
-      lastGlobalEventActivityAt = Date.now()
-    }
-
-    es.addEventListener('task_start', (evt: MessageEvent) => {
-      lastGlobalEventActivityAt = Date.now()
-      try {
-        const data = JSON.parse(String(evt.data || '{}')) as Record<string, unknown>
-        const sid = typeof data.session_id === 'string' ? data.session_id : ''
-        if (sid) applyTaskStart(sid, data)
-      } catch {
-        // ignore malformed event
-      }
-    })
-
-    es.addEventListener('task_finish', (evt: MessageEvent) => {
-      lastGlobalEventActivityAt = Date.now()
-      try {
-        const data = JSON.parse(String(evt.data || '{}')) as Record<string, unknown>
-        const sid = typeof data.session_id === 'string' ? data.session_id : ''
-        if (sid) applyTaskFinish(sid, data)
-      } catch {
-        // ignore malformed event
-      }
-    })
-
-    es.addEventListener('session_wakeup', (evt: MessageEvent) => {
-      lastGlobalEventActivityAt = Date.now()
-      try {
-        const data = JSON.parse(String(evt.data || '{}')) as Record<string, unknown>
-        const sid = typeof data.session_id === 'string' ? data.session_id : ''
-        if (!sid) return
-        markSessionRunning(sid, true)
-        void loadSessions()
-        if (sid === activeSessionId.value && !hasActiveRunStream(sid)) {
-          lastSeqBySession.set(sid, 0)
-          void attachSessionEvents(sid)
-        }
-      } catch {
-        // ignore malformed event
-      }
-    })
-
-    es.onerror = () => {
-      if (globalEventSource === es) {
-        es.close()
-        globalEventSource = null
-      }
-      globalEventHadDisconnect = true
-      if (globalEventsWanted && !globalEventReconnectTimer) {
-        const delay = globalEventReconnectDelayMs
-        globalEventReconnectDelayMs = Math.min(4000, globalEventReconnectDelayMs * 2)
-        globalEventReconnectTimer = setTimeout(() => {
-          globalEventReconnectTimer = null
-          if (globalEventsWanted) connectGlobalEvents()
-        }, delay)
-      }
-    }
+    })()
   }
 
   function disconnectGlobalEvents() {
-    globalEventsWanted = false
-    globalEventReconnectDelayMs = 1000
-    globalEventHadDisconnect = false
-    if (globalEventReconnectTimer) {
-      clearTimeout(globalEventReconnectTimer)
-      globalEventReconnectTimer = null
+    eventStreamWanted = false
+    eventStreamReconnectDelayMs = 500
+    eventStreamHadDisconnect = false
+    clearEventHeartbeatTimer()
+    if (eventStreamReconnectTimer) {
+      clearTimeout(eventStreamReconnectTimer)
+      eventStreamReconnectTimer = null
     }
-    if (globalEventSource) {
-      globalEventSource.close()
-      globalEventSource = null
+    if (eventStreamController) {
+      const ctrl = eventStreamController
+      eventStreamController = null
+      ctrl.abort('disconnect')
+    }
+    eventConnId.value = null
+    resolveEventConnWaiters(null)
+  }
+
+  async function attachSession(
+    sessionId: string,
+    afterSeq = lastSeqBySession.get(sessionId) ?? 0,
+  ): Promise<{ ok: boolean; status: number; code?: string; attached?: boolean; resyncRequired?: boolean }> {
+    const connId = await ensureEventConnId()
+    if (!connId) {
+      setSessionLock(sessionId, 'disconnected')
+      return { ok: false, status: 0, code: 'disconnected' }
+    }
+    const res = await postResult<{
+      ok?: boolean
+      status?: AgentSessionStatus
+      attached?: boolean
+      last_seq?: number
+      resync_required?: boolean
+      code?: string
+      error?: string
+    }>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/attach`,
+      { conn_id: connId, after_seq: afterSeq },
+      { silent: true },
+    )
+    if (res.status === 409) {
+      const code = (res.errorData as { code?: string } | undefined)?.code
+      if (code === 'session_in_use') {
+        setSessionLock(sessionId, 'in_use')
+        markSessionRunning(sessionId, true)
+        return { ok: false, status: 409, code }
+      }
+    }
+    if (!res.ok || !res.data?.ok) {
+      setSessionLock(sessionId, 'disconnected')
+      return { ok: false, status: res.status }
+    }
+    clearSessionLock(sessionId)
+    if (res.data.status === 'idle') {
+      markSessionRunning(sessionId, false)
+    } else if (res.data.status === 'running') {
+      markSessionRunning(sessionId, true)
+    }
+    return {
+      ok: true,
+      status: 200,
+      attached: Boolean(res.data.attached),
+      resyncRequired: Boolean(res.data.resync_required),
     }
   }
 
-  async function resyncSession(sessionId: string): Promise<void> {
-    if (!sessionId) return
+  async function reconcileSession(
+    sessionId: string,
+    opts?: { markDisconnectedOnError?: boolean; setLoadError?: boolean },
+  ): Promise<boolean> {
+    if (!sessionId) return false
     const existing = inflightResyncBySession.get(sessionId)
-    if (existing) return existing
+    if (existing) {
+      return existing
+    }
 
-    const task = (async () => {
-      lastStreamActivityBySession.set(sessionId, Date.now())
+    const task = (async (): Promise<boolean> => {
+      let ok = false
       flushPendingDeltas(sessionId)
-      const prevCtrl = streamControllers.get(sessionId)
-      if (prevCtrl) {
-        streamControllers.delete(sessionId)
-        prevCtrl.abort()
-      }
       clearStaleStreamingFlags(sessionId)
       clearSessionLock(sessionId)
 
-      const res = await getResult<AgentSessionDetail | Record<string, unknown>>(
-        `/api/agent/sessions/${encodeURIComponent(sessionId)}`,
-        { silent: true },
-      )
-      if (!res.ok || !res.data) {
-        if (runningSessionIds.value.has(sessionId)) {
-          setSessionLock(sessionId, 'disconnected')
+      const buffer: AgentSseEvent[] = []
+      reconcilingBuffersBySession.set(sessionId, buffer)
+      let snapshotSeq = 0
+      let isRunning = false
+      try {
+        const fetchSnapshot = async () => {
+          const cid = eventConnId.value
+          const qs = cid ? `?conn_id=${encodeURIComponent(cid)}` : ''
+          return getResult<AgentSessionDetail>(
+            `/api/agent/sessions/${encodeURIComponent(sessionId)}${qs}`,
+            { silent: true },
+          )
         }
-        return
+
+        const res = await fetchSnapshot()
+        if (!res.ok || !res.data) {
+          if (opts?.setLoadError) {
+            lastError.value = res.error || i18n.global.t('agent.err.session_load_failed')
+          }
+          if (opts?.markDisconnectedOnError && runningSessionIds.value.has(sessionId)) {
+            setSessionLock(sessionId, 'disconnected')
+          }
+          return false
+        }
+        ok = true
+        let applied = applySessionDetail(sessionId, res.data)
+        snapshotSeq = applied.lastSeq
+        isRunning = applied.isRunning
+
+        if (applied.isRunning) {
+          if (applied.inUseByOther) {
+            setSessionLock(sessionId, 'in_use')
+          } else {
+            const attached = await attachSession(sessionId, snapshotSeq)
+            if (attached.ok && attached.resyncRequired) {
+              const res2 = await fetchSnapshot()
+              if (res2.ok && res2.data) {
+                applied = applySessionDetail(sessionId, res2.data)
+                snapshotSeq = applied.lastSeq
+                isRunning = applied.isRunning
+              }
+            }
+          }
+        }
+      } finally {
+        reconcilingBuffersBySession.delete(sessionId)
       }
-      const { isRunning } = applySessionDetail(sessionId, res.data as Record<string, unknown>)
-      if (isRunning && !hasActiveRunStream(sessionId)) {
-        void attachSessionEvents(sessionId)
+
+      if (!ok) return false
+      for (const bufferedEv of buffer) {
+        if (typeof bufferedEv.seq === 'number') {
+          // If snapshot is already idle, skip stale run-scoped events from the just-finished run.
+          if (!isRunning || bufferedEv.seq <= snapshotSeq) continue
+        }
+        enqueueSseEvent(sessionId, bufferedEv)
       }
+      return true
     })().finally(() => {
       inflightResyncBySession.delete(sessionId)
     })
 
     inflightResyncBySession.set(sessionId, task)
     return task
+  }
+
+  async function resyncSession(sessionId: string): Promise<void> {
+    await reconcileSession(sessionId, { markDisconnectedOnError: true })
   }
 
   function finalizeStreamingMessage(
@@ -1729,14 +1847,6 @@ export const useAgentStore = defineStore('agent', () => {
   function setOpen(value: boolean) {
     open.value = value
     if (value) unreadCount.value = 0
-  }
-
-  function toggleOpen() {
-    setOpen(!open.value)
-  }
-
-  function clearUnread() {
-    unreadCount.value = 0
   }
 
   // ── 健康 / 服务控制 / 配置 / 模型目录 / 提示词 / 工具 ───────
@@ -1856,29 +1966,11 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
-  async function loadPrompts(): Promise<AgentPromptsResponse | null> {
-    promptsLoading.value = true
-    promptsError.value = ''
-    try {
-      const res = await getResult<AgentPromptsResponse>('/api/agent/prompts', { silent: true })
-      if (!res.ok || !res.data) {
-        promptsError.value = res.error || `HTTP ${res.status}`
-        return null
-      }
-      prompts.value = res.data
-      return res.data
-    } finally {
-      promptsLoading.value = false
-    }
-  }
-
   async function loadAgentsMd(): Promise<AgentAgentsMdResponse | null> {
     agentsMdLoading.value = true
-    agentsMdError.value = ''
     try {
       const res = await getResult<AgentAgentsMdResponse>('/api/agent/agents-md', { silent: true })
       if (!res.ok || !res.data) {
-        agentsMdError.value = res.error || `HTTP ${res.status}`
         return null
       }
       agentsMd.value = res.data
@@ -1905,35 +1997,15 @@ export const useAgentStore = defineStore('agent', () => {
 
   async function loadTools(): Promise<AgentToolMeta[]> {
     toolsLoading.value = true
-    toolsError.value = ''
     try {
       const res = await getResult<AgentToolsResponse>('/api/agent/tools', { silent: true })
       if (!res.ok || !res.data) {
-        toolsError.value = res.error || `HTTP ${res.status}`
         return toolsMeta.value
       }
       toolsMeta.value = Array.isArray(res.data.tools) ? res.data.tools : []
       return toolsMeta.value
     } finally {
       toolsLoading.value = false
-    }
-  }
-
-  async function testConnection(req: AgentTestRequest): Promise<AgentTestResponse> {
-    const res = await postResult<AgentTestResponse, AgentTestResponse>(
-      '/api/agent/test',
-      req as unknown as Record<string, unknown>,
-      { silent: true },
-    )
-    if (res.ok && res.data) {
-      return res.data
-    }
-    return {
-      ok: false,
-      latency_ms: res.errorData?.latency_ms,
-      error: res.errorData?.error || res.error || `HTTP ${res.status}`,
-      error_key: res.errorData?.error_key,
-      error_params: res.errorData?.error_params,
     }
   }
 
@@ -1953,13 +2025,13 @@ export const useAgentStore = defineStore('agent', () => {
           (a, b) => toTimestampMs(b.updated_at || b.created_at) - toTimestampMs(a.updated_at || a.created_at),
         )
       const running = new Set<string>()
+      const compacting = new Set<string>()
       for (const s of sessions.value) {
-        if (s.running || hasActiveRunStream(s.id)) running.add(s.id)
-      }
-      for (const [sid, ctrl] of streamControllers.entries()) {
-        if (!endedStreamControllers.has(ctrl)) running.add(sid)
+        if (s.status === 'compacting') compacting.add(s.id)
+        else if (s.status === 'running' || s.running) running.add(s.id)
       }
       runningSessionIds.value = running
+      compactingSessionIds.value = compacting
       sessionsLoaded.value = true
       return sessions.value
     } finally {
@@ -2003,7 +2075,7 @@ export const useAgentStore = defineStore('agent', () => {
       { silent: true },
     )
     if (!res.ok || !res.data) {
-      lastError.value = res.error || 'Failed to create session'
+      lastError.value = res.error || i18n.global.t('agent.err.session_create_failed')
       return null
     }
     const created = pickSessionSummary((res.data.session ?? res.data) as unknown as Record<string, unknown>)
@@ -2017,26 +2089,21 @@ export const useAgentStore = defineStore('agent', () => {
     return created
   }
 
-  function applySessionDetail(sessionId: string, detail: Record<string, unknown>) {
-    const sessionObj = (detail.session && typeof detail.session === 'object'
-      ? detail.session
-      : null) as Record<string, unknown> | null
-
-    if (sessionObj && typeof sessionObj.id === 'string' && sessionObj.id) {
-      const summary = pickSessionSummary(sessionObj)
+  function applySessionDetail(sessionId: string, detail: AgentSessionDetail) {
+    const sessionObj = detail.session
+    if (sessionObj?.id) {
+      const summary = pickSessionSummary(sessionObj as unknown as Record<string, unknown>)
       const idx = sessions.value.findIndex(s => s.id === summary.id)
       if (idx >= 0) sessions.value[idx] = summary
       else sessions.value = [summary, ...sessions.value]
     }
 
-    const rawUsage = sessionObj?.context_usage ?? detail.context_usage
-    const parsedUsage = normalizeContextUsage(rawUsage)
+    const parsedUsage = normalizeContextUsage(sessionObj?.context_usage)
     if (parsedUsage) {
       contextUsageBySession.value[sessionId] = parsedUsage
     }
 
-    const rawMessages = detail.messages ?? sessionObj?.messages
-    const rawActiveTasks = detail.active_tasks ?? sessionObj?.active_tasks
+    const rawActiveTasks = sessionObj?.active_tasks
     if (Array.isArray(rawActiveTasks)) {
       const parsedTasks: AgentBackgroundTask[] = []
       for (const rawTask of rawActiveTasks) {
@@ -2045,109 +2112,150 @@ export const useAgentStore = defineStore('agent', () => {
       }
       setSessionBackgroundTasks(sessionId, parsedTasks)
     }
-    if (!hasActiveRunStream(sessionId)) {
-      const normalized = normalizeMessages(rawMessages)
-      if (Array.isArray(rawActiveTasks) && rawActiveTasks.length > 0) {
-        const activeByCallId = new Map<string, string>()
-        for (const t of rawActiveTasks) {
-          if (t && typeof t === 'object') {
-            const rec = t as Record<string, unknown>
-            if (rec.status === 'running' && typeof rec.call_id === 'string' && typeof rec.id === 'string') {
-              activeByCallId.set(rec.call_id, rec.id)
-            }
-          }
+
+    const normalized = normalizeMessages(sessionObj?.messages)
+    if (Array.isArray(rawActiveTasks) && rawActiveTasks.length > 0) {
+      const activeByCallId = new Map<string, string>()
+      for (const t of rawActiveTasks) {
+        if (t && t.status === 'running' && t.call_id && t.id) {
+          activeByCallId.set(t.call_id, t.id)
         }
-        if (activeByCallId.size > 0) {
-          for (const m of normalized) {
-            for (const tc of m.tool_calls ?? []) {
-              const tid = activeByCallId.get(tc.call_id)
-              if (tid) {
-                tc.status = 'running'
-                tc.task_id = tid
-              }
+      }
+      if (activeByCallId.size > 0) {
+        for (const m of normalized) {
+          for (const tc of m.tool_calls ?? []) {
+            const tid = activeByCallId.get(tc.call_id)
+            if (tid) {
+              tc.status = 'running'
+              tc.task_id = tid
             }
           }
         }
       }
-      replaceSessionMessages(sessionId, normalized)
     }
+    replaceSessionMessages(sessionId, normalized)
 
     if (activeSessionId.value === sessionId) {
-      const treeInfo = extractTreeInfo(detail.tree ?? sessionObj?.tree)
+      const treeInfo = extractTreeInfo(sessionObj?.tree)
       if (treeInfo.nodes !== null) {
         treeNodes.value = treeInfo.nodes
       }
-
-      const rawLeafId = detail.leaf_id !== undefined
-        ? detail.leaf_id
-        : (sessionObj?.leaf_id !== undefined ? sessionObj.leaf_id : treeInfo.leafId)
+      const rawLeafId = sessionObj?.leaf_id !== undefined ? sessionObj.leaf_id : treeInfo.leafId
       if (typeof rawLeafId === 'string' || rawLeafId === null) {
         leafId.value = rawLeafId
       }
     }
 
-    const isRunning = Boolean(detail.running ?? sessionObj?.running)
-    const rawLastSeq = detail.last_seq ?? sessionObj?.last_seq
-    if (typeof rawLastSeq === 'number' && rawLastSeq > 0) {
-      lastSeqBySession.set(sessionId, rawLastSeq)
-    } else if (isRunning && rawLastSeq === 0 && !hasActiveRunStream(sessionId)) {
-      lastSeqBySession.set(sessionId, 0)
+    const rawStatus = sessionObj?.status
+    const status: AgentSessionStatus =
+      rawStatus === 'running' || rawStatus === 'compacting'
+        ? rawStatus
+        : (sessionObj?.running ? 'running' : 'idle')
+    const isRunning = status === 'running'
+    const isCompacting = status === 'compacting'
+    const inUseByOther = Boolean(sessionObj?.in_use_by_other)
+    const rawLastSeq = sessionObj?.last_seq
+    const lastSeq = typeof rawLastSeq === 'number' && Number.isFinite(rawLastSeq) && rawLastSeq > 0 ? rawLastSeq : 0
+    lastSeqBySession.set(sessionId, lastSeq)
+
+    markSessionRunning(sessionId, isRunning)
+    markSessionCompacting(sessionId, isCompacting)
+
+    if (isCompacting) {
+      statusNoticeBySession.value[sessionId] = { kind: 'compacting' }
+    } else if (isRunning && sessionObj?.retry_info) {
+      const retry = sessionObj.retry_info
+      statusNoticeBySession.value[sessionId] = {
+        kind: 'retrying',
+        ...(typeof retry.attempt === 'number' ? { attempt: retry.attempt } : {}),
+        ...(typeof retry.max_attempts === 'number' ? { max_attempts: retry.max_attempts } : {}),
+        ...(typeof retry.error_message === 'string' && retry.error_message ? { text: retry.error_message } : {}),
+      }
+    } else if (!isRunning) {
+      statusNoticeBySession.value[sessionId] = null
     }
 
-    markSessionRunning(sessionId, isRunning || hasActiveRunStream(sessionId))
-
-    const rawQueued = sessionObj?.queued ?? detail.queued
-    if (rawQueued !== undefined) {
-      queuedBySession.value[sessionId] = normalizeQueuedMessages(rawQueued)
+    if (sessionObj?.queued !== undefined) {
+      queuedBySession.value[sessionId] = normalizeQueuedMessages(sessionObj.queued)
     } else if (!isRunning) {
       queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
     }
 
-    return { isRunning }
+    if (Array.isArray(sessionObj?.pending_confirmations)) {
+      const others = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
+      const nextForSession: AgentPendingConfirm[] = []
+      for (const rec of sessionObj.pending_confirmations) {
+        if (!rec?.call_id || !rec.tool) continue
+        const rawArgs = rec.arguments ?? rec.args
+        nextForSession.push({
+          call_id: rec.call_id,
+          session_id: sessionId,
+          tool: rec.tool,
+          label: rec.label || rec.tool,
+          category: (rec.category === 'ui' || rec.category === 'bash' || rec.category === 'native')
+            ? rec.category
+            : classifyToolCategory(rec.tool),
+          args: rawArgs && typeof rawArgs === 'object' ? rawArgs : {},
+          summary: rec.summary || '',
+          created_at: Date.now(),
+        })
+      }
+      pendingConfirmations.value = [...others, ...nextForSession]
+    }
+
+    if (Array.isArray(sessionObj?.pending_questions)) {
+      const others = pendingQuestions.value.filter(q => q.session_id !== sessionId)
+      const nextForSession: AgentPendingQuestion[] = []
+      for (const rec of sessionObj.pending_questions) {
+        if (!rec?.call_id || !rec.question) continue
+        const options: AgentQuestionOption[] = Array.isArray(rec.options)
+          ? rec.options
+              .filter(o => Boolean(o && typeof o === 'object'))
+              .map(o => ({
+                label: String(o.label ?? '').trim(),
+                ...(typeof o.description === 'string' && o.description.trim()
+                  ? { description: o.description.trim() }
+                  : {}),
+              }))
+              .filter(o => Boolean(o.label))
+          : []
+        nextForSession.push({
+          call_id: rec.call_id,
+          session_id: sessionId,
+          question: rec.question,
+          options,
+          multi_select: Boolean(rec.multi_select),
+          allow_custom: rec.allow_custom !== false,
+          created_at: Date.now(),
+        })
+      }
+      pendingQuestions.value = [...others, ...nextForSession]
+    }
+
+    const rawTakeover = sessionObj?.takeover
+    if (isRunning && rawTakeover?.active) {
+      armTakeover(sessionId, rawTakeover.summary || '')
+    } else if (!isRunning) {
+      releaseTakeover(sessionId)
+    }
+
+    return { isRunning, isCompacting, inUseByOther, lastSeq }
   }
 
-  async function selectSession(
-    sessionId: string,
-    opts?: { awaitAttachConnect?: boolean },
-  ): Promise<boolean> {
+  async function selectSession(sessionId: string): Promise<boolean> {
     if (activeSessionId.value && activeSessionId.value !== sessionId) {
       revokeMessageBlobUrls(messagesBySession.value[activeSessionId.value])
     }
     activeSessionId.value = sessionId
-    clearSessionLock(sessionId)
-    void syncSessionTasks(sessionId)
-    const res = await getResult<AgentSessionDetail | Record<string, unknown>>(
-      `/api/agent/sessions/${encodeURIComponent(sessionId)}`,
-      { silent: true },
-    )
-    if (!res.ok || !res.data) {
-      lastError.value = res.error || 'Failed to load session'
-      return false
-    }
-    const { isRunning } = applySessionDetail(sessionId, res.data as Record<string, unknown>)
-    if (isRunning && !hasActiveRunStream(sessionId)) {
-      if (opts?.awaitAttachConnect) {
-        await new Promise<void>((resolve) => {
-          void attachSessionEvents(sessionId, { onConnectSettled: resolve })
-        })
-      } else {
-        void attachSessionEvents(sessionId)
-      }
-    }
-    return true
+    return reconcileSession(sessionId, { setLoadError: true })
   }
 
   async function refreshLockedSession(sessionId = activeSessionId.value): Promise<boolean> {
     if (!sessionId) return false
-    const existing = streamControllers.get(sessionId)
-    if (existing) {
-      existing.abort()
-      streamControllers.delete(sessionId)
-    }
     clearPendingDeltas(sessionId)
     clearStaleStreamingFlags(sessionId)
     clearSessionLock(sessionId)
-    const ok = await selectSession(sessionId, { awaitAttachConnect: true })
+    const ok = await selectSession(sessionId)
     if (!ok) {
       setSessionLock(sessionId, 'disconnected')
     }
@@ -2155,15 +2263,14 @@ export const useAgentStore = defineStore('agent', () => {
   }
 
   async function refreshSessionSnapshot(sessionId: string): Promise<void> {
-    if (hasActiveRunStream(sessionId) || runningSessionIds.value.has(sessionId)) return
-    const res = await getResult<AgentSessionDetail | Record<string, unknown>>(
+    if (runningSessionIds.value.has(sessionId) || compactingSessionIds.value.has(sessionId)) return
+    const res = await getResult<AgentSessionDetail>(
       `/api/agent/sessions/${encodeURIComponent(sessionId)}`,
       { silent: true },
     )
     if (!res.ok || !res.data) return
-    if (hasActiveRunStream(sessionId) || runningSessionIds.value.has(sessionId)) return
-    applySessionDetail(sessionId, res.data as Record<string, unknown>)
-    void syncSessionTasks(sessionId)
+    if (runningSessionIds.value.has(sessionId) || compactingSessionIds.value.has(sessionId)) return
+    applySessionDetail(sessionId, res.data)
   }
 
   async function renameSession(sessionId: string, title: string): Promise<boolean> {
@@ -2180,7 +2287,7 @@ export const useAgentStore = defineStore('agent', () => {
       { silent: true },
     )
     if (!res.ok) {
-      lastError.value = res.error || 'Failed to update session'
+      lastError.value = res.error || i18n.global.t('agent.err.session_update_failed')
       return false
     }
     const updated = (res.data?.session ?? res.data) as Partial<AgentSessionSummary> | undefined
@@ -2195,26 +2302,38 @@ export const useAgentStore = defineStore('agent', () => {
     return true
   }
 
+  function resetSessionRunTransientState(sessionId: string) {
+    releaseTakeover(sessionId)
+    markSessionRunning(sessionId, false)
+    markSessionCompacting(sessionId, false)
+    statusNoticeBySession.value[sessionId] = null
+    queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
+    for (const q of pendingQuestions.value) {
+      if (q.session_id === sessionId) clearQuestionDraft(q.call_id)
+    }
+    pendingConfirmations.value = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
+    pendingQuestions.value = pendingQuestions.value.filter(q => q.session_id !== sessionId)
+  }
+
   async function deleteSession(
     sessionId: string,
     opts?: { skipAutoSelect?: boolean },
   ): Promise<boolean> {
-    if (runningSessionIds.value.has(sessionId)) {
-      await abortRun(sessionId)
-    }
     const res = await delResult(
       `/api/agent/sessions/${encodeURIComponent(sessionId)}`,
       undefined,
       { silent: true },
     )
     if (!res.ok) {
-      lastError.value = res.error || 'Failed to delete session'
+      lastError.value = res.error || i18n.global.t('agent.err.session_delete_failed')
       return false
     }
     clearPendingDeltas(sessionId)
     revokeMessageBlobUrls(messagesBySession.value[sessionId])
+    resetSessionRunTransientState(sessionId)
     sessions.value = sessions.value.filter(s => s.id !== sessionId)
     delete messagesBySession.value[sessionId]
+    delete backgroundTasksBySession.value[sessionId]
     delete contextUsageBySession.value[sessionId]
     delete queuedBySession.value[sessionId]
     delete statusNoticeBySession.value[sessionId]
@@ -2223,19 +2342,10 @@ export const useAgentStore = defineStore('agent', () => {
     setActiveAssistantMsgId(sessionId, null)
     clearSessionLock(sessionId)
     lastSeqBySession.delete(sessionId)
-    lastStreamActivityBySession.delete(sessionId)
+    reconcilingBuffersBySession.delete(sessionId)
     previousTimelineRowsBySession.delete(sessionId)
     pendingTurnSplitBySession.delete(sessionId)
     runErrorNotifiedBySession.delete(sessionId)
-    releaseTakeover(sessionId)
-
-    for (const q of pendingQuestions.value) {
-      if (q.session_id === sessionId) clearQuestionDraft(q.call_id)
-    }
-    pendingConfirmations.value = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
-    pendingQuestions.value = pendingQuestions.value.filter(q => q.session_id !== sessionId)
-    markSessionRunning(sessionId, false)
-    markSessionCompacting(sessionId, false)
 
     if (activeSessionId.value === sessionId) {
       const next = opts?.skipAutoSelect ? undefined : sessions.value[0]
@@ -2271,32 +2381,41 @@ export const useAgentStore = defineStore('agent', () => {
 
   function clearLocalRunState(sessionId: string) {
     clearPendingDeltas(sessionId)
-    releaseTakeover(sessionId)
     clearSessionLock(sessionId)
     runErrorNotifiedBySession.delete(sessionId)
-    for (const q of pendingQuestions.value) {
-      if (q.session_id === sessionId) clearQuestionDraft(q.call_id)
-    }
-    pendingConfirmations.value = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
-    pendingQuestions.value = pendingQuestions.value.filter(q => q.session_id !== sessionId)
-
-    const ctrl = streamControllers.get(sessionId)
-    if (ctrl) {
-      ctrl.abort()
-      streamControllers.delete(sessionId)
-    }
-
-    markSessionRunning(sessionId, false)
-    markSessionCompacting(sessionId, false)
     clearStaleStreamingFlags(sessionId)
-    statusNoticeBySession.value[sessionId] = null
-    queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
+    resetSessionRunTransientState(sessionId)
+  }
+
+  interface RawRestoredImage {
+    data?: string
+    mime_type?: string
+    name?: string
+    uploaded_filename?: string
+    preview_url?: string
+    size?: number
+    path?: string
+  }
+
+  function normalizeRestoredImages(raw?: RawRestoredImage[] | null): AgentImageAttachment[] {
+    if (!Array.isArray(raw)) return []
+    return raw
+      .filter((img): img is RawRestoredImage & { data: string } => Boolean(img && typeof img.data === 'string' && img.data))
+      .map(img => ({
+        data: img.data,
+        mime_type: img.mime_type || 'application/octet-stream',
+        ...(img.name ? { name: img.name } : {}),
+        ...(img.uploaded_filename ? { uploaded_filename: img.uploaded_filename } : {}),
+        ...(img.preview_url ? { preview_url: img.preview_url } : {}),
+        ...(typeof img.size === 'number' ? { size: img.size } : {}),
+        ...(img.path ? { path: img.path } : {}),
+      }))
   }
 
   async function navigateTree(
     targetId: string,
     sessionId = activeSessionId.value,
-    opts?: { exact?: boolean },
+    opts?: { action?: 'edit_user' | 'switch_branch' },
   ): Promise<{
     ok: boolean
     prevLeafId?: string | null
@@ -2305,11 +2424,7 @@ export const useAgentStore = defineStore('agent', () => {
     error?: string
   }> {
     if (!sessionId) return { ok: false }
-    const wasRunning = runningSessionIds.value.has(sessionId)
-    if (wasRunning) {
-      // Detach active SSE stream locally without flashing an "aborted" message before navigate replaces messages.
-      clearLocalRunState(sessionId)
-    }
+    const action = opts?.action ?? 'switch_branch'
     const res = await postResult<{
       messages?: unknown[]
       leaf_id?: string | null
@@ -2318,29 +2433,18 @@ export const useAgentStore = defineStore('agent', () => {
       tree?: AgentTreeNode[] | AgentTreeResponse
       context_usage?: AgentContextUsage | null
       editor_text?: string
-      editor_images?: Array<{
-        data?: string
-        mime_type?: string
-        name?: string
-        uploaded_filename?: string
-        preview_url?: string
-        size?: number
-        path?: string
-      }>
+      editor_images?: RawRestoredImage[]
     }>(
       `/api/agent/sessions/${encodeURIComponent(sessionId)}/navigate`,
-      { target_id: targetId, abort_running: true, ...(opts?.exact ? { exact: true } : {}) },
+      { target_id: targetId, abort_running: true, action },
       { silent: true },
     )
     if (!res.ok || !res.data) {
       const errMsg = res.error || httpStatusFallback(res.status)
       lastError.value = errMsg
-      if (wasRunning) {
-        void resyncSession(sessionId)
-      }
       return { ok: false, error: errMsg }
     }
-    queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
+    clearLocalRunState(sessionId)
     if (Array.isArray(res.data.messages)) {
       replaceSessionMessages(sessionId, normalizeMessages(res.data.messages))
     }
@@ -2361,19 +2465,7 @@ export const useAgentStore = defineStore('agent', () => {
         void loadTree(sessionId)
       }
     }
-    const editorImages: AgentImageAttachment[] = Array.isArray(res.data.editor_images)
-      ? res.data.editor_images
-          .filter((img): img is NonNullable<typeof img> => Boolean(img && typeof img.data === 'string' && img.data))
-          .map(img => ({
-            data: img.data!,
-            mime_type: img.mime_type || 'application/octet-stream',
-            ...(img.name ? { name: img.name } : {}),
-            ...(img.uploaded_filename ? { uploaded_filename: img.uploaded_filename } : {}),
-            ...(img.preview_url ? { preview_url: img.preview_url } : {}),
-            ...(typeof img.size === 'number' ? { size: img.size } : {}),
-            ...(img.path ? { path: img.path } : {}),
-          }))
-      : []
+    const editorImages = normalizeRestoredImages(res.data.editor_images)
     return {
       ok: true,
       ...(res.data.prev_leaf_id !== undefined ? { prevLeafId: res.data.prev_leaf_id } : {}),
@@ -2406,33 +2498,22 @@ export const useAgentStore = defineStore('agent', () => {
     const outcome = await executeUiTool(tool, args)
     bumpTakeoverWatchdog(sessionId)
 
-    try {
-      const res = await fetch(`/api/agent/tool-results/${encodeURIComponent(callId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ok: outcome.ok,
-          ...(outcome.result !== undefined ? { result: outcome.result } : {}),
-          ...(outcome.error ? { error: outcome.error } : {}),
-        }),
-      })
-      if (res.status === 401) {
-        redirectToLogin()
-      }
-    } catch {
-      // backend receipt timeout handles network failure
-    }
+    // backend receipt timeout handles network failure
+    await postResult(
+      `/api/agent/tool-results/${encodeURIComponent(callId)}`,
+      {
+        ok: outcome.ok,
+        ...(outcome.result !== undefined ? { result: outcome.result } : {}),
+        ...(outcome.error ? { error: outcome.error } : {}),
+      },
+      { silent: true },
+    )
   }
 
   function acceptSseSequence(sessionId: string, ev: AgentSseEvent): boolean {
     if (typeof ev.seq !== 'number') return true
     const prev = lastSeqBySession.get(sessionId) ?? 0
-    const isReplayablePending = ev.seq === prev && (
-      ev.type === 'ui_tool_call'
-      || ev.type === 'confirm_request'
-      || ev.type === 'question_request'
-    )
-    if (ev.seq < prev || (ev.seq === prev && !isReplayablePending)) return false
+    if (ev.seq <= prev) return false
     lastSeqBySession.set(sessionId, ev.seq)
     return true
   }
@@ -2440,12 +2521,14 @@ export const useAgentStore = defineStore('agent', () => {
   function enqueueSseEvent(sessionId: string, ev: AgentSseEvent) {
     if (!acceptSseSequence(sessionId, ev)) return
     if (enqueueDeltaBatch(sessionId, ev)) return
-    flushPendingDeltas(sessionId)
-    dispatchSseEvent(sessionId, ev)
-  }
-
-  function handleSseEvent(sessionId: string, ev: AgentSseEvent) {
-    if (!acceptSseSequence(sessionId, ev)) return
+    if (ev.type === 'message_complete' && (typeof ev.data.text === 'string' || typeof ev.data.thinking === 'string')) {
+      // Discard unapplied text/thinking deltas before applying the authoritative message snapshot.
+      const batch = pendingDeltasBySession.get(sessionId)
+      if (batch) {
+        if (typeof ev.data.text === 'string' && ev.data.text.length > 0) batch.text = ''
+        if (typeof ev.data.thinking === 'string' && ev.data.thinking.trim().length > 0) batch.thinking = ''
+      }
+    }
     flushPendingDeltas(sessionId)
     dispatchSseEvent(sessionId, ev)
   }
@@ -2517,35 +2600,6 @@ export const useAgentStore = defineStore('agent', () => {
         break
       }
 
-      case 'thinking_delta': {
-        if (statusNoticeBySession.value[sessionId]?.kind === 'retrying') {
-          statusNoticeBySession.value[sessionId] = null
-        }
-        const msg = ensureStreamingAssistantMessage(sessionId, { splitIfPending: true })
-        if (msg.thinking_started_at === undefined) {
-          msg.thinking_started_at = Date.now()
-        }
-        msg.thinking_completed_at = undefined
-        msg.thinking_streaming = true
-        const delta = String(data.delta ?? data.text ?? '')
-        msg.thinking = (msg.thinking || '') + delta
-        msg.thinking_collapsed = false
-        bumpTakeoverWatchdog(sessionId)
-        break
-      }
-
-      case 'text_delta': {
-        if (statusNoticeBySession.value[sessionId]?.kind === 'retrying') {
-          statusNoticeBySession.value[sessionId] = null
-        }
-        const msg = ensureStreamingAssistantMessage(sessionId, { splitIfPending: true })
-        closeThinkingOnMessage(msg)
-        const delta = String(data.delta ?? data.text ?? '')
-        msg.text += delta
-        bumpTakeoverWatchdog(sessionId)
-        break
-      }
-
       case 'tool_start': {
         if (statusNoticeBySession.value[sessionId]?.kind === 'retrying') {
           statusNoticeBySession.value[sessionId] = null
@@ -2581,22 +2635,6 @@ export const useAgentStore = defineStore('agent', () => {
         } else {
           bumpTakeoverWatchdog(sessionId)
         }
-        break
-      }
-
-      case 'tool_update': {
-        const msg = ensureStreamingAssistantMessage(sessionId)
-        const callId = String(data.call_id ?? data.id ?? '')
-        const tc = msg.tool_calls?.find(t => t.call_id === callId)
-        if (tc) {
-          if (typeof data.text === 'string') {
-            tc.partial_output = data.text
-          } else {
-            const chunk = String(data.delta ?? data.output ?? '')
-            tc.partial_output = (tc.partial_output || '') + chunk
-          }
-        }
-        bumpTakeoverWatchdog(sessionId)
         break
       }
 
@@ -2785,10 +2823,10 @@ export const useAgentStore = defineStore('agent', () => {
           splitIfPending: hasText || hasThinking || hasImages,
         })
         const isToolUseTurn = data.stop_reason === 'toolUse'
-        if (hasText && !msg.text) {
+        if (hasText) {
           msg.text = data.text as string
         }
-        if (hasThinking && !msg.thinking) {
+        if (hasThinking) {
           msg.thinking = data.thinking as string
         }
         if (typeof data.entry_id === 'string') {
@@ -2840,6 +2878,24 @@ export const useAgentStore = defineStore('agent', () => {
         if (statusNoticeBySession.value[sessionId]?.kind === 'compacting') {
           statusNoticeBySession.value[sessionId] = null
         }
+        if (data.context_usage !== undefined) {
+          const parsedUsage = normalizeContextUsage(data.context_usage)
+          if (parsedUsage) {
+            contextUsageBySession.value[sessionId] = parsedUsage
+          }
+        }
+        if (data.reason === 'manual') {
+          const errMsg = typeof data.error_message === 'string' ? data.error_message : ''
+          if (errMsg && !data.aborted) {
+            lastError.value = errMsg
+            toast(i18n.global.t('agent.context.compact_failed', { error: errMsg }), 'error')
+          } else if (!data.aborted) {
+            toast(i18n.global.t('agent.context.compact_done'), 'info')
+            if (activeSessionId.value === sessionId) {
+              void refreshSessionSnapshot(sessionId)
+            }
+          }
+        }
         bumpTakeoverWatchdog(sessionId)
         break
       }
@@ -2884,17 +2940,88 @@ export const useAgentStore = defineStore('agent', () => {
         break
       }
 
+      case 'session_status': {
+        const status = data.status as AgentSessionStatus | undefined
+        const wasLockedInUse = sessionLockBySession.value[sessionId] === 'in_use'
+        if (status === 'running') {
+          markSessionRunning(sessionId, true)
+          markSessionCompacting(sessionId, false)
+          if (data.retry && typeof data.retry === 'object') {
+            const retry = data.retry as Record<string, unknown>
+            statusNoticeBySession.value[sessionId] = {
+              kind: 'retrying',
+              ...(typeof retry.attempt === 'number' ? { attempt: retry.attempt } : {}),
+              ...(typeof retry.max_attempts === 'number' ? { max_attempts: retry.max_attempts } : {}),
+              ...(typeof retry.error_message === 'string' && retry.error_message ? { text: retry.error_message } : {}),
+            }
+          }
+        } else if (status === 'compacting') {
+          markSessionRunning(sessionId, false)
+          markSessionCompacting(sessionId, true)
+          statusNoticeBySession.value[sessionId] = { kind: 'compacting' }
+        } else if (status === 'idle') {
+          markSessionRunning(sessionId, false)
+          markSessionCompacting(sessionId, false)
+          if (statusNoticeBySession.value[sessionId]) {
+            statusNoticeBySession.value[sessionId] = null
+          }
+          if (wasLockedInUse) {
+            clearSessionLock(sessionId)
+            if (activeSessionId.value === sessionId) {
+              void resyncSession(sessionId)
+            }
+          }
+        }
+        break
+      }
+
+      case 'session_wakeup': {
+        markSessionRunning(sessionId, true)
+        if (activeSessionId.value === sessionId) {
+          void resyncSession(sessionId)
+        }
+        break
+      }
+
+      case 'interaction_resolved': {
+        const kind = data.kind
+        const callIds = Array.isArray(data.call_ids)
+          ? data.call_ids.filter((id): id is string => typeof id === 'string' && Boolean(id))
+          : []
+        if (callIds.length === 0) break
+        const idSet = new Set(callIds)
+        if (kind === 'confirm') {
+          if (data.decision === 'allow_always') {
+            config.value = { ...config.value, bash_confirm: false }
+          }
+          pendingConfirmations.value = pendingConfirmations.value.filter(c => !idSet.has(c.call_id))
+          const nextStatus: AgentToolCall['status'] = (data.decision === 'deny' || typeof data.reason === 'string')
+            ? 'denied'
+            : 'running'
+          const list = messagesBySession.value[sessionId]
+          if (list) {
+            for (const m of list) {
+              for (const tc of m.tool_calls ?? []) {
+                if (idSet.has(tc.call_id) && tc.status === 'pending_confirm') {
+                  tc.status = nextStatus
+                }
+              }
+            }
+          }
+        } else if (kind === 'question') {
+          pendingQuestions.value = pendingQuestions.value.filter(q => !idSet.has(q.call_id))
+          for (const id of callIds) {
+            clearQuestionDraft(id)
+          }
+        }
+        break
+      }
+
       case 'run_error': {
-        const errText = String(data.error ?? data.message ?? 'Agent run failed')
+        const errText = String(data.error ?? data.message ?? i18n.global.t('agent.err.run_failed'))
         lastError.value = errText
         finalizeStreamingMessage(sessionId, { error: errText, createIfMissing: true })
-        releaseTakeover(sessionId)
-        markSessionRunning(sessionId, false)
-        markSessionCompacting(sessionId, false)
-        statusNoticeBySession.value[sessionId] = null
-        queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
-        pendingConfirmations.value = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
-        pendingQuestions.value = pendingQuestions.value.filter(q => q.session_id !== sessionId)
+        resetSessionRunTransientState(sessionId)
         if (!runErrorNotifiedBySession.has(sessionId)) {
           runErrorNotifiedBySession.add(sessionId)
           notifyRunOutcome(sessionId, 'error', errText)
@@ -2906,18 +3033,13 @@ export const useAgentStore = defineStore('agent', () => {
         const hadError = runErrorNotifiedBySession.has(sessionId)
         runErrorNotifiedBySession.delete(sessionId)
         finalizeStreamingMessage(sessionId, { aborted: Boolean(data.aborted), cleanEnd: true })
-        releaseTakeover(sessionId)
-        markSessionRunning(sessionId, false)
-        markSessionCompacting(sessionId, false)
-        statusNoticeBySession.value[sessionId] = null
-        queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
-        pendingConfirmations.value = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
-        pendingQuestions.value = pendingQuestions.value.filter(q => q.session_id !== sessionId)
-        if (!data.idle && !data.aborted && !hadError) {
+        resetSessionRunTransientState(sessionId)
+        clearSessionLock(sessionId)
+        if (!data.aborted && !hadError) {
           notifyRunOutcome(sessionId, 'done')
         }
         void loadSessions()
-        if (!data.idle && activeSessionId.value === sessionId && !streamControllers.has(sessionId)) {
+        if (activeSessionId.value === sessionId) {
           void refreshSessionSnapshot(sessionId)
         }
         break
@@ -2925,76 +3047,7 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
-  // ── 统一 SSE 流消费（16ms 合帧 + 45s 静默心跳看门狗）────────
-  async function consumeSessionStream(
-    sessionId: string,
-    controller: AbortController,
-    response: Response,
-  ): Promise<{ sawRunEnd: boolean; stalled: boolean }> {
-    installPageLifecycleListeners()
-    let sawRunEnd = false
-    let stalled = false
-    let watchdog: ReturnType<typeof setTimeout> | undefined
-
-    const touchActivity = () => {
-      lastStreamActivityBySession.set(sessionId, Date.now())
-      if (watchdog) clearTimeout(watchdog)
-      if (endedStreamControllers.has(controller) || controller.signal.aborted) return
-      watchdog = setTimeout(() => {
-        stalled = true
-        controller.abort('stalled')
-      }, SSE_IDLE_TIMEOUT_MS)
-    }
-
-    touchActivity()
-    try {
-      await readSseStream(
-        response,
-        (ev) => {
-          if (ev.type === 'run_end') {
-            endedStreamControllers.add(controller)
-            if (watchdog) {
-              clearTimeout(watchdog)
-              watchdog = undefined
-            }
-            if (!ev.data.idle) sawRunEnd = true
-          }
-          enqueueSseEvent(sessionId, ev)
-        },
-        controller.signal,
-        touchActivity,
-      )
-      flushPendingDeltas(sessionId)
-      return { sawRunEnd, stalled }
-    } finally {
-      if (watchdog) clearTimeout(watchdog)
-      flushPendingDeltas(sessionId)
-    }
-  }
-
-  function cleanupSessionStream(
-    sessionId: string,
-    controller: AbortController,
-    sawRunEnd: boolean,
-  ) {
-    if (streamControllers.get(sessionId) !== controller) return
-    streamControllers.delete(sessionId)
-    finalizeStreamingMessage(sessionId)
-    releaseTakeover(sessionId)
-    if (!sessionLockBySession.value[sessionId]) {
-      markSessionRunning(sessionId, false)
-    }
-    markSessionCompacting(sessionId, false)
-    statusNoticeBySession.value[sessionId] = null
-    queuedBySession.value[sessionId] = { steering: [], follow_up: [] }
-    pendingConfirmations.value = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
-    pendingQuestions.value = pendingQuestions.value.filter(q => q.session_id !== sessionId)
-    if (sawRunEnd && activeSessionId.value === sessionId) {
-      void refreshSessionSnapshot(sessionId)
-    }
-  }
-
-  // ── 发送消息 / 重试 / 重连事件流 / 插话 / 中止 / 确认 ──────
+  // ── 发送消息 / 重试 / 中止 / 压缩 / 队列 / 审批 ────────────
   async function uploadChatImages(
     images: AgentImageAttachment[],
   ): Promise<
@@ -3025,89 +3078,90 @@ export const useAgentStore = defineStore('agent', () => {
 
       const form = new FormData()
       form.append('file', img.file, img.name || img.file.name || 'file')
-      try {
-        const resp = await fetch('/api/agent/attachments', {
-          method: 'POST',
-          body: form,
-        })
-        if (resp.status === 401) {
-          redirectToLogin()
-          return { ok: false, error: 'Unauthorized' }
-        }
-        const json = await resp.json().catch(() => ({})) as Record<string, unknown>
-        if (!resp.ok || typeof json.filename !== 'string' || !json.filename) {
-          return { ok: false, error: apiErrorText(json, httpStatusFallback(resp.status)) }
-        }
-        const filename = json.filename
-        const width = typeof json.width === 'number' ? json.width : undefined
-        const height = typeof json.height === 'number' ? json.height : undefined
-        const size = typeof json.size === 'number' ? json.size : img.size
-        const attPath = typeof json.path === 'string' ? json.path : undefined
-        const resolvedMime = typeof json.mime_type === 'string' && json.mime_type
-          ? json.mime_type
-          : (img.mime_type || 'application/octet-stream')
-        const previewApi = `/api/agent/attachments/${encodeURIComponent(filename)}`
-        attachments.push({
-          filename,
-          name: img.name || img.file.name,
-          width,
-          height,
-          size,
-          path: attPath,
-          mime_type: resolvedMime,
-        })
-        displayImages.push({
-          data: previewApi,
-          mime_type: resolvedMime,
-          name: img.name || img.file.name || filename,
-          preview_url: img.preview_url || previewApi,
-          uploaded_filename: filename,
-          width,
-          height,
-          size,
-          path: attPath,
-        })
-      } catch (e: unknown) {
-        return { ok: false, error: networkErrorText(e) }
+      const resp = await postResult<Record<string, unknown>>(
+        '/api/agent/attachments',
+        form,
+        { silent: true },
+      )
+      if (resp.status === 401) {
+        return { ok: false, error: 'Unauthorized' }
       }
+      const json = resp.data
+      if (!resp.ok || !json || typeof json.filename !== 'string' || !json.filename) {
+        return {
+          ok: false,
+          error: resp.error || apiErrorText(json, httpStatusFallback(resp.status)),
+        }
+      }
+      const filename = json.filename
+      const width = typeof json.width === 'number' ? json.width : undefined
+      const height = typeof json.height === 'number' ? json.height : undefined
+      const size = typeof json.size === 'number' ? json.size : img.size
+      const attPath = typeof json.path === 'string' ? json.path : undefined
+      const resolvedMime = typeof json.mime_type === 'string' && json.mime_type
+        ? json.mime_type
+        : (img.mime_type || 'application/octet-stream')
+      const previewApi = `/api/agent/attachments/${encodeURIComponent(filename)}`
+      attachments.push({
+        filename,
+        name: img.name || img.file.name,
+        width,
+        height,
+        size,
+        path: attPath,
+        mime_type: resolvedMime,
+      })
+      displayImages.push({
+        data: previewApi,
+        mime_type: resolvedMime,
+        name: img.name || img.file.name || filename,
+        preview_url: img.preview_url || previewApi,
+        uploaded_filename: filename,
+        width,
+        height,
+        size,
+        path: attPath,
+      })
     }
 
     return { ok: true, attachments, displayImages }
   }
 
+  type SubmitMessageResult = {
+    ok: boolean
+    error?: string
+    status?: 'started' | 'queued'
+  }
+
   async function sendMessage(payload: {
     text: string
     images?: AgentImageAttachment[]
+    behavior?: AgentQueueMode
     mode?: AgentMode
     provider?: string
     model?: string
     thinking?: AgentThinkingLevel
-    _noFallback?: boolean
-  }): Promise<{ ok: boolean; error?: string; streamStarted?: boolean }> {
+  }): Promise<SubmitMessageResult> {
     const trimmed = payload.text.trim()
     const images = payload.images ?? []
     if (!trimmed && images.length === 0) {
-      return { ok: false, error: 'Empty message', streamStarted: false }
+      return { ok: false, error: 'Empty message' }
     }
 
-    let sessionId = activeSessionId.value
-    if (sessionId && runningSessionIds.value.has(sessionId)) {
-      return await steer(trimmed, config.value.queue_mode ?? 'steer', images)
-    }
-
-    // Upload images before lazily creating a new session so a failed upload never leaves an empty session behind.
+    // Upload attachments before lazily creating a new session so a failed upload never leaves an empty session behind.
     let uploadedAttachments: AgentUploadedAttachment[] = []
     let displayImages: AgentImageAttachment[] = images
     if (images.length > 0) {
       const up = await uploadChatImages(images)
       if (!up.ok) {
         lastError.value = up.error
-        return { ok: false, error: up.error, streamStarted: false }
+        return { ok: false, error: up.error }
       }
       uploadedAttachments = up.attachments
       displayImages = up.displayImages
     }
 
+    let sessionId = activeSessionId.value
     let createdFresh = false
     if (!sessionId) {
       const created = await createSession({
@@ -3116,50 +3170,40 @@ export const useAgentStore = defineStore('agent', () => {
         model: payload.model,
         thinking: payload.thinking,
       })
-      if (!created) return { ok: false, error: lastError.value || 'Failed to create session', streamStarted: false }
+      if (!created) {
+        return {
+          ok: false,
+          error: lastError.value || i18n.global.t('agent.err.session_create_failed'),
+        }
+      }
       sessionId = created.id
       createdFresh = true
     }
 
-    if (runningSessionIds.value.has(sessionId)) {
-      return await steer(trimmed, config.value.queue_mode ?? 'steer', images)
-    }
-
+    const connId = await ensureEventConnId()
     const inlineImages = uploadedAttachments.length === 0
       ? images.filter(img => !img.file && img.data)
       : []
 
     const list = getSessionMessages(sessionId)
+    const optimisticUser = !runningSessionIds.value.has(sessionId)
     const userMsgId = makeLocalId('usr')
-    list.push({
-      id: userMsgId,
-      role: 'user',
-      text: trimmed,
-      images: displayImages.length ? displayImages : undefined,
-      timestamp: Date.now(),
-    })
+    if (optimisticUser) {
+      list.push({
+        id: userMsgId,
+        role: 'user',
+        text: trimmed,
+        images: displayImages.length ? displayImages : undefined,
+        timestamp: Date.now(),
+      })
+      lastSeqBySession.set(sessionId, 0)
+      runErrorNotifiedBySession.delete(sessionId)
+    }
 
-    const prevController = streamControllers.get(sessionId)
-    if (prevController) prevController.abort()
-    clearPendingDeltas(sessionId)
-    clearSessionLock(sessionId)
-
-    const controller = new AbortController()
-    streamControllers.set(sessionId, controller)
-    lastSeqBySession.set(sessionId, 0)
-    runErrorNotifiedBySession.delete(sessionId)
-    markSessionRunning(sessionId, true)
-    lastError.value = ''
-
-    let streamStarted = false
-    let sawRunEnd = false
-    let stalled = false
-    const isStalled = () => stalled || controller.signal.reason === 'stalled'
-
-    const removeUnsentUserMessage = () => {
+    const removeOptimisticUser = (rollbackFreshSession: boolean) => {
       const idx = list.findIndex(m => m.id === userMsgId)
       if (idx >= 0) list.splice(idx, 1)
-      if (createdFresh && list.length === 0) {
+      if (rollbackFreshSession && createdFresh && list.length === 0) {
         createdFresh = false
         if (activeSessionId.value === sessionId) {
           activeSessionId.value = null
@@ -3170,107 +3214,86 @@ export const useAgentStore = defineStore('agent', () => {
       }
     }
 
-    try {
-      const res = await fetch(`/api/agent/sessions/${encodeURIComponent(sessionId)}/runs`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          text: trimmed,
-          ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
-          ...(inlineImages.length
-            ? {
-                images: inlineImages.map(img => ({
-                  data: img.data,
-                  mime_type: img.mime_type,
-                  ...(img.name ? { name: img.name } : {}),
-                })),
-              }
-            : {}),
-          ...(getTurnContextHint() ? { turn_context: getTurnContextHint() } : {}),
-          mode: normalizeAgentMode(payload.mode ?? activeMode.value),
-          provider: payload.provider ?? activeProviderId.value,
-          model: payload.model ?? activeModelId.value,
-          thinking: payload.thinking ?? activeThinking.value,
-        }),
-      })
+    lastError.value = ''
+    const res = await postResult<{
+      ok?: boolean
+      status?: 'started' | 'queued'
+      behavior?: AgentQueueMode
+      run_id?: string
+      queued?: AgentQueuedMessages
+      code?: string
+      error?: string
+    }>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/messages`,
+      {
+        text: trimmed,
+        ...(connId ? { conn_id: connId } : {}),
+        ...(payload.behavior ? { behavior: payload.behavior } : { behavior: config.value.queue_mode ?? 'steer' }),
+        ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
+        ...(inlineImages.length
+          ? {
+              images: inlineImages.map(img => ({
+                data: img.data,
+                mime_type: img.mime_type,
+                ...(img.name ? { name: img.name } : {}),
+              })),
+            }
+          : {}),
+        ...(getTurnContextHint() ? { turn_context: getTurnContextHint() } : {}),
+        mode: normalizeAgentMode(payload.mode ?? activeMode.value),
+        provider: payload.provider ?? activeProviderId.value,
+        model: payload.model ?? activeModelId.value,
+        thinking: payload.thinking ?? activeThinking.value,
+      },
+      { silent: true },
+    )
 
-      if (res.status === 401) {
-        removeUnsentUserMessage()
-        redirectToLogin()
-        return { ok: false, error: 'Unauthorized', streamStarted: false }
+    if (!res.ok || !res.data?.ok) {
+      removeOptimisticUser(true)
+      const errCode = (res.errorData as { code?: string } | undefined)?.code
+      if (res.status === 409 && errCode === 'session_in_use') {
+        setSessionLock(sessionId, 'in_use')
+        markSessionRunning(sessionId, true)
       }
-
-      if (!res.ok) {
-        removeUnsentUserMessage()
-        const errBody = await res.json().catch(() => null) as { error?: string; message?: string; error_key?: string } | null
-        const errMsg = apiErrorText(errBody, httpStatusFallback(res.status))
-        // Race recovery: a background wakeup or reconnect may have started a run right before POST /runs.
-        // Transparently switch to steer + attach the running SSE stream instead of blocking the user.
-        if (
-          res.status === 409
-          && !payload._noFallback
-          && !errMsg.includes('压缩')
-        ) {
-          if (streamControllers.get(sessionId) === controller) {
-            streamControllers.delete(sessionId)
-          }
-          markSessionRunning(sessionId, true)
-          if (!hasActiveRunStream(sessionId)) {
-            void attachSessionEvents(sessionId)
-          }
-          const steered = await steer(trimmed, config.value.queue_mode ?? 'steer', images, { _noFallback: true })
-          return { ...steered, streamStarted: steered.ok }
-        }
-        lastError.value = errMsg
-        return { ok: false, error: errMsg, streamStarted: false }
-      }
-
-      streamStarted = true
-      const outcome = await consumeSessionStream(sessionId, controller, res)
-      sawRunEnd = outcome.sawRunEnd
-      stalled = outcome.stalled
-      if (isStalled()) {
-        void resyncSession(sessionId)
-        return { ok: true, streamStarted: true }
-      }
-      if (!endedStreamControllers.has(controller) && !controller.signal.aborted) {
-        setSessionLock(sessionId, 'disconnected')
-      }
-      return { ok: true, streamStarted: true }
-    } catch (e: unknown) {
-      if (isStalled()) {
-        void resyncSession(sessionId)
-        return { ok: true, streamStarted: true }
-      }
-      if (controller.signal.aborted) {
-        return { ok: true, streamStarted }
-      }
-      const errMsg = networkErrorText(e)
+      const errMsg = res.error || apiErrorText(res.errorData, httpStatusFallback(res.status))
       lastError.value = errMsg
-      if (!streamStarted) {
-        removeUnsentUserMessage()
-        return { ok: false, error: errMsg, streamStarted: false }
-      }
-      setSessionLock(sessionId, 'disconnected')
-      return { ok: false, error: errMsg, streamStarted: true }
-    } finally {
-      if (!isStalled()) {
-        cleanupSessionStream(sessionId, controller, sawRunEnd)
-      }
+      return { ok: false, error: errMsg }
     }
+
+    clearSessionLock(sessionId)
+    if (res.data.status === 'queued') {
+      if (optimisticUser) removeOptimisticUser(false)
+      if (res.data.queued) {
+        queuedBySession.value[sessionId] = normalizeQueuedMessages(res.data.queued)
+      }
+      markSessionRunning(sessionId, true)
+      revokeAttachmentPreviews(images)
+      return { ok: true, status: 'queued' }
+    }
+
+    // Started a fresh run: if we didn't insert an optimistic bubble (e.g. run ended right before submit), insert now.
+    if (!optimisticUser) {
+      list.push({
+        id: userMsgId,
+        role: 'user',
+        text: trimmed,
+        images: displayImages.length ? displayImages : undefined,
+        timestamp: Date.now(),
+      })
+      lastSeqBySession.set(sessionId, 0)
+      runErrorNotifiedBySession.delete(sessionId)
+    }
+    markSessionRunning(sessionId, true)
+    return { ok: true, status: 'started' }
   }
 
-  async function retryLastRun(): Promise<{ ok: boolean; error?: string; streamStarted?: boolean }> {
+  async function retryLastRun(): Promise<SubmitMessageResult> {
     const sessionId = activeSessionId.value
     if (!sessionId) {
-      return { ok: false, error: 'No active session', streamStarted: false }
+      return { ok: false, error: i18n.global.t('agent.err.no_active_session') }
     }
-    if (runningSessionIds.value.has(sessionId)) {
-      return { ok: false, error: 'Session is busy', streamStarted: false }
+    if (runningSessionIds.value.has(sessionId) || compactingSessionIds.value.has(sessionId)) {
+      return { ok: false, error: i18n.global.t('agent.err.session_busy') }
     }
 
     const list = getSessionMessages(sessionId)
@@ -3280,312 +3303,86 @@ export const useAgentStore = defineStore('agent', () => {
       removedMsg = list.pop() ?? null
     }
 
-    const prevController = streamControllers.get(sessionId)
-    if (prevController) prevController.abort()
-    clearPendingDeltas(sessionId)
-    clearSessionLock(sessionId)
-
-    const controller = new AbortController()
-    streamControllers.set(sessionId, controller)
+    const connId = await ensureEventConnId()
     lastSeqBySession.set(sessionId, 0)
     runErrorNotifiedBySession.delete(sessionId)
-    markSessionRunning(sessionId, true)
     lastError.value = ''
 
-    let streamStarted = false
-    let sawRunEnd = false
-    let stalled = false
-    const isStalled = () => stalled || controller.signal.reason === 'stalled'
-
-    const restoreRemoved = () => {
-      if (removedMsg) {
-        list.push(removedMsg)
-        removedMsg = null
-      }
-    }
-
-    try {
-      const res = await fetch(`/api/agent/sessions/${encodeURIComponent(sessionId)}/runs`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          retry: true,
-          mode: normalizeAgentMode(activeMode.value),
-          provider: activeProviderId.value,
-          model: activeModelId.value,
-          thinking: activeThinking.value,
-        }),
-      })
-
-      if (res.status === 401) {
-        restoreRemoved()
-        redirectToLogin()
-        return { ok: false, error: 'Unauthorized', streamStarted: false }
-      }
-
-      if (!res.ok) {
-        restoreRemoved()
-        const errBody = await res.json().catch(() => null) as { error?: string; message?: string; error_key?: string } | null
-        const errMsg = apiErrorText(errBody, httpStatusFallback(res.status))
-        lastError.value = errMsg
-        return { ok: false, error: errMsg, streamStarted: false }
-      }
-
-      streamStarted = true
-      const outcome = await consumeSessionStream(sessionId, controller, res)
-      sawRunEnd = outcome.sawRunEnd
-      stalled = outcome.stalled
-      if (isStalled()) {
-        void resyncSession(sessionId)
-        return { ok: true, streamStarted: true }
-      }
-      if (!endedStreamControllers.has(controller) && !controller.signal.aborted) {
-        setSessionLock(sessionId, 'disconnected')
-      }
-      return { ok: true, streamStarted: true }
-    } catch (e: unknown) {
-      if (isStalled()) {
-        void resyncSession(sessionId)
-        return { ok: true, streamStarted: true }
-      }
-      if (controller.signal.aborted) {
-        return { ok: true, streamStarted }
-      }
-      const errMsg = networkErrorText(e)
-      lastError.value = errMsg
-      if (!streamStarted) {
-        restoreRemoved()
-        return { ok: false, error: errMsg, streamStarted: false }
-      }
-      setSessionLock(sessionId, 'disconnected')
-      return { ok: false, error: errMsg, streamStarted: true }
-    } finally {
-      if (!isStalled()) {
-        cleanupSessionStream(sessionId, controller, sawRunEnd)
-      }
-    }
-  }
-
-  async function attachSessionEvents(
-    sessionId: string,
-    opts?: { onConnectSettled?: () => void },
-  ): Promise<void> {
-    let connectSettled = false
-    const notifyConnectSettled = () => {
-      if (connectSettled) return
-      connectSettled = true
-      opts?.onConnectSettled?.()
-    }
-    if (hasActiveRunStream(sessionId)) {
-      notifyConnectSettled()
-      return
-    }
-    const prevController = streamControllers.get(sessionId)
-    if (prevController) prevController.abort()
-    clearPendingDeltas(sessionId)
-
-    const controller = new AbortController()
-    streamControllers.set(sessionId, controller)
-    const afterSeq = lastSeqBySession.get(sessionId) ?? 0
-    let sawRunEnd = false
-    let stalled = false
-    const isStalled = () => stalled || controller.signal.reason === 'stalled'
-
-    try {
-      const qs = new URLSearchParams({ after_seq: String(afterSeq) })
-      const res = await fetch(
-        `/api/agent/sessions/${encodeURIComponent(sessionId)}/events?${qs.toString()}`,
-        {
-          headers: { Accept: 'text/event-stream' },
-          signal: controller.signal,
-        },
-      )
-      if (res.status === 401) {
-        notifyConnectSettled()
-        redirectToLogin()
-        return
-      }
-      if (res.status === 409) {
-        setSessionLock(sessionId, 'in_use')
-        markSessionRunning(sessionId, true)
-        notifyConnectSettled()
-        return
-      }
-      if (!res.ok) {
-        setSessionLock(sessionId, 'disconnected')
-        notifyConnectSettled()
-        return
-      }
-      clearSessionLock(sessionId)
-      notifyConnectSettled()
-      const outcome = await consumeSessionStream(sessionId, controller, res)
-      sawRunEnd = outcome.sawRunEnd
-      stalled = outcome.stalled
-      if (isStalled()) {
-        void resyncSession(sessionId)
-        return
-      }
-      if (!endedStreamControllers.has(controller) && !controller.signal.aborted) {
-        setSessionLock(sessionId, 'disconnected')
-      }
-    } catch {
-      notifyConnectSettled()
-      if (isStalled()) {
-        void resyncSession(sessionId)
-        return
-      }
-      if (!controller.signal.aborted) {
-        setSessionLock(sessionId, 'disconnected')
-      }
-    } finally {
-      notifyConnectSettled()
-      if (!isStalled()) {
-        cleanupSessionStream(sessionId, controller, sawRunEnd)
-      }
-    }
-  }
-
-  async function steer(
-    text: string,
-    behavior: AgentQueueMode = config.value.queue_mode ?? 'steer',
-    images: AgentImageAttachment[] = [],
-    opts?: { _noFallback?: boolean },
-  ): Promise<{ ok: boolean; error?: string }> {
-    const sessionId = activeSessionId.value
-    if (!sessionId) return { ok: false, error: 'No active session' }
-    const trimmed = text.trim()
-    if (!trimmed && images.length === 0) return { ok: false, error: 'Empty message' }
-
-    let uploadedAttachments: AgentUploadedAttachment[] = []
-    if (images.length > 0) {
-      const up = await uploadChatImages(images)
-      if (!up.ok) {
-        return { ok: false, error: up.error }
-      }
-      uploadedAttachments = up.attachments
-    }
-    const inlineImages = uploadedAttachments.length === 0
-      ? images.filter(img => !img.file && img.data)
-      : []
-
-    const res = await postResult(
-      `/api/agent/sessions/${encodeURIComponent(sessionId)}/steer`,
+    const res = await postResult<{ ok?: boolean; status?: 'started' | 'queued'; error?: string }>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/messages`,
       {
-        text: trimmed,
-        behavior,
-        ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
-        ...(inlineImages.length
-          ? { images: inlineImages.map(i => ({ data: i.data, mime_type: i.mime_type, name: i.name })) }
-          : {}),
-        ...(getTurnContextHint() ? { turn_context: getTurnContextHint() } : {}),
+        retry: true,
+        ...(connId ? { conn_id: connId } : {}),
+        mode: normalizeAgentMode(activeMode.value),
+        provider: activeProviderId.value,
+        model: activeModelId.value,
+        thinking: activeThinking.value,
       },
       { silent: true },
     )
-    if (!res.ok) {
-      const errMsg = res.error || `HTTP ${res.status}`
-      // Reverse race recovery: run finished right before steer arrived -> seamlessly start a normal turn.
-      if (
-        res.status === 409
-        && !opts?._noFallback
-        && (errMsg.includes('未在运行') || errMsg.toLowerCase().includes('not running'))
-      ) {
-        markSessionRunning(sessionId, false)
-        const sent = await sendMessage({ text: trimmed, images, _noFallback: true })
-        return { ok: sent.ok, error: sent.error }
-      }
+
+    if (!res.ok || !res.data?.ok) {
+      if (removedMsg) list.push(removedMsg)
+      const errMsg = res.error || apiErrorText(res.errorData, httpStatusFallback(res.status))
+      lastError.value = errMsg
       return { ok: false, error: errMsg }
     }
-    revokeAttachmentPreviews(images)
-    return { ok: true }
+
+    markSessionRunning(sessionId, true)
+    return { ok: true, status: 'started' }
   }
 
-  async function abortRun(sessionId = activeSessionId.value): Promise<void> {
+  async function abortRun(sessionId = activeSessionId.value): Promise<boolean> {
     if (!sessionId) {
       releaseTakeover()
-      return
+      return false
     }
-    clearLocalRunState(sessionId)
-    finalizeStreamingMessage(sessionId, { aborted: true })
-
-    await postResult(`/api/agent/sessions/${encodeURIComponent(sessionId)}/abort`, {}, { silent: true })
+    const res = await postResult<{ ok?: boolean; aborted?: boolean; error?: string }>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/abort`,
+      {},
+      { silent: true },
+    )
+    if (!res.ok) {
+      const errMsg = res.error || httpStatusFallback(res.status)
+      lastError.value = errMsg
+      toast(errMsg, 'error')
+      return false
+    }
+    if (res.data?.aborted === false) {
+      clearLocalRunState(sessionId)
+    }
+    return true
   }
 
   async function compactSession(
     sessionId = activeSessionId.value,
     customInstructions?: string,
   ): Promise<{ ok: boolean; error?: string }> {
-    if (!sessionId) return { ok: false, error: 'No active session' }
+    if (!sessionId) return { ok: false, error: i18n.global.t('agent.err.no_active_session') }
     if (runningSessionIds.value.has(sessionId) || compactingSessionIds.value.has(sessionId)) {
-      return { ok: false, error: 'Session is busy' }
+      return { ok: false, error: i18n.global.t('agent.err.session_busy') }
     }
 
+    const trimmed = customInstructions?.trim()
+    const res = await postResult<{ ok?: boolean; status?: string; error?: string }>(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/compact`,
+      trimmed ? { custom_instructions: trimmed } : {},
+      { silent: true },
+    )
+    if (!res.ok || res.data?.ok === false) {
+      const errMsg = res.data?.error || res.error || `HTTP ${res.status}`
+      lastError.value = errMsg
+      toast(i18n.global.t('agent.context.compact_failed', { error: errMsg }), 'error')
+      return { ok: false, error: errMsg }
+    }
     markSessionCompacting(sessionId, true)
     statusNoticeBySession.value[sessionId] = { kind: 'compacting' }
-
-    try {
-      const trimmed = customInstructions?.trim()
-      const res = await postResult<{
-        ok?: boolean
-        session_id?: string
-        context_usage?: AgentContextUsage | null
-        messages?: unknown[]
-        tree?: AgentTreeNode[] | AgentTreeResponse
-        nodes?: AgentTreeNode[]
-        leaf_id?: string | null
-        error?: string
-      }>(
-        `/api/agent/sessions/${encodeURIComponent(sessionId)}/compact`,
-        trimmed ? { custom_instructions: trimmed } : {},
-        { silent: true },
-      )
-
-      if (!res.ok || !res.data || res.data.ok === false) {
-        const errMsg = res.data?.error || res.error || `HTTP ${res.status}`
-        lastError.value = errMsg
-        toast(i18n.global.t('agent.context.compact_failed', { error: errMsg }), 'error')
-        return { ok: false, error: errMsg }
-      }
-
-      if (Array.isArray(res.data.messages)) {
-        replaceSessionMessages(sessionId, normalizeMessages(res.data.messages))
-      }
-      if (res.data.context_usage !== undefined) {
-        const parsedUsage = normalizeContextUsage(res.data.context_usage)
-        if (parsedUsage) {
-          contextUsageBySession.value[sessionId] = parsedUsage
-        }
-      }
-      if (activeSessionId.value === sessionId) {
-        const treeInfo = extractTreeInfo(res.data.tree)
-        const nextLeaf = res.data.leaf_id !== undefined ? res.data.leaf_id : treeInfo.leafId
-        if (typeof nextLeaf === 'string' || nextLeaf === null) {
-          leafId.value = nextLeaf
-        }
-        const nextNodes = Array.isArray(res.data.nodes) ? res.data.nodes : treeInfo.nodes
-        if (nextNodes !== null) {
-          treeNodes.value = nextNodes
-        } else {
-          void loadTree(sessionId)
-        }
-      }
-
-      toast(i18n.global.t('agent.context.compact_done'), 'info')
-      return { ok: true }
-    } finally {
-      markSessionCompacting(sessionId, false)
-      if (statusNoticeBySession.value[sessionId]?.kind === 'compacting') {
-        statusNoticeBySession.value[sessionId] = null
-      }
-    }
+    return { ok: true }
   }
 
   async function clearSessionQueue(sessionId = activeSessionId.value): Promise<boolean> {
     if (!sessionId) return false
-    const res = await delResult<{ ok?: boolean }>(
+    const res = await delResult<{ ok?: boolean; queued?: AgentQueuedMessages }>(
       `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue`,
       { silent: true },
     )
@@ -3593,7 +3390,9 @@ export const useAgentStore = defineStore('agent', () => {
       lastError.value = res.error || httpStatusFallback(res.status)
       return false
     }
-    queuedBySession.value[sessionId] = { steering: [], follow_up: [], items: [] }
+    queuedBySession.value[sessionId] = res.data?.queued
+      ? normalizeQueuedMessages(res.data.queued)
+      : { steering: [], follow_up: [], items: [] }
     return true
   }
 
@@ -3606,16 +3405,9 @@ export const useAgentStore = defineStore('agent', () => {
       ok?: boolean
       removed?: {
         text?: string
-        images?: Array<{
-          data?: string
-          mime_type?: string
-          name?: string
-          uploaded_filename?: string
-          preview_url?: string
-          size?: number
-          path?: string
-        }>
+        images?: RawRestoredImage[]
       }
+      queued?: AgentQueuedMessages
     }>(
       `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
       { silent: true },
@@ -3625,18 +3417,10 @@ export const useAgentStore = defineStore('agent', () => {
       lastError.value = errMsg
       return { ok: false, error: errMsg }
     }
-    const rawImgs = res.data.removed?.images ?? []
-    const images: AgentImageAttachment[] = rawImgs
-      .filter((img): img is NonNullable<typeof img> => Boolean(img && typeof img.data === 'string' && img.data))
-      .map(img => ({
-        data: img.data!,
-        mime_type: img.mime_type || 'application/octet-stream',
-        ...(img.name ? { name: img.name } : {}),
-        ...(img.uploaded_filename ? { uploaded_filename: img.uploaded_filename } : {}),
-        ...(img.preview_url ? { preview_url: img.preview_url } : {}),
-        ...(typeof img.size === 'number' ? { size: img.size } : {}),
-        ...(img.path ? { path: img.path } : {}),
-      }))
+    if (res.data.queued) {
+      queuedBySession.value[sessionId] = normalizeQueuedMessages(res.data.queued)
+    }
+    const images = normalizeRestoredImages(res.data.removed?.images)
     return {
       ok: true,
       removed: {
@@ -3651,7 +3435,7 @@ export const useAgentStore = defineStore('agent', () => {
     sessionId = activeSessionId.value,
   ): Promise<{ ok: boolean; error?: string }> {
     if (!sessionId || !itemId) return { ok: false }
-    const res = await postResult<{ ok?: boolean }>(
+    const res = await postResult<{ ok?: boolean; queued?: AgentQueuedMessages }>(
       `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/promote`,
       {},
       { silent: true },
@@ -3660,6 +3444,9 @@ export const useAgentStore = defineStore('agent', () => {
       const errMsg = res.error || httpStatusFallback(res.status)
       lastError.value = errMsg
       return { ok: false, error: errMsg }
+    }
+    if (res.data.queued) {
+      queuedBySession.value[sessionId] = normalizeQueuedMessages(res.data.queued)
     }
     return { ok: true }
   }
@@ -3672,68 +3459,88 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
+  function acquireReplyLock(
+    stateRef: Ref<Record<string, ReplyLockState>>,
+    callId: string,
+    timerKey: string,
+    timeoutMs: number,
+    timeoutMessage: string,
+    item?: { submitting?: boolean },
+  ) {
+    const currentLock = stateRef.value[callId] ?? { status: 'idle', attempt: 0 }
+    if (currentLock.status !== 'idle') return null
+
+    const attempt = currentLock.attempt + 1
+    stateRef.value = {
+      ...stateRef.value,
+      [callId]: { status: 'responding', attempt },
+    }
+    if (item) item.submitting = true
+
+    const resetToIdle = () => {
+      stateRef.value = {
+        ...stateRef.value,
+        [callId]: { status: 'idle', attempt },
+      }
+      if (item) item.submitting = false
+    }
+
+    clearReplyTimer(timerKey)
+    replyTimers.set(
+      timerKey,
+      setTimeout(() => {
+        const latest = stateRef.value[callId]
+        if (latest?.status === 'responding' && latest.attempt === attempt) {
+          resetToIdle()
+          lastError.value = timeoutMessage
+        }
+      }, timeoutMs),
+    )
+
+    return {
+      attempt,
+      isStale: () => {
+        const latest = stateRef.value[callId]
+        return Boolean(latest && latest.attempt !== attempt)
+      },
+      resetToIdle,
+      releaseTimer: () => clearReplyTimer(timerKey),
+    }
+  }
+
   async function submitConfirmation(
     callId: string,
     decision: 'allow' | 'allow_always' | 'deny',
     reason?: string,
   ): Promise<boolean> {
-    const currentLock = confirmReplyStateByCallId.value[callId] ?? { status: 'idle', attempt: 0 }
-    if (currentLock.status !== 'idle') return false
-
-    const attempt = currentLock.attempt + 1
-    confirmReplyStateByCallId.value = {
-      ...confirmReplyStateByCallId.value,
-      [callId]: { status: 'responding', attempt },
-    }
-
     const item = pendingConfirmations.value.find(c => c.call_id === callId)
-    if (item) item.submitting = true
-
-    const timerKey = `confirm:${callId}`
-    clearReplyTimer(timerKey)
-    replyTimers.set(
-      timerKey,
-      setTimeout(() => {
-        const latest = confirmReplyStateByCallId.value[callId]
-        if (latest?.status === 'responding' && latest.attempt === attempt) {
-          confirmReplyStateByCallId.value = {
-            ...confirmReplyStateByCallId.value,
-            [callId]: { status: 'idle', attempt },
-          }
-          if (item) item.submitting = false
-          lastError.value = 'Confirmation request timed out'
-        }
-      }, CONFIRM_REPLY_TIMEOUT_MS),
+    const lock = acquireReplyLock(
+      confirmReplyStateByCallId,
+      callId,
+      `confirm:${callId}`,
+      CONFIRM_REPLY_TIMEOUT_MS,
+      i18n.global.t('agent.err.confirm_timeout'),
+      item,
     )
+    if (!lock) return false
 
     try {
-      if (decision === 'allow_always') {
-        const saved = await saveConfig({ bash_confirm: false })
-        if (!saved.ok) {
-          lastError.value = saved.error || 'Failed to persist approval setting'
-          confirmReplyStateByCallId.value = {
-            ...confirmReplyStateByCallId.value,
-            [callId]: { status: 'idle', attempt },
-          }
-          if (item) item.submitting = false
-          return false
-        }
-      }
-
       const res = await postResult<{ ok?: boolean; auto_allowed_call_ids?: string[] }>(
         `/api/agent/confirmations/${encodeURIComponent(callId)}`,
         { decision, ...(reason ? { reason } : {}) },
         { silent: true },
       )
 
-      const latest = confirmReplyStateByCallId.value[callId]
-      if (latest && latest.attempt !== attempt) return false
+      if (lock.isStale()) return false
 
-      if (res.ok || res.status === 404) {
+      if (res.ok) {
+        if (decision === 'allow_always') {
+          config.value = { ...config.value, bash_confirm: false }
+        }
         const resolvedIds = new Set<string>([callId, ...(res.data?.auto_allowed_call_ids ?? [])])
         const nextReplyMap: Record<string, ReplyLockState> = { ...confirmReplyStateByCallId.value }
         for (const id of resolvedIds) {
-          nextReplyMap[id] = { status: 'replied', attempt }
+          nextReplyMap[id] = { status: 'replied', attempt: lock.attempt }
         }
         confirmReplyStateByCallId.value = pruneRepliedRecord(nextReplyMap)
 
@@ -3753,15 +3560,19 @@ export const useAgentStore = defineStore('agent', () => {
         return true
       }
 
-      lastError.value = res.error || `HTTP ${res.status}`
-      confirmReplyStateByCallId.value = {
-        ...confirmReplyStateByCallId.value,
-        [callId]: { status: 'idle', attempt },
+      if (res.status === 404) {
+        pendingConfirmations.value = pendingConfirmations.value.filter(c => c.call_id !== callId)
+        const expiredMsg = i18n.global.t('agent.err.confirm_expired')
+        lastError.value = expiredMsg
+        toast(expiredMsg, 'warning')
+        return false
       }
-      if (item) item.submitting = false
+
+      lastError.value = res.error || `HTTP ${res.status}`
+      lock.resetToIdle()
       return false
     } finally {
-      clearReplyTimer(timerKey)
+      lock.releaseTimer()
     }
   }
 
@@ -3769,34 +3580,16 @@ export const useAgentStore = defineStore('agent', () => {
     callId: string,
     payload: { selected: string[]; custom_text?: string; cancelled?: boolean },
   ): Promise<boolean> {
-    const currentLock = questionReplyStateByCallId.value[callId] ?? { status: 'idle', attempt: 0 }
-    if (currentLock.status !== 'idle') return false
-
-    const attempt = currentLock.attempt + 1
-    questionReplyStateByCallId.value = {
-      ...questionReplyStateByCallId.value,
-      [callId]: { status: 'responding', attempt },
-    }
-
     const item = pendingQuestions.value.find(q => q.call_id === callId)
-    if (item) item.submitting = true
-
-    const timerKey = `question:${callId}`
-    clearReplyTimer(timerKey)
-    replyTimers.set(
-      timerKey,
-      setTimeout(() => {
-        const latest = questionReplyStateByCallId.value[callId]
-        if (latest?.status === 'responding' && latest.attempt === attempt) {
-          questionReplyStateByCallId.value = {
-            ...questionReplyStateByCallId.value,
-            [callId]: { status: 'idle', attempt },
-          }
-          if (item) item.submitting = false
-          lastError.value = 'Question submission timed out'
-        }
-      }, QUESTION_REPLY_TIMEOUT_MS),
+    const lock = acquireReplyLock(
+      questionReplyStateByCallId,
+      callId,
+      `question:${callId}`,
+      QUESTION_REPLY_TIMEOUT_MS,
+      i18n.global.t('agent.err.question_timeout'),
+      item,
     )
+    if (!lock) return false
 
     try {
       const res = await postResult(
@@ -3805,28 +3598,32 @@ export const useAgentStore = defineStore('agent', () => {
         { silent: true },
       )
 
-      const latest = questionReplyStateByCallId.value[callId]
-      if (latest && latest.attempt !== attempt) return false
+      if (lock.isStale()) return false
 
-      if (res.ok || res.status === 404) {
+      if (res.ok) {
         questionReplyStateByCallId.value = pruneRepliedRecord({
           ...questionReplyStateByCallId.value,
-          [callId]: { status: 'replied', attempt },
+          [callId]: { status: 'replied', attempt: lock.attempt },
         })
         pendingQuestions.value = pendingQuestions.value.filter(q => q.call_id !== callId)
         clearQuestionDraft(callId)
         return true
       }
 
-      lastError.value = res.error || `HTTP ${res.status}`
-      questionReplyStateByCallId.value = {
-        ...questionReplyStateByCallId.value,
-        [callId]: { status: 'idle', attempt },
+      if (res.status === 404) {
+        pendingQuestions.value = pendingQuestions.value.filter(q => q.call_id !== callId)
+        clearQuestionDraft(callId)
+        const expiredMsg = i18n.global.t('agent.err.question_expired')
+        lastError.value = expiredMsg
+        toast(expiredMsg, 'warning')
+        return false
       }
-      if (item) item.submitting = false
+
+      lastError.value = res.error || `HTTP ${res.status}`
+      lock.resetToIdle()
       return false
     } finally {
-      clearReplyTimer(timerKey)
+      lock.releaseTimer()
     }
   }
 
@@ -3841,15 +3638,10 @@ export const useAgentStore = defineStore('agent', () => {
     catalog,
     catalogLoading,
     catalogError,
-    prompts,
-    promptsLoading,
-    promptsError,
     agentsMd,
     agentsMdLoading,
-    agentsMdError,
     toolsMeta,
     toolsLoading,
-    toolsError,
     sessions,
     sessionsLoaded,
     sessionsLoading,
@@ -3877,8 +3669,6 @@ export const useAgentStore = defineStore('agent', () => {
     // Computed
     currentSession,
     activeSessionRunning,
-    activeTurnPhase,
-    activeTurnPhaseState,
     activeTurnPhaseView,
     activeTimeline,
     activeSessionCompacting,
@@ -3901,8 +3691,6 @@ export const useAgentStore = defineStore('agent', () => {
 
     // Actions & Hooks
     setOpen,
-    toggleOpen,
-    clearUnread,
     loadHealth,
     startService,
     stopService,
@@ -3910,11 +3698,9 @@ export const useAgentStore = defineStore('agent', () => {
     loadConfig,
     saveConfig,
     loadCatalog,
-    loadPrompts,
     loadAgentsMd,
     saveAgentsMd,
     loadTools,
-    testConnection,
     loadSessions,
     startNewSession,
     createSession,
@@ -3926,18 +3712,14 @@ export const useAgentStore = defineStore('agent', () => {
     deleteSession,
     loadTree,
     navigateTree,
-    handleSseEvent,
     sendMessage,
     retryLastRun,
-    attachSessionEvents,
-    steer,
     abortRun,
     compactSession,
     clearSessionQueue,
     removeQueueItem,
     promoteQueueItem,
     stopAndTakeOver,
-    releaseTakeover,
     submitConfirmation,
     submitQuestionAnswer,
     isConfirmResponding,
@@ -3945,8 +3727,6 @@ export const useAgentStore = defineStore('agent', () => {
     getQuestionDraft,
     setQuestionDraft,
     clearQuestionDraft,
-    getTurnPhase,
-    syncSessionTasks,
     fetchLiveTaskStatus,
     cancelBackgroundTask,
     onFileChanged,

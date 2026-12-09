@@ -82,6 +82,8 @@ export function syncGoogleVertexServiceAccountFile(
     return { error: parsed.error };
   }
 
+  // Keep credentials.ts free of relative runtime imports (directly imported by Node native TS tests)
+  // and enforce umask-independent 0o700/0o600 permissions for secret service account keys.
   const credDir = path.dirname(targetPath);
   fs.mkdirSync(credDir, { recursive: true, mode: 0o700 });
   const tmpPath = `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;

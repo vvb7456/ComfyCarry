@@ -15,7 +15,7 @@ import StepTunnel from './StepTunnel.vue'
 import StepRclone from './StepRclone.vue'
 import StepSync from './StepSync.vue'
 import StepCivitai from './StepCivitai.vue'
-import StepLlm from './StepLlm.vue'
+import StepAgent from './StepAgent.vue'
 import StepPlugins from './StepPlugins.vue'
 import StepAttention from './StepAttention.vue'
 import StepConfirm from './StepConfirm.vue'
@@ -78,7 +78,7 @@ onMounted(() => {
       <StepRclone v-else-if="currentStep === 3 && deployState === 'idle'" />
       <StepSync v-else-if="currentStep === 4 && deployState === 'idle'" />
       <StepCivitai v-else-if="currentStep === 5 && deployState === 'idle'" />
-      <StepLlm v-else-if="currentStep === 6 && deployState === 'idle'" />
+      <StepAgent v-else-if="currentStep === 6 && deployState === 'idle'" />
       <StepPlugins v-else-if="currentStep === 7 && deployState === 'idle'" />
       <StepAttention v-else-if="currentStep === 8 && deployState === 'idle'" />
       <StepConfirm v-else-if="currentStep === 9 || deployState !== 'idle'" />
@@ -100,7 +100,7 @@ onMounted(() => {
   position: fixed;
   top: 18px;
   right: 18px;
-  z-index: 200;
+  z-index: var(--z-page-chrome);
   display: flex;
   align-items: center;
   gap: 8px;

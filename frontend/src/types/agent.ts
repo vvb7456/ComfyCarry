@@ -1,10 +1,9 @@
-export type AgentMode = 'default' | 'bash'
+export type AgentMode = 'native' | 'bash'
 
-export const AGENT_MODES: readonly AgentMode[] = ['default', 'bash'] as const
+export const AGENT_MODES: readonly AgentMode[] = ['native', 'bash'] as const
 
 export function normalizeAgentMode(value: unknown): AgentMode {
-  if (value === 'bash' || value === 'full') return 'bash'
-  return 'default'
+  return value === 'bash' ? 'bash' : 'native'
 }
 
 export type AgentQueueMode = 'steer' | 'followUp'
@@ -122,13 +121,7 @@ export interface AgentCustomEndpoint {
   models: AgentCustomModel[]
 }
 
-export interface AgentPromptsConfig {
-  native?: string
-  bash?: string
-}
-
 export interface AgentToolsConfig {
-  native?: Record<string, boolean>
   bash?: Record<string, boolean>
 }
 
@@ -143,7 +136,6 @@ export interface AgentConfig {
   queue_mode: AgentQueueMode
   auto_compaction: boolean
   ui: AgentUiSettings
-  prompts?: AgentPromptsConfig
   tools?: AgentToolsConfig
 }
 
@@ -154,13 +146,12 @@ export function createDefaultAgentConfig(): AgentConfig {
     default_provider: '',
     default_model: '',
     default_thinking: 'auto',
-    default_mode: 'default',
+    default_mode: 'native',
     bash_confirm: true,
     queue_mode: 'steer',
     auto_compaction: true,
     ui: createDefaultAgentUiSettings(),
-    prompts: { native: '', bash: '' },
-    tools: { native: {}, bash: {} },
+    tools: { bash: {} },
   }
 }
 
@@ -272,15 +263,6 @@ export interface AgentHealthResponse {
   agent?: AgentUpstreamHealth
 }
 
-export interface AgentPromptsResponse {
-  ok?: boolean
-  defaults: {
-    native: string
-    bash: string
-  }
-  agents_md_path?: string
-}
-
 export interface AgentAgentsMdResponse {
   ok?: boolean
   exists: boolean
@@ -322,17 +304,6 @@ export interface AgentToolMeta {
 export interface AgentToolsResponse {
   ok?: boolean
   tools: AgentToolMeta[]
-}
-
-export interface AgentTestRequest {
-  provider: string
-  model: string
-  api_key?: string
-  base_url?: string
-  service_account_json?: string
-  extra?: Record<string, string>
-  api?: AgentCustomApiType
-  custom_endpoint?: AgentCustomEndpoint
 }
 
 export interface AgentTestResponse {
@@ -484,6 +455,8 @@ export type AgentTurnPhaseStatus =
   | 'failed'
   | 'interrupted'
 
+export type AgentSessionStatus = 'idle' | 'running' | 'compacting'
+
 export interface AgentSessionSummary {
   id: string
   title: string
@@ -493,6 +466,7 @@ export interface AgentSessionSummary {
   provider: string
   model: string
   thinking: AgentThinkingLevel
+  status?: AgentSessionStatus
   running?: boolean
   message_count?: number
 }
@@ -555,22 +529,34 @@ export interface AgentStatusNotice {
 }
 
 export interface AgentSessionDetail {
+  ok?: boolean
   session: AgentSessionSummary & {
     messages?: AgentMessage[]
-    tree?: AgentTreeNode[] | AgentTreeResponse
+    tree?: AgentTreeResponse
     leaf_id?: string | null
+    status?: AgentSessionStatus
     running?: boolean
+    in_use_by_other?: boolean
+    last_seq?: number
+    retry_info?: {
+      attempt?: number
+      max_attempts?: number
+      delay_ms?: number
+      next?: number
+      error_message?: string
+    } | null
     context_usage?: AgentContextUsage | null
     queued?: AgentQueuedMessages | null
+    active_tasks?: AgentBackgroundTask[]
+    pending_confirmations?: Array<
+      Omit<AgentPendingConfirm, 'session_id' | 'created_at' | 'args'> & {
+        arguments?: Record<string, unknown>
+        args?: Record<string, unknown>
+      }
+    >
+    pending_questions?: Array<Omit<AgentPendingQuestion, 'session_id' | 'created_at'>>
+    takeover?: { active?: boolean; summary?: string; tool?: string; call_id?: string } | null
   }
-  messages?: AgentMessage[]
-  leaf_id?: string | null
-  tree?: AgentTreeNode[] | AgentTreeResponse
-  running?: boolean
-  last_seq?: number
-  context_usage?: AgentContextUsage | null
-  queued?: AgentQueuedMessages | null
-  active_tasks?: AgentBackgroundTask[]
 }
 
 export type AgentBackgroundTaskKind =
@@ -628,8 +614,14 @@ export interface AgentTakeoverState {
 }
 
 export type AgentSseEventType =
+  | 'connected'
+  | 'heartbeat'
+  | 'session_status'
+  | 'session_wakeup'
+  | 'interaction_resolved'
   | 'run_start'
   | 'user_message'
+  | 'user_entry'
   | 'thinking_delta'
   | 'text_delta'
   | 'tool_start'

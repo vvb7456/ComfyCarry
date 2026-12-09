@@ -25,7 +25,7 @@ defineExpose({ toolbarTarget })
   display: flow-root;
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: var(--z-sticky);
   margin-top: calc(-1 * var(--page-body-pt));
   padding-top: var(--page-body-pt);
 }

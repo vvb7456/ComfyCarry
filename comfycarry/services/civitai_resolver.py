@@ -11,6 +11,7 @@ import requests as http_requests
 
 from ..config import COMFYUI_DIR, MODEL_DIRS
 from ..utils import _sha256_file, read_safetensors_metadata
+from .arch_detect import arch_from_base_model
 from .download_classify import (
     classify_file,
     suggest_dir_keys,
@@ -75,14 +76,10 @@ _DUAL_FILE_VIDEO_ARCHS = frozenset({
 def is_video_base_model(base_model: str) -> bool:
     if not base_model:
         return False
-    from . import arch_detect as _arch_detect
     bm_low = str(base_model).strip().lower()
     if "image" in bm_low:
         return False
-    arch_fn = getattr(_arch_detect, "arch_from_base_model", None)
-    if callable(arch_fn):
-        return arch_fn(base_model) in _DUAL_FILE_VIDEO_ARCHS
-    return "wan video" in bm_low
+    return arch_from_base_model(base_model) in _DUAL_FILE_VIDEO_ARCHS
 
 
 # ── URL/ID 解析 ──────────────────────────────────────────────────────────────
@@ -655,13 +652,26 @@ def resolve_civitai_download(
 
     if target_path:
         # 恢复已指定目的文件，不再按模型类型分类或附加架构子目录。
+        from pathlib import Path
         from ..config import resolve_file_path
-        target = str(resolve_file_path(target_path))
+        target_obj = resolve_file_path(str(target_path).strip())
+        save_dir = str(target_obj.parent)
+        resolved_model_type = str(model_type or "").strip()
+        if not resolved_model_type:
+            save_path = Path(save_dir).resolve(strict=False)
+            comfy_root = Path(COMFYUI_DIR).resolve(strict=False)
+            for key, rel_dir in sorted(MODEL_DIRS.items(), key=lambda kv: len(kv[1]), reverse=True):
+                base_dir = (comfy_root / rel_dir).resolve(strict=False)
+                if save_path == base_dir or base_dir in save_path.parents:
+                    resolved_model_type = key
+                    break
+            if not resolved_model_type:
+                resolved_model_type = str(info.get("save_dir_key") or "")
         return {
             "url": build_download_url(info["selected_file"], info.get("version_id"), api_key),
-            "filename": os.path.basename(target),
-            "save_dir": os.path.dirname(target),
-            "model_type": model_type,
+            "filename": target_obj.name,
+            "save_dir": save_dir,
+            "model_type": resolved_model_type,
             "display_name": info["model_name"],
             "info": info,
             "is_video": info.get("is_video", False),

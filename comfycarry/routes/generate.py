@@ -17,7 +17,6 @@ import logging
 import os
 import re
 import time
-from datetime import datetime
 
 import requests
 from flask import Blueprint, jsonify, request
@@ -834,8 +833,8 @@ def _resolve_media_root(dir_name: str):
     if dir_name == "temp":
         return (Path(COMFYUI_DIR) / "temp").resolve()
     if dir_name == "attachment":
-        from ..config import WORKSPACE_ROOT
-        return (WORKSPACE_ROOT / ".Pi_Agent" / "attachments").resolve()
+        from ..config import get_agent_attachments_dir
+        return get_agent_attachments_dir()
     return None
 
 
