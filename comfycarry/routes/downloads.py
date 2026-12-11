@@ -249,10 +249,10 @@ def api_downloads_cancel(download_id: str):
     engine = get_engine()
     ok = engine.cancel(download_id)
     if not ok:
-        task = engine.get_task(download_id)
-        if not task:
+        status_label = engine.get_live_status_label(download_id)
+        if status_label is None:
             return _err("dl_task_not_found", 404)
-        return _err("dl_cannot_cancel", 409, status=task.status.value)
+        return _err("dl_cannot_cancel", 409, status=status_label)
     return jsonify({"ok": True, "download_id": download_id})
 
 
@@ -261,10 +261,10 @@ def api_downloads_pause(download_id: str):
     engine = get_engine()
     ok = engine.pause(download_id)
     if not ok:
-        task = engine.get_task(download_id)
-        if not task:
+        status_label = engine.get_live_status_label(download_id)
+        if status_label is None:
             return _err("dl_task_not_found", 404)
-        return _err("dl_cannot_pause", 409, status=task.status.value)
+        return _err("dl_cannot_pause", 409, status=status_label)
     return jsonify({"ok": True, "download_id": download_id})
 
 
@@ -273,10 +273,10 @@ def api_downloads_resume(download_id: str):
     engine = get_engine()
     ok = engine.resume(download_id)
     if not ok:
-        task = engine.get_task(download_id)
-        if not task:
+        status_label = engine.get_live_status_label(download_id)
+        if status_label is None:
             return _err("dl_task_not_found", 404)
-        return _err("dl_cannot_resume", 409, status=task.status.value)
+        return _err("dl_cannot_resume", 409, status=status_label)
     return jsonify({"ok": True, "download_id": download_id})
 
 

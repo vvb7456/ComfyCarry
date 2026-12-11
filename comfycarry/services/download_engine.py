@@ -511,6 +511,29 @@ class DownloadEngine:
         with self._lock:
             return self._tasks.get(download_id)
 
+    def get_live_status_label(self, download_id: str) -> str | None:
+        """返回用于状态冲突报错的真实状态，避免收尾或 aria2 已完成时回传过期的 active。"""
+        with self._lock:
+            task = self._tasks.get(download_id)
+            if not task:
+                return None
+            if task.completion_in_progress:
+                return "completing"
+            status = task.status
+            gid = task.gid
+
+        if gid and status in (DownloadStatus.ACTIVE, DownloadStatus.QUEUED):
+            try:
+                info = self._rpc_call("aria2.tellStatus", [gid, ["status"]])
+                aria_status = (info or {}).get("status")
+                if aria_status == "complete":
+                    return "completing"
+                if aria_status in ("error", "removed", "paused"):
+                    return aria_status
+            except Exception:
+                pass
+        return status.value
+
     def list_tasks(self) -> list[dict]:
         with self._lock:
             return [t.to_dict() for t in self._tasks.values()]

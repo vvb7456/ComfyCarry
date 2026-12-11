@@ -254,6 +254,9 @@ export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[
           { description: "Filter sub-modules when sections includes ops (default: all)" }
         )
       ),
+      refresh_versions: Type.Optional(
+        Type.Boolean({ description: "comfyui: fetch remote git tags (default: false)" })
+      ),
     }),
     async execute(_id, params, signal) {
       const sections = new Set(
@@ -311,10 +314,15 @@ export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[
       if (sections.has("comfyui")) {
         jobs.push(
           (async () => {
+            const fetchVersions = params.refresh_versions === true;
             const [statusResp, paramsResp, versionsResp] = await Promise.all([
               flask.requestJson("GET", "/api/comfyui/status", { signal }),
               flask.requestJson("GET", "/api/comfyui/params", { signal }),
-              flask.requestJson("GET", "/api/comfyui/versions", { query: { fetch: "false" }, signal }),
+              flask.requestJson("GET", "/api/comfyui/versions", {
+                query: { fetch: fetchVersions ? "true" : "false" },
+                ...(fetchVersions ? { timeoutMs: 40_000 } : {}),
+                signal,
+              }),
             ]);
             const rawParams =
               paramsResp.data && typeof paramsResp.data === "object"
@@ -756,7 +764,7 @@ export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[
           return toolError(
             {
               error: "version is required for switch_version",
-              hint: "Pass a git tag (e.g. 'v0.47.3'), 'latest', or 'nightly'. Check installed/recent tags via sys_inspect(sections=['comfyui']).",
+              hint: "Pass a git tag (e.g. 'v0.47.3'), 'latest', or 'nightly'. Check tags via sys_inspect(sections=['comfyui'], refresh_versions=true).",
             },
             maxOutputChars
           );

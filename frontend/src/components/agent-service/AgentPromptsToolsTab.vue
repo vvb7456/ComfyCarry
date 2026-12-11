@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SegmentedControl, { type SegmentOption } from '@/components/ui/SegmentedControl.vue'
 import SectionHeader from '@/components/ui/SectionHeader.vue'
+import AppToolbar from '@/components/ui/AppToolbar.vue'
 import HelpTip from '@/components/ui/HelpTip.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseTextarea from '@/components/form/BaseTextarea.vue'
@@ -352,25 +353,13 @@ onMounted(() => {
 
     <!-- 区块二：工具（按模式） -->
     <section class="agent-pt__section">
-      <SectionHeader icon="build" flush class="agent-pt__tools-header">
+      <SectionHeader icon="build" flush>
         {{ t('agent.service.tools.title') }}
         <span v-if="visibleTools.length" class="agent-pt__count">
           {{ visibleTools.length }}
         </span>
-        <template #actions>
-          <SegmentedControl
-            :model-value="activeMode"
-            :options="modeOptions"
-            size="sm"
-            @update:model-value="activeMode = $event as AgentMode"
-          />
-          <FilterInput
-            v-model="toolQuery"
-            :placeholder="t('agent.config.search')"
-            class="agent-pt__tool-search"
-          />
+        <template v-if="isToolsEditable" #actions>
           <BaseButton
-            v-if="isToolsEditable"
             size="sm"
             variant="ghost"
             :disabled="!hasToolOverrides || savingTools"
@@ -380,6 +369,24 @@ onMounted(() => {
           </BaseButton>
         </template>
       </SectionHeader>
+
+      <AppToolbar variant="embedded" class="agent-pt__toolbar">
+        <template #search>
+          <FilterInput
+            v-model="toolQuery"
+            :placeholder="t('agent.config.search')"
+          />
+        </template>
+        <template #filters>
+          <SegmentedControl
+            :model-value="activeMode"
+            :options="modeOptions"
+            size="md"
+            class="agent-pt__mode-seg"
+            @update:model-value="activeMode = $event as AgentMode"
+          />
+        </template>
+      </AppToolbar>
 
       <LoadingCenter v-if="agentStore.toolsLoading && !agentStore.toolsMeta.length" style="padding:28px 0" />
       <EmptyState
@@ -492,15 +499,6 @@ onMounted(() => {
   resize: vertical;
 }
 
-.agent-pt__tools-header {
-  flex-wrap: wrap;
-  row-gap: var(--sp-2);
-}
-
-.agent-pt__tools-header :deep(.section-header__actions) {
-  flex-wrap: wrap;
-}
-
 .agent-pt__count {
   margin-left: 2px;
   font-size: var(--text-sm);
@@ -509,8 +507,12 @@ onMounted(() => {
   font-family: var(--font-tabular);
 }
 
-.agent-pt__tool-search {
-  width: 200px;
+.agent-pt__toolbar {
+  margin-bottom: var(--sp-3);
+}
+
+.agent-pt__mode-seg {
+  align-self: center;
 }
 
 .agent-pt__groups {
@@ -528,8 +530,8 @@ onMounted(() => {
 }
 
 @media (max-width: 640px) {
-  .agent-pt__tool-search {
-    width: 140px;
+  .agent-pt__mode-seg :deep(.seg-control__item) {
+    flex: 1;
   }
 
   .agent-pt__meta-row {

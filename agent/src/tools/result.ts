@@ -231,7 +231,7 @@ const KNOWN_ERROR_HINTS: Record<string, { message: string; hint?: string }> = {
   },
   switch_failed: {
     message: "Failed to switch ComfyUI version",
-    hint: "Verify the tag via sys_inspect(sections=['comfyui']) and check detail.",
+    hint: "Verify the tag via sys_inspect(sections=['comfyui'], refresh_versions=true) and check detail.",
   },
   switch_restart: {
     message: "ComfyUI version switched, but automatic restart failed",

@@ -841,7 +841,16 @@ export function createGenerateNativeTools(ctx: NativeToolContext): ToolDefinitio
           },
           signal,
         });
-        return resp.ok ? toolOk(resp.data, maxOutputChars) : formatFlaskError(resp, maxOutputChars);
+        if (!resp.ok) return formatFlaskError(resp, maxOutputChars);
+        const metaData =
+          params.include_workflow &&
+          resp.data &&
+          typeof resp.data === "object" &&
+          !Array.isArray(resp.data) &&
+          !("workflow" in resp.data)
+            ? { ...resp.data, workflow: null }
+            : resp.data;
+        return toolOk(metaData, maxOutputChars);
       }
 
       if (params.action === "delete") {
