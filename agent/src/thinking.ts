@@ -1,13 +1,10 @@
+// 直接导入 JSON 契约，避免引入 .js 兄弟模块导致 Node 24 原生 TS 单测解析失败
+import agentConfigContract from "../../comfycarry/contracts/agent_config.json" with { type: "json" };
 import type { AgentDefaultThinking, AgentThinkingLevel, PiThinkingLevel } from "./types.js";
 
-export const ORDERED_THINKING_LEVELS: readonly string[] = [
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
+const AGENT_THINKING_CONTRACT = agentConfigContract.thinking;
+
+export const ORDERED_THINKING_LEVELS: readonly string[] = AGENT_THINKING_CONTRACT.ordered_levels;
 
 export const BUDGET_THINKING_LEVELS: readonly string[] = [
   "minimal",
@@ -16,11 +13,8 @@ export const BUDGET_THINKING_LEVELS: readonly string[] = [
   "high",
 ];
 
-export const DEFAULT_REASONING_THINKING_LEVELS: readonly string[] = [
-  "low",
-  "medium",
-  "high",
-];
+export const DEFAULT_REASONING_THINKING_LEVELS: readonly string[] =
+  AGENT_THINKING_CONTRACT.default_reasoning_levels;
 
 export interface ThinkingCapabilities {
   thinking_levels: AgentThinkingLevel[];
@@ -37,9 +31,11 @@ const KNOWN_LEVEL_ORDER = new Map<string, number>(
   ORDERED_THINKING_LEVELS.map((lvl, idx) => [lvl, idx])
 );
 
-const EXCLUDED_ACTIVE_LEVELS = new Set<string>(["off", "none", "default", "auto"]);
+const EXCLUDED_ACTIVE_LEVELS = new Set<string>(
+  AGENT_THINKING_CONTRACT.excluded_active_levels.map((lvl) => lvl.toLowerCase())
+);
 
-const VALID_CONCRETE_THINKING_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
+const VALID_CONCRETE_THINKING_PATTERN = new RegExp(AGENT_THINKING_CONTRACT.pattern);
 
 const PI_THINKING_LEVELS = new Set<PiThinkingLevel>([
   "off",
@@ -59,7 +55,10 @@ export function isConcreteThinkingLevel(value: unknown): value is AgentThinkingL
 }
 
 export function isAutoThinkingValue(value: unknown): boolean {
-  return value === undefined || value === null || value === "" || value === "auto";
+  if (value === undefined || value === null) return true;
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed === "" || trimmed === "auto";
 }
 
 export function normalizeThinkingLevels(rawLevels: readonly unknown[]): AgentThinkingLevel[] {
@@ -288,8 +287,11 @@ export function resolveEffectiveThinkingLevel(opts: {
     return allowed.find((lvl) => lvl.toLowerCase() === lowered);
   };
 
-  if (opts.requested === "" || opts.requested === "auto") {
-    return getDefaultThinkingLevel(model);
+  if (typeof opts.requested === "string") {
+    const reqLower = opts.requested.trim().toLowerCase();
+    if (reqLower === "" || reqLower === "auto") {
+      return getDefaultThinkingLevel(model);
+    }
   }
   if (isConcreteThinkingLevel(opts.requested)) {
     const matched = matchAllowed(opts.requested.trim());

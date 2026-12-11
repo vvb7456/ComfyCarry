@@ -1,3 +1,5 @@
+// 直接导入 JSON 契约，避免引入 .js 兄弟模块导致 Node 24 原生 TS 单测解析失败
+import agentConfigContract from "../../comfycarry/contracts/agent_config.json" with { type: "json" };
 import type {
   CatalogModel,
   CatalogProvider,
@@ -7,12 +9,11 @@ import type {
   FetchedCustomModel,
 } from "./types.js";
 
-export const VALID_CUSTOM_APIS = new Set<CustomEndpointApi>([
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-]);
+const DEFAULT_CUSTOM_API = agentConfigContract.default_custom_api as CustomEndpointApi;
+
+export const VALID_CUSTOM_APIS = new Set<CustomEndpointApi>(
+  agentConfigContract.custom_apis as CustomEndpointApi[]
+);
 
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 
@@ -81,7 +82,7 @@ export function normalizeCustomApi(api?: unknown): CustomEndpointApi {
   if (typeof api === "string" && VALID_CUSTOM_APIS.has(api as CustomEndpointApi)) {
     return api as CustomEndpointApi;
   }
-  return "openai-completions";
+  return DEFAULT_CUSTOM_API;
 }
 
 export function validateBaseUrl(raw?: unknown): URL | null {

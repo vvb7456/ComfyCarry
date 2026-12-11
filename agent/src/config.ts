@@ -2,6 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  AGENT_CONFIG_DEFAULTS,
+  AGENT_MODEL_DEFAULTS,
+  AGENT_MODES,
+  AGENT_QUEUE_MODES,
+} from "./contracts.js";
+import {
   getGoogleVertexServiceAccountPath,
   hasProviderCredential,
   parseGoogleServiceAccountJson,
@@ -45,7 +51,8 @@ export interface RuntimeEnv {
   liveSessionIdleTtlMs?: number;
 }
 
-const VALID_MODES = new Set<AgentMode>(["native", "bash"]);
+const VALID_MODES = new Set<AgentMode>(AGENT_MODES);
+const VALID_QUEUE_MODES = new Set<AgentQueueMode>(AGENT_QUEUE_MODES);
 
 export function resolveBundleDir(): string {
   // When bundled to comfycarry/agent/server.mjs, __dirname IS comfycarry/agent.
@@ -96,18 +103,21 @@ export function defaultAgentConfig(): AgentConfig {
   return {
     providers: {},
     custom_endpoints: [],
-    default_provider: "",
-    default_model: "",
-    default_thinking: "auto",
-    default_mode: "native",
-    bash_confirm: true,
-    queue_mode: "steer",
-    auto_compaction: true,
+    default_provider: AGENT_CONFIG_DEFAULTS.default_provider,
+    default_model: AGENT_CONFIG_DEFAULTS.default_model,
+    default_thinking: AGENT_CONFIG_DEFAULTS.default_thinking,
+    default_mode: AGENT_CONFIG_DEFAULTS.default_mode as AgentMode,
+    bash_confirm: AGENT_CONFIG_DEFAULTS.bash_confirm,
+    queue_mode: AGENT_CONFIG_DEFAULTS.queue_mode as AgentQueueMode,
+    auto_compaction: AGENT_CONFIG_DEFAULTS.auto_compaction,
     tools: { bash: {} },
   };
 }
 
-export function normalizeMode(value: unknown, fallback: AgentMode = "native"): AgentMode {
+export function normalizeMode(
+  value: unknown,
+  fallback: AgentMode = AGENT_CONFIG_DEFAULTS.default_mode as AgentMode
+): AgentMode {
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim();
   return VALID_MODES.has(trimmed as AgentMode) ? (trimmed as AgentMode) : fallback;
@@ -115,12 +125,11 @@ export function normalizeMode(value: unknown, fallback: AgentMode = "native"): A
 
 export function normalizeQueueMode(
   value: unknown,
-  fallback: AgentQueueMode = "steer"
+  fallback: AgentQueueMode = AGENT_CONFIG_DEFAULTS.queue_mode as AgentQueueMode
 ): AgentQueueMode {
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim();
-  if (trimmed === "steer" || trimmed === "followUp") return trimmed;
-  return fallback;
+  return VALID_QUEUE_MODES.has(trimmed as AgentQueueMode) ? (trimmed as AgentQueueMode) : fallback;
 }
 
 export function normalizeThinking(
@@ -132,12 +141,13 @@ export function normalizeThinking(
 
 export function normalizeDefaultThinking(
   value: unknown,
-  fallback: AgentDefaultThinking = "auto"
+  fallback: AgentDefaultThinking = AGENT_CONFIG_DEFAULTS.default_thinking
 ): AgentDefaultThinking {
   if (value === undefined || value === null) return fallback;
   if (typeof value !== "string") return fallback;
   const cleaned = value.trim();
-  if (cleaned === "" || cleaned === "auto") return cleaned;
+  if (cleaned === "") return "";
+  if (cleaned.toLowerCase() === "auto") return "auto";
   return isConcreteThinkingLevel(cleaned) ? cleaned : fallback;
 }
 
@@ -236,8 +246,14 @@ export function normalizeAgentConfig(raw: unknown): AgentConfig {
             reasoning: Boolean(mo.reasoning),
             vision: Boolean(mo.vision),
             tool_call: mo.tool_call !== false,
-            context_window: Number(mo.context_window) > 0 ? Number(mo.context_window) : 128000,
-            max_tokens: Number(mo.max_tokens) > 0 ? Number(mo.max_tokens) : 8192,
+            context_window:
+              Number.isFinite(Number(mo.context_window)) && Number(mo.context_window) > 0
+                ? Math.round(Number(mo.context_window))
+                : AGENT_MODEL_DEFAULTS.context_window,
+            max_tokens:
+              Number.isFinite(Number(mo.max_tokens)) && Number(mo.max_tokens) > 0
+                ? Math.round(Number(mo.max_tokens))
+                : AGENT_MODEL_DEFAULTS.max_tokens,
             ...(thinkingLevels !== undefined ? { thinking_levels: thinkingLevels } : {}),
             ...(typeof mo.thinking_can_disable === "boolean"
               ? { thinking_can_disable: mo.thinking_can_disable }

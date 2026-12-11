@@ -22,6 +22,8 @@
 
 import type { CivitaiHit, CivitaiImage } from '@/composables/useCivitaiSearch'
 
+import { MODEL_DIRS_CONTRACT, type ModelDirKey } from './contracts'
+
 /**
  * 白名单内的双语展示文案。
  *
@@ -48,22 +50,7 @@ export interface HuggingFaceFile {
   directory?: string
   /** 非扩散模型及其衍生模型不进入模型管理页，但仍参与依赖下载与恢复。 */
   isModel?: boolean
-  modelType:
-    | 'checkpoints'
-    | 'loras'
-    | 'controlnet'
-    | 'model_patches'
-    | 'clip_vision'
-    | 'style_models'
-    | 'vae'
-    | 'embeddings'
-    | 'upscale_models'
-    | 'diffusion_models'
-    | 'text_encoders'
-    | 'ultralytics_bbox'
-    | 'seedvr2'
-    | 'aura-sr'
-    | 'auxiliary'
+  modelType: ModelDirKey | 'auxiliary'
   architecture: string
   sizeBytes: number
   sha256: string
@@ -11649,23 +11636,12 @@ export const HF_VERSION_INDEX: ReadonlyMap<number, { model: HuggingFaceModel; ve
 })()
 
 /**
- * modelType → 显式落盘地址。目录布局与后端 config.py MODEL_DIRS 一致。
+ * modelType → 显式落盘地址。由共享契约 comfycarry/contracts/model_dirs.json 自动派生；
  * 文件未明确指定 directory 时使用；辅助文件和非标准位置直接填写 directory。
  */
 export const MODEL_TYPE_DIRS: Record<HuggingFaceFile['modelType'], string> = {
-  checkpoints: '{ComfyUI}/models/checkpoints',
-  loras: '{ComfyUI}/models/loras',
-  controlnet: '{ComfyUI}/models/controlnet',
-  model_patches: '{ComfyUI}/models/model_patches',
-  clip_vision: '{ComfyUI}/models/clip_vision',
-  style_models: '{ComfyUI}/models/style_models',
-  vae: '{ComfyUI}/models/vae',
-  embeddings: '{ComfyUI}/models/embeddings',
-  upscale_models: '{ComfyUI}/models/upscale_models',
-  diffusion_models: '{ComfyUI}/models/diffusion_models',
-  text_encoders: '{ComfyUI}/models/text_encoders',
-  ultralytics_bbox: '{ComfyUI}/models/ultralytics/bbox',
-  seedvr2: '{ComfyUI}/models/SEEDVR2',
-  'aura-sr': '{ComfyUI}/models/Aura-SR',
+  ...(Object.fromEntries(
+    Object.entries(MODEL_DIRS_CONTRACT).map(([key, rel]) => [key, `{ComfyUI}/${rel}`]),
+  ) as Record<ModelDirKey, string>),
   auxiliary: '',
 }

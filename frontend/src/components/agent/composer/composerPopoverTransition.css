@@ -1,0 +1,10 @@
+.menu-pop-enter-active,
+.menu-pop-leave-active {
+  transition: opacity .14s ease, transform .14s ease;
+}
+
+.menu-pop-enter-from,
+.menu-pop-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
+}

@@ -1,4 +1,8 @@
+// 直接导入 JSON 契约，避免引入 .js 兄弟模块导致 Node 24 原生 TS 单测解析失败
+import agentConfigContract from "../../comfycarry/contracts/agent_config.json" with { type: "json" };
 import type { ThinkingCapabilities } from "./thinking.js";
+
+const AGENT_MODEL_DEFAULTS = agentConfigContract.model_defaults;
 import type { AgentThinkingLevel } from "./types.js";
 
 export const CATALOG_SCHEMA_VERSION = 2;
@@ -100,8 +104,8 @@ export function normalizeModelsDevProvider(
         : {}),
       ...(deprecated ? { deprecated: true } : {}),
       vision: inputMods.includes("image"),
-      context_window: Number(mv.limit?.context) || 128000,
-      max_tokens: Number(mv.limit?.output) || 8192,
+      context_window: Number(mv.limit?.context) || AGENT_MODEL_DEFAULTS.context_window,
+      max_tokens: Number(mv.limit?.output) || AGENT_MODEL_DEFAULTS.max_tokens,
     };
   }
   if (Object.keys(models).length === 0) return undefined;

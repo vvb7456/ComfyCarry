@@ -24,6 +24,9 @@ export default defineConfig({
   },
   server: {
     port: 3000,
+    fs: {
+      allow: [resolve(__dirname, '..')],
+    },
     proxy: {
       '/api': 'http://localhost:5000',
       '^/login(?:\\?|$)': 'http://localhost:5000',

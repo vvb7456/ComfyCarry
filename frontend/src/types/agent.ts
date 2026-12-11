@@ -1,16 +1,28 @@
+import { AGENT_CONFIG_CONTRACT } from '@/config/contracts'
+
 export type AgentMode = 'native' | 'bash'
 
-export const AGENT_MODES: readonly AgentMode[] = ['native', 'bash'] as const
+export const AGENT_MODES: readonly AgentMode[] = AGENT_CONFIG_CONTRACT.modes as AgentMode[]
+const VALID_AGENT_MODES = new Set<string>(AGENT_MODES)
 
 export function normalizeAgentMode(value: unknown): AgentMode {
-  return value === 'bash' ? 'bash' : 'native'
+  if (typeof value === 'string' && VALID_AGENT_MODES.has(value.trim())) {
+    return value.trim() as AgentMode
+  }
+  return AGENT_CONFIG_CONTRACT.defaults.default_mode as AgentMode
 }
 
 export type AgentQueueMode = 'steer' | 'followUp'
+export const AGENT_QUEUE_MODES: readonly AgentQueueMode[] =
+  AGENT_CONFIG_CONTRACT.queue_modes as AgentQueueMode[]
 
 export type AgentSendKey = 'enter' | 'ctrl_enter'
+export const AGENT_UI_SEND_KEYS: readonly AgentSendKey[] =
+  AGENT_CONFIG_CONTRACT.ui.send_keys as AgentSendKey[]
 
 export type AgentWindowSizePreset = 'compact' | 'standard' | 'wide'
+export const AGENT_UI_WINDOW_SIZES: readonly AgentWindowSizePreset[] =
+  AGENT_CONFIG_CONTRACT.ui.window_sizes as AgentWindowSizePreset[]
 
 export const AGENT_WINDOW_SIZE_PRESETS: Record<
   AgentWindowSizePreset,
@@ -22,6 +34,8 @@ export const AGENT_WINDOW_SIZE_PRESETS: Record<
 }
 
 export type AgentFontSizePreset = 'sm' | 'md' | 'lg'
+export const AGENT_UI_FONT_SIZES: readonly AgentFontSizePreset[] =
+  AGENT_CONFIG_CONTRACT.ui.font_sizes as AgentFontSizePreset[]
 
 export const AGENT_FONT_SIZE_PX: Record<AgentFontSizePreset, number> = {
   sm: 13,
@@ -39,11 +53,11 @@ export interface AgentUiSettings {
 
 export function createDefaultAgentUiSettings(): AgentUiSettings {
   return {
-    send_key: 'enter',
-    sound_enabled: true,
-    notify_enabled: false,
-    window_size: 'standard',
-    font_size: 'md',
+    send_key: AGENT_CONFIG_CONTRACT.ui.defaults.send_key as AgentSendKey,
+    sound_enabled: AGENT_CONFIG_CONTRACT.ui.defaults.sound_enabled,
+    notify_enabled: AGENT_CONFIG_CONTRACT.ui.defaults.notify_enabled,
+    window_size: AGENT_CONFIG_CONTRACT.ui.defaults.window_size as AgentWindowSizePreset,
+    font_size: AGENT_CONFIG_CONTRACT.ui.defaults.font_size as AgentFontSizePreset,
   }
 }
 
@@ -51,13 +65,27 @@ export type AgentThinkingLevel = 'off' | 'on' | 'minimal' | 'low' | 'medium' | '
 
 export type AgentDefaultThinking = AgentThinkingLevel | '' | 'auto'
 
-const NON_REASONING_THINKING_VALUES = new Set(['', 'off', 'none', 'default', 'auto'])
+export const AGENT_THINKING_PATTERN = new RegExp(AGENT_CONFIG_CONTRACT.thinking.pattern)
+const ORDERED_THINKING_RANK = new Map<string, number>(
+  AGENT_CONFIG_CONTRACT.thinking.ordered_levels.map((lvl, idx) => [lvl.toLowerCase(), idx]),
+)
+const EXCLUDED_ACTIVE_THINKING_VALUES = new Set<string>(
+  AGENT_CONFIG_CONTRACT.thinking.excluded_active_levels.map(lvl => lvl.toLowerCase()),
+)
+const DEFAULT_REASONING_THINKING_LEVELS: readonly AgentThinkingLevel[] =
+  AGENT_CONFIG_CONTRACT.thinking.default_reasoning_levels
 
 export type AgentCustomApiType =
   | 'openai-completions'
   | 'openai-responses'
   | 'anthropic-messages'
   | 'google-generative-ai'
+
+export const AGENT_CUSTOM_APIS: readonly AgentCustomApiType[] =
+  AGENT_CONFIG_CONTRACT.custom_apis as AgentCustomApiType[]
+export const DEFAULT_CUSTOM_API: AgentCustomApiType =
+  AGENT_CONFIG_CONTRACT.default_custom_api as AgentCustomApiType
+export const AGENT_MODEL_DEFAULTS = AGENT_CONFIG_CONTRACT.model_defaults
 
 export interface AgentProviderCredential {
   /** 提交更新时传入：undefined 保留原值，"" 清空，非空更新；GET 返回通常不含明文 */
@@ -77,15 +105,37 @@ export interface AgentProviderCredential {
   extra_secret_set?: Record<string, boolean>
 }
 
-export function hasProviderCredential(cred?: AgentProviderCredential | null): boolean {
+export function isValidGoogleServiceAccountJson(raw?: string | null): boolean {
+  if (typeof raw !== 'string' || !raw.trim()) return false
+  try {
+    const parsed = JSON.parse(raw.trim())
+    return Boolean(
+      parsed
+      && typeof parsed === 'object'
+      && !Array.isArray(parsed)
+      && (parsed as Record<string, unknown>).type === 'service_account',
+    )
+  } catch {
+    return false
+  }
+}
+
+export function hasProviderCredential(
+  cred?: AgentProviderCredential | null,
+  providerId?: string,
+): boolean {
   if (!cred) return false
-  if (cred.api_key_set || Boolean(cred.api_key?.trim())) return true
-  if (cred.base_url?.trim()) return true
-  if (cred.service_account_set || Boolean(cred.service_account_json?.trim())) return true
   const extra = cred.extra ?? {}
   const secretSet = cred.extra_secret_set ?? {}
   const hasAwsAk = Boolean(extra.AWS_ACCESS_KEY_ID?.trim())
   const hasAwsSk = Boolean(extra.AWS_SECRET_ACCESS_KEY?.trim()) || Boolean(secretSet.AWS_SECRET_ACCESS_KEY)
+  // Bedrock 显式处于 IAM 模式时，仅检查 IAM 凭据，与后端及 Node credentials.ts 保持一致
+  if (extra.auth_mode === 'iam' && (!providerId || providerId === 'amazon-bedrock')) {
+    return (hasAwsAk && hasAwsSk) || Boolean(extra.AWS_PROFILE?.trim())
+  }
+  if (cred.api_key_set || Boolean(cred.api_key?.trim())) return true
+  if (cred.base_url?.trim()) return true
+  if (cred.service_account_set || isValidGoogleServiceAccountJson(cred.service_account_json)) return true
   if ((hasAwsAk && hasAwsSk) || Boolean(extra.AWS_PROFILE?.trim())) return true
   if (
     Boolean(extra.GOOGLE_APPLICATION_CREDENTIALS?.trim()) &&
@@ -143,13 +193,13 @@ export function createDefaultAgentConfig(): AgentConfig {
   return {
     providers: {},
     custom_endpoints: [],
-    default_provider: '',
-    default_model: '',
-    default_thinking: 'auto',
-    default_mode: 'native',
-    bash_confirm: true,
-    queue_mode: 'steer',
-    auto_compaction: true,
+    default_provider: AGENT_CONFIG_CONTRACT.defaults.default_provider,
+    default_model: AGENT_CONFIG_CONTRACT.defaults.default_model,
+    default_thinking: AGENT_CONFIG_CONTRACT.defaults.default_thinking,
+    default_mode: AGENT_CONFIG_CONTRACT.defaults.default_mode as AgentMode,
+    bash_confirm: AGENT_CONFIG_CONTRACT.defaults.bash_confirm,
+    queue_mode: AGENT_CONFIG_CONTRACT.defaults.queue_mode as AgentQueueMode,
+    auto_compaction: AGENT_CONFIG_CONTRACT.defaults.auto_compaction,
     ui: createDefaultAgentUiSettings(),
     tools: { bash: {} },
   }
@@ -173,23 +223,37 @@ export interface AgentCatalogModel {
 export function getAvailableThinkingLevels(
   model?: Pick<AgentCatalogModel, 'reasoning' | 'thinking_levels'> | null,
 ): AgentThinkingLevel[] {
-  if (!model?.reasoning || !Array.isArray(model.thinking_levels)) return []
-  const out: AgentThinkingLevel[] = []
-  const seen = new Set<string>()
-  for (const raw of model.thinking_levels) {
+  if (!model?.reasoning) return []
+  if (!Array.isArray(model.thinking_levels)) {
+    return [...DEFAULT_REASONING_THINKING_LEVELS]
+  }
+  const seenLower = new Set<string>()
+  const collected: Array<{ raw: string; rank: number }> = []
+  for (let i = 0; i < model.thinking_levels.length; i++) {
+    const raw = model.thinking_levels[i]
     if (typeof raw !== 'string') continue
     const lvl = raw.trim()
-    if (!lvl || NON_REASONING_THINKING_VALUES.has(lvl.toLowerCase()) || seen.has(lvl)) continue
-    seen.add(lvl)
-    out.push(lvl)
+    const lowered = lvl.toLowerCase()
+    if (
+      !lvl
+      || EXCLUDED_ACTIVE_THINKING_VALUES.has(lowered)
+      || !AGENT_THINKING_PATTERN.test(lvl)
+      || seenLower.has(lowered)
+    ) {
+      continue
+    }
+    seenLower.add(lowered)
+    const knownRank = ORDERED_THINKING_RANK.get(lowered)
+    collected.push({ raw: lvl, rank: knownRank !== undefined ? knownRank : 1000 + i })
   }
-  return out
+  collected.sort((a, b) => a.rank - b.rank)
+  return collected.map(item => item.raw)
 }
 
 /**
- * 获取模型可供选择的全部思考档位：
+ * 获取模型可供选择的全部思考档位（与 Node agent/src/thinking.ts 对齐）：
  * - 非推理模型 → []
- * - 有真实档位：仅当 thinking_can_disable === true 时在头部包含 'off'
+ * - 有真实档位：除非 thinking_can_disable === false，在头部包含 'off'
  * - 纯开关模型（thinking_levels 为空且 thinking_can_disable === true）→ ['off', 'on']
  * - 固定推理不可调不可关 → []
  */
@@ -198,21 +262,23 @@ export function getSelectableThinkingLevels(
 ): AgentThinkingLevel[] {
   if (!model?.reasoning) return []
   const activeLevels = getAvailableThinkingLevels(model)
-  const canDisable = model.thinking_can_disable === true
   if (activeLevels.length > 0) {
+    const canDisable = model.thinking_can_disable !== false
     return canDisable ? ['off', ...activeLevels] : activeLevels
   }
-  return canDisable ? ['off', 'on'] : []
+  return model.thinking_can_disable === true ? ['off', 'on'] : []
 }
 
-/** 计算模型默认思考档位：非推理→off；纯开关→on；无档位→off；1 档→该唯一档；>=2 档→倒数第二档 */
+/** 计算模型默认思考档位（与 Node agent/src/thinking.ts 对齐）：非推理→off；固定不可关→default；纯开关→on；1 档→该唯一档；>=2 档→倒数第二档 */
 export function getDefaultThinkingLevel(
   model?: Pick<AgentCatalogModel, 'reasoning' | 'thinking_levels' | 'thinking_can_disable'> | null,
 ): AgentThinkingLevel {
   if (!model?.reasoning) return 'off'
   const levels = getAvailableThinkingLevels(model)
   if (levels.length === 0) {
-    return model.thinking_can_disable === true ? 'on' : 'off'
+    if (model.thinking_can_disable === false) return 'default'
+    if (model.thinking_can_disable === true) return 'on'
+    return 'off'
   }
   if (levels.length === 1) return levels[0]!
   return levels[levels.length - 2]!

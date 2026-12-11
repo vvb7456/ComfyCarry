@@ -1,14 +1,23 @@
 import {
+  AGENT_CUSTOM_APIS,
   AGENT_FONT_SIZE_PX,
+  AGENT_QUEUE_MODES,
+  AGENT_THINKING_PATTERN,
+  AGENT_UI_FONT_SIZES,
+  AGENT_UI_SEND_KEYS,
+  AGENT_UI_WINDOW_SIZES,
   AGENT_WINDOW_SIZE_PRESETS,
+  DEFAULT_CUSTOM_API,
   createDefaultAgentConfig,
   createDefaultAgentUiSettings,
   hasProviderCredential,
   normalizeAgentMode,
   type AgentCatalogModel,
   type AgentConfig,
+  type AgentCustomApiType,
   type AgentCustomEndpoint,
   type AgentCustomModel,
+  type AgentDefaultThinking,
   type AgentFontSizePreset,
   type AgentModelCatalog,
   type AgentProviderCredential,
@@ -18,26 +27,52 @@ import {
   type AgentWindowSizePreset,
 } from '@/types/agent'
 
+const VALID_QUEUE_MODES = new Set<string>(AGENT_QUEUE_MODES)
+const VALID_SEND_KEYS = new Set<string>(AGENT_UI_SEND_KEYS)
+const VALID_WINDOW_SIZES = new Set<string>(AGENT_UI_WINDOW_SIZES)
+const VALID_FONT_SIZES = new Set<string>(AGENT_UI_FONT_SIZES)
+const VALID_CUSTOM_APIS = new Set<string>(AGENT_CUSTOM_APIS)
+
 export function normalizeAgentQueueMode(value: unknown): AgentQueueMode {
-  return value === 'followUp' ? 'followUp' : 'steer'
+  if (typeof value === 'string' && VALID_QUEUE_MODES.has(value.trim())) {
+    return value.trim() as AgentQueueMode
+  }
+  return createDefaultAgentConfig().queue_mode
 }
 
 export function normalizeAgentSendKey(value: unknown): AgentSendKey {
-  return value === 'ctrl_enter' ? 'ctrl_enter' : 'enter'
+  if (typeof value === 'string' && VALID_SEND_KEYS.has(value.trim())) {
+    return value.trim() as AgentSendKey
+  }
+  return createDefaultAgentUiSettings().send_key
 }
 
 export function normalizeAgentWindowSizePreset(value: unknown): AgentWindowSizePreset {
-  if (value === 'compact' || value === 'standard' || value === 'wide') {
-    return value
+  if (typeof value === 'string' && VALID_WINDOW_SIZES.has(value.trim())) {
+    return value.trim() as AgentWindowSizePreset
   }
-  return 'standard'
+  return createDefaultAgentUiSettings().window_size
 }
 
 export function normalizeAgentFontSizePreset(value: unknown): AgentFontSizePreset {
-  if (value === 'sm' || value === 'md' || value === 'lg') {
-    return value
+  if (typeof value === 'string' && VALID_FONT_SIZES.has(value.trim())) {
+    return value.trim() as AgentFontSizePreset
   }
-  return 'md'
+  return createDefaultAgentUiSettings().font_size
+}
+
+export function normalizeAgentCustomApi(value: unknown): AgentCustomApiType {
+  if (typeof value === 'string' && VALID_CUSTOM_APIS.has(value.trim())) {
+    return value.trim() as AgentCustomApiType
+  }
+  return DEFAULT_CUSTOM_API
+}
+
+export function normalizeAgentDefaultThinking(value: unknown): AgentDefaultThinking {
+  if (typeof value !== 'string') return 'auto'
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.toLowerCase() === 'auto') return 'auto'
+  return AGENT_THINKING_PATTERN.test(trimmed) ? trimmed : 'auto'
 }
 
 export function normalizeAgentUiSettings(raw?: Partial<AgentUiSettings> | null): AgentUiSettings {
@@ -121,6 +156,7 @@ export function normalizeAgentConfig(payload?: Partial<AgentConfig> | null): Age
   const custom_endpoints: AgentCustomEndpoint[] = Array.isArray(payload.custom_endpoints)
     ? payload.custom_endpoints.map(ep => ({
         ...ep,
+        api: normalizeAgentCustomApi(ep.api),
         models: Array.isArray(ep.models)
           ? ep.models.map(m => cloneCustomModel(m))
           : [],
@@ -138,7 +174,7 @@ export function normalizeAgentConfig(payload?: Partial<AgentConfig> | null): Age
     ...rest,
     default_provider: rest.default_provider || '',
     default_model: rest.default_model || '',
-    default_thinking: rest.default_thinking || 'auto',
+    default_thinking: normalizeAgentDefaultThinking(rest.default_thinking),
     default_mode: normalizeAgentMode(rest.default_mode),
     bash_confirm: typeof rest.bash_confirm === 'boolean' ? rest.bash_confirm : base.bash_confirm,
     queue_mode: normalizeAgentQueueMode(rest.queue_mode),
@@ -172,7 +208,7 @@ export function findCatalogModel(
 
 export function countConfiguredAgentProviders(cfg?: Partial<AgentConfig> | null): number {
   if (!cfg) return 0
-  const builtIn = Object.values(cfg.providers || {}).filter(p => hasProviderCredential(p)).length
+  const builtIn = Object.entries(cfg.providers || {}).filter(([pid, p]) => hasProviderCredential(p, pid)).length
   const custom = (cfg.custom_endpoints || []).filter(
     ep => Boolean(ep.base_url?.trim()) && (ep.models || []).some(m => Boolean(m.id?.trim()) && m.enabled !== false),
   ).length

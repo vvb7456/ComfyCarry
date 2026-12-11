@@ -884,11 +884,13 @@ def api_generate_media_metadata():
     if not filename:
         return _err("missing_param", 400, param="filename")
     rel_path = f"{subfolder.strip('/')}/{filename}" if subfolder and "/" not in filename else filename
-    if source_type == "attachment" and "/" in rel_path.strip("/"):
-        return _err("invalid_file", 400)
-
     root = _resolve_media_root(source_type)
-    target = resolve_safe_path(root, rel_path)
+    if source_type == "attachment":
+        from ..services.agent_storage import resolve_attachment_file
+
+        target = resolve_attachment_file(rel_path)
+    else:
+        target = resolve_safe_path(root, rel_path)
     if target is None or target == root.resolve():
         return _err("invalid_file", 400)
     if not target.is_file():

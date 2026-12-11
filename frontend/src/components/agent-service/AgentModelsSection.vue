@@ -99,7 +99,7 @@ const providerGroups = computed<ProviderGroup[]>(() => {
   const groups: ProviderGroup[] = []
 
   for (const [pid, cred] of Object.entries(draft.providers)) {
-    if (!hasProviderCredential(cred)) continue
+    if (!hasProviderCredential(cred, pid)) continue
     const catInfo = catalogProviderMap.value.get(pid)
     const hasKey = Boolean((cred.api_key ?? '').trim() || cred.api_key_set)
     const disabledSet = new Set((cred.disabled_models ?? []).map(s => s.trim()).filter(Boolean))

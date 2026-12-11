@@ -9,7 +9,7 @@ from urllib.parse import urlparse, parse_qs
 
 import requests as http_requests
 
-from ..config import COMFYUI_DIR, MODEL_DIRS
+from ..config import COMFYUI_DIR, MODEL_DIRS, MODEL_EXTENSIONS
 from ..utils import _sha256_file, read_safetensors_metadata
 from .arch_detect import arch_from_base_model
 from .download_classify import (
@@ -60,8 +60,6 @@ _TYPE_TO_DIR_KEY = {
     "sdxl": "checkpoints",
     "hypernetwork": "hypernetworks",
 }
-
-_MODEL_EXTENSIONS = {".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf"}
 
 # ── 视频多文件（高低噪双权重）特性名单 ─────────────────────────────────────
 # 第一层走 arch_detect.arch_from_base_model 统一识别标准架构代号；
@@ -275,7 +273,7 @@ def select_primary_file(files: list[dict]) -> dict | None:
             continue
         name = f.get("name", "")
         ext = os.path.splitext(name)[1].lower()
-        if ext not in _MODEL_EXTENSIONS and f.get("type") != "Model":
+        if ext not in MODEL_EXTENSIONS and f.get("type") != "Model":
             continue
         if f.get("sizeKB", 0) <= 0 and not f.get("downloadUrl"):
             continue
@@ -317,7 +315,7 @@ def _filter_valid_model_files(files: list[dict]) -> list[dict]:
             continue
         name = f.get("name", "")
         ext = os.path.splitext(name)[1].lower()
-        if ext not in _MODEL_EXTENSIONS and f.get("type") != "Model":
+        if ext not in MODEL_EXTENSIONS and f.get("type") != "Model":
             continue
         if f.get("sizeKB", 0) <= 0 and not f.get("downloadUrl"):
             continue

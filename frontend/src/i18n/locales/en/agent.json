@@ -402,6 +402,7 @@
     "timeout": "Pi Agent service timed out, please try again",
     "forbidden": "Forbidden access to internal Pi Agent endpoint",
     "invalid_attachment": "Invalid attachment",
+    "invalid_session_id": "Invalid session ID, please refresh and try again",
     "empty_attachment": "Attachment file is empty",
     "attachment_too_large": "Attachment exceeds the 50 MB limit",
     "invalid_image": "Invalid or corrupted image file",

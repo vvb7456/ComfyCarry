@@ -1,27 +1,33 @@
 import { useApiFetch } from '@/composables/useApiFetch'
 import { apiErrorText, httpStatusFallback } from '@/utils/apiError'
 import { cloneCustomModel } from '@/utils/agentConfig'
-import type {
-  AgentCustomApiType,
-  AgentCustomModel,
-  AgentCustomModelsRequest,
-  AgentCustomModelsResponse,
-  AgentTestResponse,
+import {
+  AGENT_CUSTOM_APIS,
+  type AgentCustomApiType,
+  type AgentCustomModel,
+  type AgentCustomModelsRequest,
+  type AgentCustomModelsResponse,
+  type AgentTestResponse,
 } from '@/types/agent'
 
 export function isValidHttpUrl(url: string): boolean {
   return /^https?:\/\/[^/\s]+/i.test(url.trim())
 }
 
+const CUSTOM_API_LABEL_KEYS: Record<AgentCustomApiType, string> = {
+  'openai-completions': 'agent.config.custom.api_openai_completions',
+  'openai-responses': 'agent.config.custom.api_openai_responses',
+  'anthropic-messages': 'agent.config.custom.api_anthropic',
+  'google-generative-ai': 'agent.config.custom.api_google',
+}
+
 export function getCustomProtocolOptions(
   t: (key: string) => string,
 ): Array<{ value: AgentCustomApiType; label: string }> {
-  return [
-    { value: 'openai-completions', label: t('agent.config.custom.api_openai_completions') },
-    { value: 'openai-responses', label: t('agent.config.custom.api_openai_responses') },
-    { value: 'anthropic-messages', label: t('agent.config.custom.api_anthropic') },
-    { value: 'google-generative-ai', label: t('agent.config.custom.api_google') },
-  ]
+  return AGENT_CUSTOM_APIS.map(api => ({
+    value: api,
+    label: t(CUSTOM_API_LABEL_KEYS[api]),
+  }))
 }
 
 export function formatContextTokens(tokens?: number): string {

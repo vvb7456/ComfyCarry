@@ -11,7 +11,7 @@ import {
   normalizeAgentConfig,
 } from '@/utils/agentConfig'
 import { playAgentSound, sendAgentNotification } from '@/utils/agentNotify'
-import { revokeAttachmentPreview, revokeAttachmentPreviews } from '@/components/agent/agentImageUtils'
+import { revokeAttachmentPreviews } from '@/components/agent/agentImageUtils'
 import {
   IDLE_TURN_PHASE,
   viewTurnPhase,
@@ -38,11 +38,8 @@ import {
   type AgentBackgroundTaskStatus,
   type AgentCatalogModel,
   type AgentConfig,
-  type AgentContextStats,
   type AgentContextUsage,
   type AgentFileChangedEvent,
-  type AgentFileDiff,
-  type AgentFileDiffStatus,
   type AgentHealthResponse,
   type AgentImageAttachment,
   type AgentLiveTaskStatus,
@@ -54,7 +51,6 @@ import {
   type AgentQuestionDraft,
   type AgentQuestionOption,
   type AgentQueueMode,
-  type AgentQueuedItem,
   type AgentQueuedMessages,
   type AgentSessionDetail,
   type AgentSessionStatus,
@@ -70,6 +66,20 @@ import {
   type AgentTreeResponse,
   type AgentUploadedAttachment,
 } from '@/types/agent'
+import {
+  extractTreeInfo,
+  makeLocalId,
+  normalizeAgentMessages,
+  normalizeContextUsage,
+  normalizeFileDiff,
+  normalizeQueuedMessages,
+  pickSessionSummary,
+  pruneRepliedRecord,
+  readSseStream,
+  revokeMessageBlobUrls,
+  toTimestampMs,
+  type ReplyLockState,
+} from './agentStoreHelpers'
 
 const TAKEOVER_WATCHDOG_MS = 20_000
 const MAX_HANDLED_UI_CALL_IDS = 500
@@ -79,13 +89,7 @@ const SSE_HEARTBEAT_TIMEOUT_MS = 25_000
 const FOREGROUND_RESYNC_THRESHOLD_MS = 20_000
 const CONFIRM_REPLY_TIMEOUT_MS = 15_000
 const QUESTION_REPLY_TIMEOUT_MS = 30_000
-const REPLIED_CACHE_LIMIT = 256
 const QUESTION_DRAFT_CACHE_LIMIT = 100
-
-interface ReplyLockState {
-  status: 'idle' | 'responding' | 'replied'
-  attempt: number
-}
 
 interface PendingDeltaBatch {
   thinking: string
@@ -98,354 +102,8 @@ interface ActiveTakeoverEntry {
   started_at: number
 }
 
-function makeLocalId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-}
-
-function toTimestampMs(v: unknown): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v
-  if (typeof v === 'string' && v.trim()) {
-    const num = Number(v)
-    if (Number.isFinite(num)) return num
-    const parsed = Date.parse(v)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return 0
-}
-
-function extractTreeInfo(raw: unknown): { nodes: AgentTreeNode[] | null; leafId?: string | null } {
-  if (Array.isArray(raw)) {
-    return { nodes: raw as AgentTreeNode[] }
-  }
-  if (raw && typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>
-    const nodes = Array.isArray(obj.nodes) ? (obj.nodes as AgentTreeNode[]) : null
-    const leafId = typeof obj.leaf_id === 'string' || obj.leaf_id === null
-      ? (obj.leaf_id as string | null)
-      : undefined
-    return { nodes, leafId }
-  }
-  return { nodes: null }
-}
-
-function normalizeFileDiff(raw: unknown): AgentFileDiff | undefined {
-  if (!raw || typeof raw !== 'object') return undefined
-  const obj = raw as Record<string, unknown>
-  const path = typeof obj.path === 'string' ? obj.path.trim() : ''
-  const patch = typeof obj.patch === 'string' ? obj.patch : ''
-  if (!path || !patch) return undefined
-  const status: AgentFileDiffStatus =
-    obj.status === 'added' || obj.status === 'deleted' || obj.status === 'modified'
-      ? obj.status
-      : 'modified'
-  const additions =
-    typeof obj.additions === 'number' && Number.isFinite(obj.additions)
-      ? Math.max(0, Math.floor(obj.additions))
-      : 0
-  const deletions =
-    typeof obj.deletions === 'number' && Number.isFinite(obj.deletions)
-      ? Math.max(0, Math.floor(obj.deletions))
-      : 0
-  const firstChangedLine =
-    typeof obj.first_changed_line === 'number' && Number.isFinite(obj.first_changed_line)
-      ? obj.first_changed_line
-      : undefined
-  return {
-    path,
-    status,
-    patch,
-    additions,
-    deletions,
-    ...(firstChangedLine !== undefined ? { first_changed_line: firstChangedLine } : {}),
-  }
-}
-
-function normalizeContextUsage(raw: unknown): AgentContextUsage | null {
-  if (!raw || typeof raw !== 'object') return null
-  const obj = raw as Record<string, unknown>
-  const tokens = typeof obj.tokens === 'number' && Number.isFinite(obj.tokens)
-    ? obj.tokens
-    : (obj.tokens === null ? null : 0)
-  const contextWindow = typeof obj.context_window === 'number' && Number.isFinite(obj.context_window)
-    ? obj.context_window
-    : 0
-  let percent: number | null = typeof obj.percent === 'number' && Number.isFinite(obj.percent)
-    ? Math.min(100, Math.max(0, obj.percent))
-    : null
-  if (percent === null && typeof tokens === 'number' && contextWindow > 0) {
-    percent = Math.min(100, Math.max(0, (tokens / contextWindow) * 100))
-  }
-  let stats: AgentContextStats | undefined
-  if (obj.stats && typeof obj.stats === 'object') {
-    const s = obj.stats as Record<string, unknown>
-    stats = {
-      ...(typeof s.input_tokens === 'number' && Number.isFinite(s.input_tokens) ? { input_tokens: s.input_tokens } : {}),
-      ...(typeof s.output_tokens === 'number' && Number.isFinite(s.output_tokens) ? { output_tokens: s.output_tokens } : {}),
-      ...(typeof s.cache_read_tokens === 'number' && Number.isFinite(s.cache_read_tokens) ? { cache_read_tokens: s.cache_read_tokens } : {}),
-      ...(typeof s.cache_write_tokens === 'number' && Number.isFinite(s.cache_write_tokens) ? { cache_write_tokens: s.cache_write_tokens } : {}),
-      ...(typeof s.total_cost === 'number' && Number.isFinite(s.total_cost) ? { total_cost: s.total_cost } : {}),
-      ...(typeof s.message_count === 'number' && Number.isFinite(s.message_count) ? { message_count: s.message_count } : {}),
-      ...(typeof s.tool_call_count === 'number' && Number.isFinite(s.tool_call_count) ? { tool_call_count: s.tool_call_count } : {}),
-      ...(typeof s.ttft_ms === 'number' && Number.isFinite(s.ttft_ms) ? { ttft_ms: s.ttft_ms } : {}),
-      ...(typeof s.tokens_per_second === 'number' && Number.isFinite(s.tokens_per_second) ? { tokens_per_second: s.tokens_per_second } : {}),
-      ...(typeof s.duration_ms === 'number' && Number.isFinite(s.duration_ms) ? { duration_ms: s.duration_ms } : {}),
-    }
-  }
-  return {
-    tokens,
-    context_window: contextWindow,
-    percent,
-    ...(stats ? { stats } : {}),
-  }
-}
-
-function normalizeQueuedMessages(raw: unknown): AgentQueuedMessages {
-  if (!raw || typeof raw !== 'object') return { steering: [], follow_up: [], items: [] }
-  const obj = raw as Record<string, unknown>
-  const steering = Array.isArray(obj.steering)
-    ? obj.steering.map(item => String(item ?? '').trim()).filter(Boolean)
-    : []
-  const follow_up = Array.isArray(obj.follow_up)
-    ? obj.follow_up.map(item => String(item ?? '').trim()).filter(Boolean)
-    : []
-  const items: AgentQueuedItem[] = []
-  if (Array.isArray(obj.items)) {
-    for (const rawItem of obj.items) {
-      if (!rawItem || typeof rawItem !== 'object') continue
-      const rec = rawItem as Record<string, unknown>
-      const id = typeof rec.id === 'string' ? rec.id.trim() : ''
-      if (!id) continue
-      const kind = rec.kind === 'followUp' ? 'followUp' : 'steer'
-      const text = typeof rec.text === 'string' ? rec.text.trim() : ''
-      const imageCount = typeof rec.image_count === 'number' && rec.image_count > 0
-        ? Math.round(rec.image_count)
-        : undefined
-      items.push({ id, kind, text, ...(imageCount ? { image_count: imageCount } : {}) })
-    }
-  }
-  return { steering, follow_up, items }
-}
-
-function pickSessionSummary(raw: Record<string, unknown>): AgentSessionSummary {
-  const status: AgentSessionStatus =
-    raw.status === 'running' || raw.status === 'compacting'
-      ? raw.status
-      : (raw.running === true ? 'running' : 'idle')
-  return {
-    id: String(raw.id ?? ''),
-    title: typeof raw.title === 'string' ? raw.title : '',
-    created_at: (typeof raw.created_at === 'number' || typeof raw.created_at === 'string') ? raw.created_at : 0,
-    updated_at: (typeof raw.updated_at === 'number' || typeof raw.updated_at === 'string') ? raw.updated_at : 0,
-    mode: normalizeAgentMode(raw.mode),
-    provider: typeof raw.provider === 'string' ? raw.provider : '',
-    model: typeof raw.model === 'string' ? raw.model : '',
-    thinking: (typeof raw.thinking === 'string' ? raw.thinking : 'off') as AgentThinkingLevel,
-    status,
-    running: status === 'running',
-    ...(typeof raw.message_count === 'number' ? { message_count: raw.message_count } : {}),
-  }
-}
-
 function normalizeMessages(raw: unknown): AgentMessage[] {
-  if (!Array.isArray(raw)) return []
-  return raw.map((item, idx) => {
-    const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
-    const role = obj.role === 'user' || obj.role === 'assistant' || obj.role === 'system' || obj.role === 'tool'
-      ? obj.role
-      : 'assistant'
-    const toolCalls: AgentToolCall[] | undefined = Array.isArray(obj.tool_calls)
-      ? obj.tool_calls.map((tc, tIdx) => {
-          const t = (tc && typeof tc === 'object' ? tc : {}) as Record<string, unknown>
-          const name = String(t.name ?? t.tool ?? 'tool')
-          const rawArgs = t.args ?? t.arguments
-          const fileDiff = normalizeFileDiff(t.file_diff)
-          return {
-            call_id: String(t.call_id ?? t.id ?? `tc-${idx}-${tIdx}`),
-            ...(typeof t.task_id === 'string' && t.task_id ? { task_id: t.task_id } : {}),
-            name,
-            label: typeof t.label === 'string' ? t.label : undefined,
-            category: (t.category === 'ui' || t.category === 'bash' || t.category === 'native')
-              ? t.category
-              : classifyToolCategory(name),
-            args: (rawArgs && typeof rawArgs === 'object' ? rawArgs as Record<string, unknown> : undefined),
-            status: (t.status === 'running' || t.status === 'pending_confirm' || t.status === 'done' || t.status === 'error' || t.status === 'denied')
-              ? t.status
-              : (t.is_error ? 'error' : 'done'),
-            started_at: typeof t.started_at === 'number' ? t.started_at : Date.now(),
-            ended_at: typeof t.ended_at === 'number' ? t.ended_at : undefined,
-            duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : undefined,
-            partial_output: typeof t.partial_output === 'string' ? t.partial_output : undefined,
-            result: t.result,
-            error: typeof t.error === 'string' ? t.error : undefined,
-            images: Array.isArray(t.images) ? (t.images as AgentImageAttachment[]) : undefined,
-            ...(fileDiff ? { file_diff: fileDiff } : {}),
-            ...(t.is_async_finish === true ? { is_async_finish: true } : {}),
-          }
-        })
-      : undefined
-
-    const entryId = typeof obj.entry_id === 'string'
-      ? obj.entry_id
-      : (typeof obj.id === 'string' ? obj.id : undefined)
-
-    const rawText = typeof obj.text === 'string' ? obj.text : (typeof obj.content === 'string' ? obj.content : '')
-    let text = rawText
-    let error = typeof obj.error === 'string' ? obj.error : undefined
-    if (!error && obj.is_error === true) {
-      if (/^\[Error\]\s*/i.test(rawText)) {
-        error = rawText.replace(/^\[Error\]\s*/i, '').trim() || i18n.global.t('agent.err.run_failed')
-        text = ''
-      } else if (!rawText.trim()) {
-        error = i18n.global.t('agent.err.run_failed')
-        text = ''
-      } else {
-        error = i18n.global.t('agent.tool.status_error')
-      }
-    }
-
-    const rawThinking = typeof obj.thinking === 'string' ? obj.thinking : undefined
-    const thinking = rawThinking && rawThinking.trim() ? rawThinking : undefined
-
-    return {
-      id: String(obj.id ?? obj.entry_id ?? `msg-${idx}`),
-      role,
-      ...(obj.kind === 'task_finish' ? { kind: 'task_finish' as const } : {}),
-      text,
-      thinking,
-      thinking_collapsed: typeof obj.thinking_collapsed === 'boolean' ? obj.thinking_collapsed : true,
-      thinking_streaming: false,
-      images: Array.isArray(obj.images) ? (obj.images as AgentImageAttachment[]) : undefined,
-      tool_calls: toolCalls,
-      timestamp: toTimestampMs(obj.timestamp) || Date.now(),
-      streaming: false,
-      aborted: Boolean(obj.aborted),
-      error,
-      entry_id: entryId,
-    }
-  })
-}
-
-function revokeMessageBlobUrls(msgs?: ReadonlyArray<AgentMessage> | null) {
-  if (!msgs?.length) return
-  for (const msg of msgs) {
-    if (msg.images?.length) {
-      for (const img of msg.images) {
-        if (img.preview_url?.startsWith('blob:')) {
-          revokeAttachmentPreview(img)
-          delete img.preview_url
-        }
-      }
-    }
-    if (msg.tool_calls?.length) {
-      for (const tc of msg.tool_calls) {
-        if (tc.images?.length) {
-          for (const img of tc.images) {
-            if (img.preview_url?.startsWith('blob:')) {
-              revokeAttachmentPreview(img)
-              delete img.preview_url
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-function pruneRepliedRecord(
-  record: Readonly<Record<string, ReplyLockState>>,
-): Record<string, ReplyLockState> {
-  const repliedKeys: string[] = []
-  for (const [id, st] of Object.entries(record)) {
-    if (st.status === 'replied') repliedKeys.push(id)
-  }
-  if (repliedKeys.length <= REPLIED_CACHE_LIMIT) return { ...record }
-  const drop = new Set(repliedKeys.slice(0, repliedKeys.length - REPLIED_CACHE_LIMIT))
-  const next: Record<string, ReplyLockState> = {}
-  for (const [id, st] of Object.entries(record)) {
-    if (!drop.has(id)) next[id] = st
-  }
-  return next
-}
-
-async function readSseStream(
-  response: Response,
-  onEvent: (ev: AgentSseEvent) => void,
-  signal?: AbortSignal,
-  onActivity?: () => void,
-): Promise<void> {
-  if (!response.body) return
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-  let eventType = 'message'
-  let eventId: number | undefined
-  let dataLines: string[] = []
-
-  const dispatch = () => {
-    if (!dataLines.length) {
-      eventType = 'message'
-      eventId = undefined
-      return
-    }
-    const rawData = dataLines.join('\n')
-    let parsed: Record<string, unknown> = {}
-    try {
-      const json = JSON.parse(rawData)
-      parsed = json && typeof json === 'object' && !Array.isArray(json)
-        ? (json as Record<string, unknown>)
-        : { value: json }
-    } catch {
-      parsed = { raw: rawData }
-    }
-    onEvent({
-      seq: eventId ?? (typeof parsed.seq === 'number' ? parsed.seq : undefined),
-      type: eventType !== 'message' ? eventType : String(parsed.type ?? 'message'),
-      data: parsed,
-    })
-    eventType = 'message'
-    eventId = undefined
-    dataLines = []
-  }
-
-  try {
-    while (true) {
-      if (signal?.aborted) break
-      const { value, done } = await reader.read()
-      if (done) break
-      // Any received byte (including keepalive comments) refreshes the silence watchdog.
-      onActivity?.()
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() ?? ''
-      for (const line of lines) {
-        if (line === '') {
-          dispatch()
-          continue
-        }
-        if (line.startsWith(':')) continue
-        const colon = line.indexOf(':')
-        const field = colon === -1 ? line : line.slice(0, colon)
-        const val = colon === -1 ? '' : line.slice(colon + 1).replace(/^ /, '')
-        if (field === 'event') {
-          eventType = val || 'message'
-        } else if (field === 'id') {
-          const n = Number(val)
-          if (Number.isFinite(n)) eventId = n
-        } else if (field === 'data') {
-          dataLines.push(val)
-        }
-      }
-    }
-    if (buffer.trim()) {
-      const colon = buffer.indexOf(':')
-      if (colon !== -1 && buffer.slice(0, colon) === 'data') {
-        dataLines.push(buffer.slice(colon + 1).replace(/^ /, ''))
-      }
-    }
-    dispatch()
-  } finally {
-    try { reader.releaseLock() } catch { /* ignore */ }
-  }
+  return normalizeAgentMessages(raw, (key) => i18n.global.t(key))
 }
 
 export const useAgentStore = defineStore('agent', () => {
@@ -3050,6 +2708,7 @@ export const useAgentStore = defineStore('agent', () => {
   // ── 发送消息 / 重试 / 中止 / 压缩 / 队列 / 审批 ────────────
   async function uploadChatImages(
     images: AgentImageAttachment[],
+    sessionId: string,
   ): Promise<
     | { ok: true; attachments: AgentUploadedAttachment[]; displayImages: AgentImageAttachment[] }
     | { ok: false; error: string }
@@ -3077,6 +2736,7 @@ export const useAgentStore = defineStore('agent', () => {
       }
 
       const form = new FormData()
+      form.append('session_id', sessionId)
       form.append('file', img.file, img.name || img.file.name || 'file')
       const resp = await postResult<Record<string, unknown>>(
         '/api/agent/attachments',
@@ -3101,7 +2761,12 @@ export const useAgentStore = defineStore('agent', () => {
       const resolvedMime = typeof json.mime_type === 'string' && json.mime_type
         ? json.mime_type
         : (img.mime_type || 'application/octet-stream')
-      const previewApi = `/api/agent/attachments/${encodeURIComponent(filename)}`
+      const encodedFilename = filename
+        .split('/')
+        .filter(Boolean)
+        .map(seg => encodeURIComponent(seg))
+        .join('/')
+      const previewApi = `/api/agent/attachments/${encodedFilename}`
       attachments.push({
         filename,
         name: img.name || img.file.name,
@@ -3148,19 +2813,6 @@ export const useAgentStore = defineStore('agent', () => {
       return { ok: false, error: 'Empty message' }
     }
 
-    // Upload attachments before lazily creating a new session so a failed upload never leaves an empty session behind.
-    let uploadedAttachments: AgentUploadedAttachment[] = []
-    let displayImages: AgentImageAttachment[] = images
-    if (images.length > 0) {
-      const up = await uploadChatImages(images)
-      if (!up.ok) {
-        lastError.value = up.error
-        return { ok: false, error: up.error }
-      }
-      uploadedAttachments = up.attachments
-      displayImages = up.displayImages
-    }
-
     let sessionId = activeSessionId.value
     let createdFresh = false
     if (!sessionId) {
@@ -3178,6 +2830,26 @@ export const useAgentStore = defineStore('agent', () => {
       }
       sessionId = created.id
       createdFresh = true
+    }
+
+    let uploadedAttachments: AgentUploadedAttachment[] = []
+    let displayImages: AgentImageAttachment[] = images
+    if (images.length > 0) {
+      const up = await uploadChatImages(images, sessionId)
+      if (!up.ok) {
+        lastError.value = up.error
+        if (createdFresh) {
+          if (activeSessionId.value === sessionId) {
+            activeSessionId.value = null
+            treeNodes.value = []
+            leafId.value = null
+          }
+          void deleteSession(sessionId, { skipAutoSelect: true })
+        }
+        return { ok: false, error: up.error }
+      }
+      uploadedAttachments = up.attachments
+      displayImages = up.displayImages
     }
 
     const connId = await ensureEventConnId()

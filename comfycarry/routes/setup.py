@@ -18,7 +18,7 @@ from ..services.deploy_engine import (
     _detect_gpu_info, _read_prebuilt_info,
 )
 from ..services import wizard_draft
-from .agent import AgentConfigError, get_agent_config, save_agent_config
+from ..services.agent_config import AgentConfigError, get_agent_config, save_agent_config
 
 bp = Blueprint("setup", __name__)
 _deploy_submit_lock = threading.Lock()

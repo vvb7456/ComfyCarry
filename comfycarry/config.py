@@ -197,56 +197,11 @@ def _load_session_secret():
     return new_secret
 
 
-MODEL_DIRS = {
-    "checkpoints": "models/checkpoints",
-    "loras": "models/loras",
-    "controlnet": "models/controlnet",
-    "model_patches": "models/model_patches",
-    "vae": "models/vae",
-    "upscale_models": "models/upscale_models",
-    "embeddings": "models/embeddings",
-    "clip": "models/clip",
-    "unet": "models/unet",
-    "clip_vision": "models/clip_vision",
-    "style_models": "models/style_models",
-    "ipadapter": "models/ipadapter",
-    "instantid": "models/instantid",
-    "hypernetworks": "models/hypernetworks",
-    "gligen": "models/gligen",
-    "photomaker": "models/photomaker",
-    "pulid": "models/pulid",
-    "diffusers": "models/diffusers",
-    "diffusion_models": "models/diffusion_models",
-    "text_encoders": "models/text_encoders",
-    "unet_gguf": "models/unet_gguf",
-    "clip_gguf": "models/clip_gguf",
-    "onnx": "models/onnx",
-    "latent_upscale_models": "models/upscale_models",
-    "vae_approx": "models/vae_approx",
-    "configs": "models/configs",
-    # 第三方节点常用目录
-    "seedvr2": "models/SEEDVR2",
-    "ultralytics": "models/ultralytics",
-    "ultralytics_bbox": "models/ultralytics/bbox",
-    "ultralytics_segm": "models/ultralytics/segm",
-    "sams": "models/sams",
-    "animatediff_models": "models/animatediff_models",
-    "animatediff_motion_lora": "models/animatediff_motion_lora",
-    "mmdets_bbox": "models/mmdets/bbox",
-    "mmdets_segm": "models/mmdets/segm",
-    "reactor": "models/reactor",
-    "insightface": "models/insightface",
-    "facerestore_models": "models/facerestore_models",
-    "aura-sr": "models/Aura-SR",
-    "lbw_models": "models/lbw_models",
-    "intrinsic_loras": "models/intrinsic_loras",
-    # CivitAI 模型类型对应目录
-    "wildcards": "wildcards",
-    "poses": "models/poses",
-    "workflows": "user",
-}
+from .contracts import load_contract as _load_contract
 
-MODEL_EXTENSIONS = {".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf"}
+_MODEL_DIRS_CONTRACT = _load_contract("model_dirs.json")
+MODEL_DIRS: dict[str, str] = dict(_MODEL_DIRS_CONTRACT["dirs"])
+MODEL_EXTENSIONS: set[str] = set(_MODEL_DIRS_CONTRACT["model_extensions"])
 
 
 _extra_model_paths_cache = None

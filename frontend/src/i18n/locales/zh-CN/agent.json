@@ -402,6 +402,7 @@
     "timeout": "Pi Agent 服务响应超时，请稍后重试",
     "forbidden": "无权访问该 Pi Agent 内部接口",
     "invalid_attachment": "附件参数无效",
+    "invalid_session_id": "会话标识无效，请刷新页面后重试",
     "empty_attachment": "附件文件为空",
     "attachment_too_large": "附件体积超过 50 MB 上限",
     "invalid_image": "图片文件无效或已损坏",

@@ -26,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from ..config import COMFYUI_DIR, get_agent_attachments_dir, get_comfyui_output_dir
+from ..config import COMFYUI_DIR, get_comfyui_output_dir
 
 logger = logging.getLogger(__name__)
 
@@ -71,13 +71,15 @@ def _resolve_local_path(filename: str, subfolder: str, img_type: str) -> Path | 
     subfolder = (subfolder or "").strip()
     if subfolder.startswith("/") or subfolder.startswith("\\"):
         return None
-    if img_type == "attachment" and subfolder:
-        return None
+    if img_type == "attachment":
+        from .agent_storage import resolve_attachment_file
+
+        rel_path = f"{subfolder.strip('/')}/{filename}" if subfolder and "/" not in filename else filename
+        target = resolve_attachment_file(rel_path)
+        return target if (target is not None and target.is_file()) else None
 
     if img_type == "output":
         base_dir = get_comfyui_output_dir()
-    elif img_type == "attachment":
-        base_dir = get_agent_attachments_dir()
     else:
         base_dir = Path(COMFYUI_DIR) / img_type
     candidate = base_dir / subfolder / filename
@@ -204,6 +206,18 @@ def probe_video_file(src_path: Path) -> dict[str, Any] | None:
     return info
 
 
+def _normalize_media_query(filename: str, subfolder: str, img_type: str) -> tuple[str, str, str]:
+    clean_type = (img_type or "output").strip() or "output"
+    clean_sub = (subfolder or "").strip().lstrip("/").lstrip("\\")
+    clean_name = (filename or "").strip()
+    # 聊天附件路径采用 <session_id>/<att_name>；调用方未单独拆 subfolder 时自动拆出供统一校验
+    if clean_type == "attachment" and not clean_sub and "/" in clean_name:
+        parent, _, leaf = clean_name.rpartition("/")
+        clean_sub = parent.strip().lstrip("/").lstrip("\\")
+        clean_name = leaf
+    return os.path.basename(clean_name), clean_sub, clean_type
+
+
 def get_video_info(
     filename: str,
     subfolder: str = "",
@@ -212,10 +226,7 @@ def get_video_info(
     """按 ComfyUI 路径参数读取视频基础元信息。"""
     if not filename:
         return None, "缺少 filename 参数", 400
-    filename = os.path.basename(filename)
-    if subfolder:
-        subfolder = subfolder.strip().lstrip("/").lstrip("\\")
-    img_type = (img_type or "output").strip() or "output"
+    filename, subfolder, img_type = _normalize_media_query(filename, subfolder, img_type)
 
     local_path = _resolve_local_path(filename, subfolder, img_type)
     if local_path is None:
@@ -443,10 +454,7 @@ def get_video_thumbnail(
         return None, "缺少 filename 参数", 400
 
     # 参数净化 (防注入到日志/路径计算)
-    filename = os.path.basename(filename)
-    if subfolder:
-        subfolder = subfolder.strip().lstrip("/").lstrip("\\")
-    img_type = (img_type or "output").strip() or "output"
+    filename, subfolder, img_type = _normalize_media_query(filename, subfolder, img_type)
 
     local_path = _resolve_local_path(filename, subfolder, img_type)
 
