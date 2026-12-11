@@ -1,6 +1,11 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { listAvailableSkills, readSkillByName } from "../../skills.js";
+import {
+  listAvailableSkills,
+  MAX_SKILL_OUTPUT_CHARS,
+  readSkillByName,
+  readSkillResource,
+} from "../../skills.js";
 import { toolError, toolOk, toolTextOk } from "../result.js";
 import type { NativeToolContext } from "./shared.js";
 
@@ -101,40 +106,130 @@ export function createRuntimeNativeTools(ctx: NativeToolContext): ToolDefinition
     name: "read_skill",
     label: "读取技能与参考指南",
     description:
-      "Read a built-in or user skill guide by its exact name listed in <available_skills>.",
+      "Read a built-in or user skill guide by its exact name from <available_skills>. Omit path to read the main guide first; pass path only for a relative file listed under <bundled_resources>.",
     parameters: Type.Object({
-      name: Type.String({ description: "Skill name from <available_skills>" }),
+      name: Type.String({ description: "Exact skill name from <available_skills>" }),
+      path: Type.Optional(
+        Type.String({
+          description:
+            "Optional relative path listed in the skill's <bundled_resources> (e.g. references/guide.md)",
+        })
+      ),
     }),
     async execute(_id, params) {
       if (!skillCtx) {
-        return toolError({ error: "Skill loader is unavailable in this context" }, maxOutputChars);
-      }
-      const mode = skillCtx.getMode();
-      const requested = params.name.trim();
-      if (!requested) {
-        return toolError({ error: "name is required" }, maxOutputChars);
-      }
-      const skill = readSkillByName(requested, mode, skillCtx.bundleDir, skillCtx.dataDir);
-      if (!skill) {
-        const available = listAvailableSkills(mode, skillCtx.bundleDir, skillCtx.dataDir).map(
-          (s) => s.name
-        );
         return toolError(
           {
-            error: `Skill not found or unavailable in current mode: ${requested}`,
-            hint:
-              available.length > 0
-                ? `Available skills: ${available.join(", ")}.`
-                : "No skills are available in the current mode.",
+            status: 503,
+            error_code: "skill_loader_unavailable",
+            error: "Skill loader is unavailable in this context",
           },
           maxOutputChars
         );
       }
-      const header = `# Skill: ${skill.name} (${skill.source})\n\n`;
+      const mode = skillCtx.getMode();
+      const formatAvailableSkillsHint = () => {
+        const available = listAvailableSkills(mode, skillCtx.bundleDir, skillCtx.dataDir).map(
+          (s) => s.name
+        );
+        return available.length > 0
+          ? `Available skills: ${available.join(", ")}.`
+          : "No skills are available in the current mode.";
+      };
+
+      const requested = params.name.trim();
+      if (!requested) {
+        return toolError(
+          {
+            status: 400,
+            error_code: "missing_param",
+            error: "name is required",
+            hint: formatAvailableSkillsHint(),
+          },
+          maxOutputChars
+        );
+      }
+      const skillOutputMaxChars = Math.max(maxOutputChars, MAX_SKILL_OUTPUT_CHARS);
+      const requestedPath = typeof params.path === "string" ? params.path.trim() : "";
+
+      if (requestedPath) {
+        const res = readSkillResource(
+          requested,
+          requestedPath,
+          mode,
+          skillCtx.bundleDir,
+          skillCtx.dataDir
+        );
+        if (!res.ok) {
+          let hint: string;
+          if (res.errorCode === "no_bundled_resources") {
+            hint = `Omit path and call read_skill(name="${requested}") to read the main guide.`;
+          } else if (res.availableResources !== undefined) {
+            hint =
+              res.availableResources.length > 0
+                ? `Available bundled resources: ${res.availableResources.join(", ")}.`
+                : `Skill "${requested}" has no readable bundled resources; omit path to read the main guide.`;
+          } else {
+            hint = formatAvailableSkillsHint();
+          }
+          return toolError(
+            { status: res.status, error_code: res.errorCode, error: res.error, hint },
+            maxOutputChars
+          );
+        }
+        const header = `# Skill Resource: ${res.resource.skillName}/${res.resource.relativePath} (${res.resource.source})\n\n`;
+        return toolTextOk(
+          `${header}${res.resource.content}`,
+          {
+            name: res.resource.skillName,
+            path: res.resource.relativePath,
+            source: res.resource.source,
+            modes: res.resource.modes,
+            bytes: res.resource.bytes,
+          },
+          skillOutputMaxChars
+        );
+      }
+
+      const skill = readSkillByName(requested, mode, skillCtx.bundleDir, skillCtx.dataDir);
+      if (!skill) {
+        return toolError(
+          {
+            status: 404,
+            error_code: "skill_not_found",
+            error: `Skill not found or unavailable in current mode: ${requested}`,
+            hint: formatAvailableSkillsHint(),
+          },
+          maxOutputChars
+        );
+      }
+
+      const parts = [`# Skill: ${skill.name} (${skill.source})`];
+      if (mode === "bash" && skill.baseDir) {
+        parts.push(`Skill directory: ${skill.baseDir}`);
+      }
+      parts.push("", skill.content);
+      if (skill.resources.length > 0) {
+        parts.push(
+          "",
+          "<bundled_resources>",
+          `Call \`read_skill(name="${skill.name}", path="<relative-path>")\` to load a bundled resource on demand.`,
+          ...skill.resources.map((rel) => `- ${rel}`),
+          "</bundled_resources>"
+        );
+      }
+
       return toolTextOk(
-        `${header}${skill.content}`,
-        { name: skill.name, source: skill.source, modes: skill.modes },
-        maxOutputChars
+        parts.join("\n"),
+        {
+          name: skill.name,
+          source: skill.source,
+          modes: skill.modes,
+          format: skill.format,
+          resources: skill.resources,
+          bytes: skill.bytes,
+        },
+        skillOutputMaxChars
       );
     },
   });

@@ -14,7 +14,7 @@ import { clipLogText, getAgentLogger, initLogging } from "./logger.js";
 import { getPromptsInfo, isManagedCloudEnvironment } from "./prompts.js";
 import { RunManager } from "./run-manager.js";
 import { SessionStore } from "./session-store.js";
-import { getToolsMetadata } from "./tools/metadata.js";
+import { getToolsMetadata, isToolEnabledForMode } from "./tools/metadata.js";
 import type {
   AgentDefaultThinking,
   AgentMode,
@@ -151,7 +151,11 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
 
       // === System prompts metadata (read-only built-in preview) ===
       if (method === "GET" && pathname === "/prompts") {
-        const info = getPromptsInfo(env.bundleDir, env.dataDir, env.workspaceRoot, managedCloud);
+        const cfg = catalog.getConfig();
+        const info = getPromptsInfo(env.bundleDir, env.dataDir, env.workspaceRoot, managedCloud, {
+          native: isToolEnabledForMode("read_skill", "native", cfg),
+          bash: isToolEnabledForMode("read_skill", "bash", cfg),
+        });
         sendJson(res, 200, { ok: true, ...info });
         return;
       }

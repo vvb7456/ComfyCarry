@@ -151,8 +151,7 @@ const sections = computed<SummarySection[]>(() => {
         const provCount = countConfiguredAgentProviders(ac)
         const hasImportedPrefs = Boolean(
           props.importedConfig?.agent_config ||
-          props.importedConfig?.agent_agents_md?.trim() ||
-          (props.importedConfig?.agent_skills && Object.keys(props.importedConfig.agent_skills).length > 0),
+          props.importedConfig?.agent_agents_md?.trim(),
         )
         const customEp = (ac?.custom_endpoints || []).find(ep => ep.id === ac?.default_provider)
         const defaultProviderLabel = customEp?.name?.trim() || ac?.default_provider || ''

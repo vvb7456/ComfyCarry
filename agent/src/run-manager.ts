@@ -42,7 +42,7 @@ import {
   type BgTaskFinishDetails,
   type SessionStore,
 } from "./session-store.js";
-import { escapeXmlAttr } from "./skills.js";
+import { escapeXmlAttr, MAX_SKILL_OUTPUT_CHARS } from "./skills.js";
 import {
   extractComfyOutputImagePaths,
   TaskRuntime,
@@ -50,7 +50,7 @@ import {
 } from "./task-runtime.js";
 import { createManagedBashTool } from "./tools/bash-tool.js";
 import { extractFileDiff } from "./tools/file-diff.js";
-import { getToolLabel, resolveActiveToolNames } from "./tools/metadata.js";
+import { getToolLabel, isToolEnabledForMode, resolveActiveToolNames } from "./tools/metadata.js";
 import { createNativeTools } from "./tools/native-tools.js";
 import { createWriteDiffTool } from "./tools/write-diff.js";
 import {
@@ -1404,6 +1404,11 @@ export class RunManager {
           };
         };
         if (!event.systemPromptOptions) return undefined;
+        const readSkillEnabled = isToolEnabledForMode(
+          "read_skill",
+          stateRef.mode,
+          this.catalog.getConfig()
+        );
         const dynamicSections = buildDynamicSections({
           mode: stateRef.mode,
           managedCloud: this.managedCloud,
@@ -1411,6 +1416,8 @@ export class RunManager {
           dataDir: this.env.dataDir,
           modelDisplayName: stateRef.modelName,
           vision: stateRef.vision,
+          readSkillEnabled,
+          logDiagnostics: true,
         });
         const nextSections: Record<string, string> = {
           ...(event.systemPromptOptions.sections ?? {}),
@@ -1549,14 +1556,19 @@ export class RunManager {
     handlers.set("tool_result", [
       async (rawEvent: unknown) => {
         const event = rawEvent as {
+          toolName?: string;
           content?: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
         };
         if (!Array.isArray(event.content)) return undefined;
+        const limit =
+          event.toolName === "read_skill"
+            ? Math.max(this.env.maxToolOutputChars, MAX_SKILL_OUTPUT_CHARS)
+            : this.env.maxToolOutputChars;
         let changed = false;
         const nextContent = event.content.map((part) => {
-          if (part.type === "text" && typeof part.text === "string" && part.text.length > this.env.maxToolOutputChars) {
+          if (part.type === "text" && typeof part.text === "string" && part.text.length > limit) {
             changed = true;
-            return { ...part, text: truncateHeadTail(part.text, this.env.maxToolOutputChars) };
+            return { ...part, text: truncateHeadTail(part.text, limit) };
           }
           return part;
         });

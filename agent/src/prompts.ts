@@ -103,6 +103,8 @@ export function buildDynamicSections(opts: {
   dataDir: string;
   modelDisplayName?: string;
   vision?: boolean;
+  readSkillEnabled?: boolean;
+  logDiagnostics?: boolean;
 }): Record<string, string> {
   const sections: Record<string, string> = {
     mode_policy: buildModePolicySection(opts.mode),
@@ -115,11 +117,15 @@ export function buildDynamicSections(opts: {
   if (runtimeSection) {
     sections.runtime_context = runtimeSection;
   }
-  const skillsSection = formatAvailableSkillsSection(
-    listAvailableSkills(opts.mode, opts.bundleDir, opts.dataDir)
-  );
-  if (skillsSection) {
-    sections.available_skills = skillsSection;
+  if (opts.readSkillEnabled !== false) {
+    const skillsSection = formatAvailableSkillsSection(
+      listAvailableSkills(opts.mode, opts.bundleDir, opts.dataDir, {
+        logDiagnostics: opts.logDiagnostics === true,
+      })
+    );
+    if (skillsSection) {
+      sections.available_skills = skillsSection;
+    }
   }
   return sections;
 }
@@ -129,13 +135,16 @@ export function buildPreviewSystemPrompt(
   bundleDir: string,
   dataDir: string,
   workspaceRoot: string,
-  managedCloud = isManagedCloudEnvironment()
+  managedCloud = isManagedCloudEnvironment(),
+  readSkillEnabled = true
 ): string {
   const dynamicSections = buildDynamicSections({
     mode,
     managedCloud,
     bundleDir,
     dataDir,
+    readSkillEnabled,
+    logDiagnostics: false,
   });
   const parts = [STATIC_SYSTEM_PROMPT_PREAMBLE];
   parts.push(`<cwd>\n${workspaceRoot.replace(/\\/g, "/")}\n</cwd>`);
@@ -151,12 +160,27 @@ export function getPromptsInfo(
   bundleDir: string,
   dataDir: string,
   workspaceRoot: string,
-  managedCloud = isManagedCloudEnvironment()
+  managedCloud = isManagedCloudEnvironment(),
+  readSkillEnabledByMode?: { native?: boolean; bash?: boolean }
 ): PromptsInfo {
   return {
     defaults: {
-      native: buildPreviewSystemPrompt("native", bundleDir, dataDir, workspaceRoot, managedCloud),
-      bash: buildPreviewSystemPrompt("bash", bundleDir, dataDir, workspaceRoot, managedCloud),
+      native: buildPreviewSystemPrompt(
+        "native",
+        bundleDir,
+        dataDir,
+        workspaceRoot,
+        managedCloud,
+        readSkillEnabledByMode?.native ?? true
+      ),
+      bash: buildPreviewSystemPrompt(
+        "bash",
+        bundleDir,
+        dataDir,
+        workspaceRoot,
+        managedCloud,
+        readSkillEnabledByMode?.bash ?? true
+      ),
     },
     agents_md_path: getUserAgentsMdPath(dataDir),
   };

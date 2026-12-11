@@ -1,5 +1,5 @@
 """
-ComfyCarry — Agent 用户规则（AGENTS.md）、用户技能与独立聊天附件存储服务
+ComfyCarry — Agent 用户规则（AGENTS.md）与独立聊天附件存储服务
 """
 
 from __future__ import annotations
@@ -30,11 +30,6 @@ _ATTACHMENT_FORCE_DOWNLOAD_EXTS = {".html", ".htm", ".xhtml", ".svg"}
 
 
 _AGENT_MD_MAX_BYTES = 16 * 1024
-_USER_SKILL_FILE_MAX_BYTES = 64 * 1024
-_USER_SKILLS_TOTAL_MAX_BYTES = 512 * 1024
-_USER_SKILL_KEY_RE = re.compile(
-    r"^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md|[A-Za-z0-9][A-Za-z0-9._-]{0,63}/SKILL\.md)$"
-)
 
 
 def _agent_data_dir() -> Path:
@@ -73,76 +68,6 @@ def write_user_agents_md(content: str) -> None:
     tmp = data_dir / f".AGENTS.md.{uuid.uuid4().hex[:8]}.tmp"
     tmp.write_bytes(encoded)
     os.replace(tmp, target)
-
-
-def export_user_agent_skills() -> dict[str, str]:
-    """按 agent/src/skills.ts 目录约定导出 .Pi_Agent/skills/ 下的用户自定义技能。"""
-    skills_dir = _agent_data_dir() / "skills"
-    if not skills_dir.is_dir():
-        return {}
-    exported: dict[str, str] = {}
-    total_bytes = 0
-    try:
-        entries = sorted(skills_dir.iterdir(), key=lambda p: p.name)
-    except OSError:
-        return {}
-    for entry in entries:
-        if entry.name.startswith("."):
-            continue
-        rel_key = ""
-        target: Path | None = None
-        if entry.is_file() and entry.name.lower().endswith(".md"):
-            rel_key = entry.name
-            target = entry
-        elif entry.is_dir():
-            cand = entry / "SKILL.md"
-            if cand.is_file():
-                rel_key = f"{entry.name}/SKILL.md"
-                target = cand
-        if not target or not _USER_SKILL_KEY_RE.match(rel_key):
-            continue
-        try:
-            raw = target.read_bytes()
-        except OSError:
-            continue
-        if len(raw) == 0 or len(raw) > _USER_SKILL_FILE_MAX_BYTES:
-            continue
-        if total_bytes + len(raw) > _USER_SKILLS_TOTAL_MAX_BYTES:
-            break
-        exported[rel_key] = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
-        total_bytes += len(raw)
-    return exported
-
-
-def import_user_agent_skills(skills_map: dict) -> int:
-    """安全校验并原子写入用户自定义技能目录 .Pi_Agent/skills/。"""
-    if not isinstance(skills_map, dict):
-        raise ValueError("agent_skills must be an object")
-    validated: list[tuple[str, bytes]] = []
-    total_bytes = 0
-    for rel_key, content in skills_map.items():
-        if not isinstance(rel_key, str) or not _USER_SKILL_KEY_RE.match(rel_key):
-            raise ValueError(f"invalid skill path: {rel_key}")
-        if not isinstance(content, str):
-            raise ValueError(f"skill content must be a string: {rel_key}")
-        encoded = content.replace("\r\n", "\n").encode("utf-8")
-        if len(encoded) == 0 or len(encoded) > _USER_SKILL_FILE_MAX_BYTES:
-            raise ValueError(f"skill size out of bounds: {rel_key}")
-        total_bytes += len(encoded)
-        if total_bytes > _USER_SKILLS_TOTAL_MAX_BYTES:
-            raise ValueError("agent_skills exceeds total size limit")
-        validated.append((rel_key, encoded))
-
-    skills_dir = _agent_data_dir() / "skills"
-    skills_dir.mkdir(parents=True, exist_ok=True)
-    for rel_key, encoded in validated:
-        target = (skills_dir / rel_key).resolve()
-        target.relative_to(skills_dir.resolve())
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.parent / f".{target.name}.{uuid.uuid4().hex[:8]}.tmp"
-        tmp.write_bytes(encoded)
-        os.replace(tmp, target)
-    return len(validated)
 
 
 def _agent_attachments_dir() -> Path:

@@ -357,6 +357,12 @@ export function extractToolSubtitle(
     const parts = [svc, q].filter(Boolean)
     return parts.length ? truncateSubtitle(parts.join(' · '), maxLen) : ''
   }
+  if (canonical === 'read_skill') {
+    const skillName = formatScalarArg(args.name)
+    const relPath = formatScalarArg(args.path)
+    if (skillName && relPath) return truncateSubtitle(`${skillName}/${relPath}`, maxLen)
+    return skillName ? truncateSubtitle(skillName, maxLen) : ''
+  }
   if (canonical === 'ui_navigate') {
     const route = formatScalarArg(args.route)
     const tab = formatScalarArg(args.tab)

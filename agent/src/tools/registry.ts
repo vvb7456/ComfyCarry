@@ -293,7 +293,7 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
     defaultNative: true,
     defaultBash: true,
     label: "读取技能与参考指南",
-    description: "按名称只读加载内置或用户自定义的技能文档（提示词指南、工作流规范、接口参考等）。",
+    description: "按名称只读加载内置或用户自定义的技能文档及其目录内的附属参考文件（提示词指南、工作流规范、接口参考等）。",
   },
 
   // === 5. 前端 UI 桥接 (ui) ===

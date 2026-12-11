@@ -124,16 +124,21 @@ try {
   fs.rmSync(hfTmpFile, { force: true });
 }
 
-// Copy Bash-mode skill reference docs
+// Copy built-in skills (both flat .md files and <skill>/SKILL.md directories with bundled resources)
 const skillsSrc = path.join(__dirname, "assets", "skills");
 const skillsDst = path.join(outDir, "skills");
 fs.rmSync(skillsDst, { recursive: true, force: true });
 fs.mkdirSync(skillsDst, { recursive: true });
-for (const entry of fs.readdirSync(skillsSrc)) {
-  const srcPath = path.join(skillsSrc, entry);
-  if (fs.statSync(srcPath).isFile()) {
-    fs.copyFileSync(srcPath, path.join(skillsDst, entry));
-  }
+if (fs.existsSync(skillsSrc)) {
+  fs.cpSync(skillsSrc, skillsDst, {
+    recursive: true,
+    dereference: true,
+    filter: (src) => {
+      if (src === skillsSrc) return true;
+      const base = path.basename(src);
+      return !base.startsWith(".") && base !== "node_modules" && base !== "__pycache__";
+    },
+  });
 }
 
 console.log(`Built ComfyCarry agent bundle into ${outDir}`);
