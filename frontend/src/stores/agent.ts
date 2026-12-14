@@ -1325,6 +1325,7 @@ export const useAgentStore = defineStore('agent', () => {
   async function attachSession(
     sessionId: string,
     afterSeq = lastSeqBySession.get(sessionId) ?? 0,
+    takeover = false,
   ): Promise<{ ok: boolean; status: number; code?: string; attached?: boolean; resyncRequired?: boolean }> {
     const connId = await ensureEventConnId()
     if (!connId) {
@@ -1341,7 +1342,7 @@ export const useAgentStore = defineStore('agent', () => {
       error?: string
     }>(
       `/api/agent/sessions/${encodeURIComponent(sessionId)}/attach`,
-      { conn_id: connId, after_seq: afterSeq },
+      { conn_id: connId, after_seq: afterSeq, ...(takeover ? { takeover: true } : {}) },
       { silent: true },
     )
     if (res.status === 409) {
@@ -1372,7 +1373,7 @@ export const useAgentStore = defineStore('agent', () => {
 
   async function reconcileSession(
     sessionId: string,
-    opts?: { markDisconnectedOnError?: boolean; setLoadError?: boolean },
+    opts?: { markDisconnectedOnError?: boolean; setLoadError?: boolean; takeover?: boolean },
   ): Promise<boolean> {
     if (!sessionId) return false
     const existing = inflightResyncBySession.get(sessionId)
@@ -1416,10 +1417,10 @@ export const useAgentStore = defineStore('agent', () => {
         isRunning = applied.isRunning
 
         if (applied.isRunning) {
-          if (applied.inUseByOther) {
+          if (applied.inUseByOther && !opts?.takeover) {
             setSessionLock(sessionId, 'in_use')
           } else {
-            const attached = await attachSession(sessionId, snapshotSeq)
+            const attached = await attachSession(sessionId, snapshotSeq, Boolean(opts?.takeover))
             if (attached.ok && attached.resyncRequired) {
               const res2 = await fetchSnapshot()
               if (res2.ok && res2.data) {
@@ -1910,10 +1911,15 @@ export const useAgentStore = defineStore('agent', () => {
 
   async function refreshLockedSession(sessionId = activeSessionId.value): Promise<boolean> {
     if (!sessionId) return false
+    const takeover = sessionLockBySession.value[sessionId] === 'in_use'
     clearPendingDeltas(sessionId)
     clearStaleStreamingFlags(sessionId)
     clearSessionLock(sessionId)
-    const ok = await selectSession(sessionId)
+    if (activeSessionId.value && activeSessionId.value !== sessionId) {
+      revokeMessageBlobUrls(messagesBySession.value[activeSessionId.value])
+    }
+    activeSessionId.value = sessionId
+    const ok = await reconcileSession(sessionId, { setLoadError: true, takeover })
     if (!ok) {
       setSessionLock(sessionId, 'disconnected')
     }
@@ -2638,6 +2644,17 @@ export const useAgentStore = defineStore('agent', () => {
         if (activeSessionId.value === sessionId) {
           void resyncSession(sessionId)
         }
+        break
+      }
+
+      case 'session_taken_over': {
+        flushPendingDeltas(sessionId)
+        clearStaleStreamingFlags(sessionId)
+        releaseTakeover(sessionId)
+        pendingConfirmations.value = pendingConfirmations.value.filter(c => c.session_id !== sessionId)
+        pendingQuestions.value = pendingQuestions.value.filter(q => q.session_id !== sessionId)
+        markSessionRunning(sessionId, true)
+        setSessionLock(sessionId, 'in_use')
         break
       }
 

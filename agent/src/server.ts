@@ -514,9 +514,14 @@ export async function startAgentServer(customEnv?: Partial<RuntimeEnv>) {
       const attachMatch = matchPath(pathname, /^\/sessions\/([^/]+)\/attach$/);
       if (attachMatch && method === "POST") {
         const [sessionId] = attachMatch;
-        const body = await readJsonBody<{ conn_id?: string; after_seq?: number }>(req);
+        const body = await readJsonBody<{ conn_id?: string; after_seq?: number; takeover?: boolean }>(req);
         const afterSeq = Math.max(0, Number(body.after_seq || 0) || 0);
-        const attachRes = runManager.attachSession(sessionId, body.conn_id || "", afterSeq);
+        const attachRes = runManager.attachSession(
+          sessionId,
+          body.conn_id || "",
+          afterSeq,
+          Boolean(body.takeover)
+        );
         if (!attachRes.ok) {
           sendJson(res, attachRes.status, {
             ok: false,

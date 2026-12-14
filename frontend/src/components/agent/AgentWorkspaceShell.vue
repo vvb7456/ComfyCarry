@@ -643,8 +643,15 @@ defineExpose({
                 :loading="props.lockRefreshing"
                 @click="emit('refreshLock')"
               >
-                <MsIcon name="refresh" size="sm" />
-                <span>{{ t('agent.lock.refresh_btn') }}</span>
+                <MsIcon
+                  :name="props.sessionLock === 'in_use' ? 'swap_horiz' : 'refresh'"
+                  size="sm"
+                />
+                <span>{{
+                  props.sessionLock === 'in_use'
+                    ? t('agent.lock.takeover_btn')
+                    : t('agent.lock.refresh_btn')
+                }}</span>
               </BaseButton>
             </div>
           </div>

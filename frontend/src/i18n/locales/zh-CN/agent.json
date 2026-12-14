@@ -383,10 +383,11 @@
   },
   "lock": {
     "disconnected_title": "连接已断开",
-    "disconnected_desc": "与当前运行会话的实时连接已中断，点击刷新重新同步最新状态。",
+    "disconnected_desc": "连接中断，点击刷新重试",
     "in_use_title": "会话正在其他窗口运行",
-    "in_use_desc": "每个运行中的会话同一时刻仅支持单个窗口连接，待原窗口结束或关闭后点击刷新。",
-    "refresh_btn": "刷新"
+    "in_use_desc": "点击接管将当前会话切换到此窗口",
+    "refresh_btn": "刷新",
+    "takeover_btn": "接管"
   },
   "err": {
     "unavailable": "内置 Pi Agent 服务暂不可用，请检查服务状态或稍后重试",

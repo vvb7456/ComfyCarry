@@ -383,10 +383,11 @@
   },
   "lock": {
     "disconnected_title": "Connection Lost",
-    "disconnected_desc": "The live connection to this running session was interrupted. Click Refresh to resync.",
+    "disconnected_desc": "Connection interrupted. Click Refresh to retry.",
     "in_use_title": "Session Active in Another Window",
-    "in_use_desc": "An active session can only be connected to one window at a time. Refresh once the other window finishes or closes.",
-    "refresh_btn": "Refresh"
+    "in_use_desc": "Click Take Over to switch this session here.",
+    "refresh_btn": "Refresh",
+    "takeover_btn": "Take Over"
   },
   "err": {
     "unavailable": "Built-in Pi Agent service is temporarily unavailable",

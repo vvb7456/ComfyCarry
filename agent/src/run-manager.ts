@@ -882,7 +882,8 @@ export class RunManager {
   attachSession(
     sessionId: string,
     connId: string,
-    afterSeq = 0
+    afterSeq = 0,
+    takeover = false
   ): {
     ok: boolean;
     status: number;
@@ -928,7 +929,11 @@ export class RunManager {
         ...(resyncRequired ? { resync_required: true } : {}),
       };
     }
-    if (run.ownerConnId && run.ownerConnId !== conn.id && this.getLiveConnection(run.ownerConnId)) {
+    const prevOwner =
+      run.ownerConnId && run.ownerConnId !== conn.id
+        ? this.getLiveConnection(run.ownerConnId)
+        : null;
+    if (prevOwner && !takeover) {
       return {
         ok: false,
         status: 409,
@@ -937,6 +942,32 @@ export class RunManager {
       };
     }
     run.ownerConnId = conn.id;
+    if (prevOwner) {
+      // Settle already-dispatched UI tool calls on the old window so both windows cannot mutate UI concurrently.
+      for (const pending of Array.from(run.pendingUiCalls.values())) {
+        if (pending.dispatched) {
+          this.settleUiCallError(
+            run,
+            pending.callId,
+            "Session was taken over by another window before the UI action completed; verify state before retrying"
+          );
+        }
+      }
+      // Notify only this session on the previous connection without closing its global SSE stream.
+      try {
+        writeEphemeralSseFrame(prevOwner.res, "session_taken_over", {
+          session_id: run.sessionId,
+          run_id: run.runId,
+        });
+      } catch {
+        this.releaseConnection(prevOwner);
+        try {
+          prevOwner.res.destroy();
+        } catch {
+          // ignore
+        }
+      }
+    }
     const resyncRequired = this.replayMissedEvents(run, conn.res, afterSeq);
     this.flushLiveInteractiveState(run, conn.res);
     return {
