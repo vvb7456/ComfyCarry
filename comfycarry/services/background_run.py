@@ -25,10 +25,12 @@ logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 
+_DEFAULT_MIN_FREE_DISK_GB = 1
+
 _state: str = "idle"                       # 'idle' | 'running'
 _snapshot: dict | None = None              # start 时冻结的 payload (原始, 未经改写)
 _policy: dict = {"max_iterations": 0,     # 0 = 无限 (默认)
-                 "min_free_disk_gb": 10}  # 硬约束, 不可关
+                 "min_free_disk_gb": _DEFAULT_MIN_FREE_DISK_GB}  # 默认 1 GB, 0 = 关闭
 _stats: dict = {"iteration": 0,
                 "started_at": 0.0,
                 "last_prompt_id": ""}
@@ -41,13 +43,12 @@ _epoch: int = 0                           # 每次 start/stop +1, 掐掉 in-flig
 _worker_thread: threading.Thread | None = None
 
 
-# ── 停机 code (六个值, 严格使用) ───────────────────────────────────────────
+# ── 停机 code (5 个值；手动停止不写 stop_reason) ────────────────────────────
 # max_reached  达上限 (正常结束, UI 绿色)
 # disk_low     输出盘剩余 < min_free_disk_gb
 # file_missing 模型/输入图不存在
 # exec_error   ComfyUI 执行报错 / 提交返回 4xx 5xx
 # comfy_offline ComfyUI 连不上
-# user_stopped 用户主动停止 (不显示停机条)
 
 _POLL_INTERVAL = 1.0  # 秒, /queue 轮询间隔
 
@@ -141,7 +142,7 @@ def _disk_low() -> bool:
     except Exception:
         return False
     free_gb = usage.free / (1024 ** 3)
-    return free_gb < _policy.get("min_free_disk_gb", 10)
+    return free_gb < _policy.get("min_free_disk_gb", _DEFAULT_MIN_FREE_DISK_GB)
 
 
 def _comfy_online() -> bool:
@@ -358,7 +359,7 @@ def start_session(payload: dict, policy: dict | None = None) -> None:
             raise RuntimeError("background session already running")
 
         _snapshot = copy.deepcopy(payload)
-        p = {"max_iterations": 0, "min_free_disk_gb": 10}
+        p = {"max_iterations": 0, "min_free_disk_gb": _DEFAULT_MIN_FREE_DISK_GB}
         if isinstance(policy, dict):
             if "max_iterations" in policy:
                 try:
@@ -464,7 +465,7 @@ def _reset_for_test() -> None:
     with _lock:
         _state = "idle"
         _snapshot = None
-        _policy = {"max_iterations": 0, "min_free_disk_gb": 10}
+        _policy = {"max_iterations": 0, "min_free_disk_gb": _DEFAULT_MIN_FREE_DISK_GB}
         _stats = {"iteration": 0, "started_at": 0.0, "last_prompt_id": ""}
         _stop_reason = None
         _epoch = 0

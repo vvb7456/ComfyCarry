@@ -22,6 +22,9 @@ export interface ParamSchema {
   label: string
   value: string | number | boolean
   options?: ParamOption[]
+  disabled?: boolean
+  disabled_reason?: string
+  disabled_options?: Record<string, string>
   help?: string
   depends_on?: Record<string, string | boolean>
   flag?: string

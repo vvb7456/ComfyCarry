@@ -248,6 +248,116 @@ def _extract_prefixed_comfy_tag(text: str) -> tuple[str | None, Any]:
     return None, None
 
 
+def _extract_video_metadata(
+    file_path: Path,
+    *,
+    source_type: str,
+    rel_path: str,
+    include_workflow: bool = False,
+) -> dict[str, Any]:
+    """从 MP4/WebM/MOV/MKV 容器 format.tags 中提取 ComfyUI/第三方视频元数据及基础视频属性。"""
+    from .video_thumb import parse_probe_video_info, probe_video_raw
+
+    st = file_path.stat()
+    raw = probe_video_raw(file_path)
+    if raw is None:
+        raise ValueError("invalid_video: unable to probe video metadata")
+
+    info = parse_probe_video_info(raw)
+    fmt = raw.get("format") if isinstance(raw.get("format"), dict) else {}
+    raw_tags = fmt.get("tags") if isinstance(fmt.get("tags"), dict) else {}
+    tags: dict[str, str] = {
+        str(k).strip().lower(): v.strip()
+        for k, v in raw_tags.items()
+        if isinstance(v, str) and v.strip()
+    }
+
+    prompt_val: Any = None
+    workflow_val: Any = None
+    has_workflow = False
+    parameters_val = ""
+    comment_val = ""
+
+    if "prompt" in tags:
+        prompt_val = _try_parse_json(tags["prompt"])
+    if "workflow" in tags:
+        has_workflow = True
+        if include_workflow:
+            workflow_val = _try_parse_json(tags["workflow"])
+
+    for key in ("comment", "description"):
+        val = tags.get(key)
+        if not val:
+            continue
+        parsed = _try_parse_json(val)
+        if isinstance(parsed, dict) and ("prompt" in parsed or "workflow" in parsed):
+            if "prompt" in parsed and parsed["prompt"] and prompt_val is None:
+                prompt_val = _try_parse_json(parsed["prompt"])
+            if "workflow" in parsed and parsed["workflow"]:
+                has_workflow = True
+                if include_workflow and workflow_val is None:
+                    workflow_val = _try_parse_json(parsed["workflow"])
+            continue
+        kind, prefixed = _extract_prefixed_comfy_tag(val)
+        if kind == "prompt" and prompt_val is None and prefixed is not None:
+            prompt_val = prefixed
+        elif kind == "workflow":
+            has_workflow = True
+            if include_workflow and workflow_val is None and prefixed is not None:
+                workflow_val = prefixed
+        elif not parameters_val and "Steps:" in val:
+            parameters_val = val
+        elif not comment_val:
+            comment_val = val
+
+    if prompt_val is not None or has_workflow:
+        metadata_format = "comfyui"
+    elif parameters_val:
+        metadata_format = "a1111"
+    elif comment_val:
+        metadata_format = "text"
+    else:
+        metadata_format = "none"
+
+    result: dict[str, Any] = {
+        "source_type": source_type,
+        "path": _normalize_rel_subpath(rel_path),
+        "media_type": "video",
+        "video_format": file_path.suffix.lstrip(".").upper(),
+        "size": st.st_size,
+        "metadata_format": metadata_format,
+    }
+    for field in (
+        "width",
+        "height",
+        "duration_sec",
+        "fps",
+        "video_codec",
+        "has_audio",
+        "audio_codec",
+        "audio_sample_rate",
+        "audio_channels",
+    ):
+        if field in info:
+            result[field] = info[field]
+    if has_workflow:
+        result["has_workflow"] = True
+    if prompt_val is not None:
+        result["prompt"] = prompt_val
+    if include_workflow and workflow_val is not None:
+        result["workflow"] = workflow_val
+    if parameters_val:
+        result["parameters"] = parameters_val
+    if comment_val and not parameters_val and prompt_val is None:
+        result["comment"] = comment_val
+    if metadata_format == "comfyui" and prompt_val is None and has_workflow and not include_workflow:
+        result["note"] = (
+            "Video embeds ComfyUI workflow layout only (no execution prompt). "
+            "Pass include_workflow=true if you still need the raw workflow JSON."
+        )
+    return result
+
+
 def extract_image_metadata(
     file_path: Path,
     *,
@@ -255,7 +365,15 @@ def extract_image_metadata(
     rel_path: str,
     include_workflow: bool = False,
 ) -> dict[str, Any]:
-    """从 PNG/WebP/JPEG 文件头直接提取生成元数据（默认丢弃 ComfyUI workflow 画布布局）。"""
+    """从图片或视频文件提取生成元数据（默认丢弃 ComfyUI workflow 画布布局）。"""
+    if file_path.suffix.lower() in VIDEO_EXTENSIONS:
+        return _extract_video_metadata(
+            file_path,
+            source_type=source_type,
+            rel_path=rel_path,
+            include_workflow=include_workflow,
+        )
+
     st = file_path.stat()
     try:
         with Image.open(file_path) as img:
@@ -335,6 +453,7 @@ def extract_image_metadata(
     result: dict[str, Any] = {
         "source_type": source_type,
         "path": _normalize_rel_subpath(rel_path),
+        "media_type": "image",
         "image_format": image_format,
         "width": width,
         "height": height,

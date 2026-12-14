@@ -5,6 +5,7 @@ import selectors
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -105,16 +106,61 @@ def _detect_gpu_info():
     return info
 
 
-def supports_attention_accelerators(cuda_cap):
+def gpu_supports_sageattention(cuda_cap) -> bool:
     try:
-        if float(cuda_cap) < 8.0:
-            return False
+        return float(cuda_cap) >= 8.0
     except (TypeError, ValueError):
+        return False
+
+
+def supports_attention_accelerators(cuda_cap):
+    if not gpu_supports_sageattention(cuda_cap):
         return False
     prebuilt = _read_prebuilt_info()
     if isinstance(prebuilt, dict) and prebuilt.get("sa2") is False:
         return False
     return True
+
+
+_SA2_PROBE_SCRIPT = (
+    "import importlib.util, sys\n"
+    "if importlib.util.find_spec('sageattention') is None:\n"
+    "    sys.exit(2)\n"
+    "import sageattention\n"
+)
+
+
+def check_sageattention_runtime(cuda_cap, python: str | None = None) -> tuple[bool, str, str]:
+    """运行期实时判定是否可启用 SageAttention-2（不读预构建静态标记，不做缓存）。
+
+    返回 (ok, reason_code, detail):
+      - (True, "", "")
+      - (False, "sa2_gpu_unsupported", detail)
+      - (False, "sa2_not_installed", detail)
+      - (False, "sa2_import_failed", detail)
+    """
+    if not gpu_supports_sageattention(cuda_cap):
+        cap_text = str(cuda_cap or "").strip() or "unknown"
+        return (
+            False,
+            "sa2_gpu_unsupported",
+            f"SageAttention requires CUDA compute capability >= 8.0 (detected: {cap_text})",
+        )
+    py = python or _detect_python()
+    try:
+        r = subprocess.run(
+            [py, "-c", _SA2_PROBE_SCRIPT],
+            capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, "sa2_import_failed", f"failed to probe sageattention: {e}"
+    if r.returncode == 0:
+        return True, "", ""
+    if r.returncode == 2:
+        return False, "sa2_not_installed", "sageattention is not installed in the ComfyUI Python environment"
+    err_lines = [line.strip() for line in (r.stderr or "").splitlines() if line.strip()]
+    err_tail = err_lines[-1] if err_lines else f"exit code {r.returncode}"
+    return False, "sa2_import_failed", f"sageattention import failed: {err_tail}"
 
 
 def _deploy_log(msg, level="info"):
@@ -131,40 +177,181 @@ def _deploy_log(msg, level="info"):
         pass
 
 
-def _install_sa2(py, cuda_cap):
+def _is_colab_runtime() -> bool:
+    if os.environ.get("COMFYCARRY_RUNTIME") == "colab":
+        return True
+    prebuilt = _read_prebuilt_info()
+    return isinstance(prebuilt, dict) and prebuilt.get("runtime") == "colab"
+
+
+def _wants_sageattention(config) -> bool:
+    if not isinstance(config, dict):
+        return False
+    imported = str(config.get("comfyui_args") or "").strip()
+    if imported:
+        try:
+            return "--use-sage-attention" in shlex.split(imported)
+        except ValueError:
+            return "--use-sage-attention" in imported.split()
+    return config.get("attention") == "sage"
+
+
+def _read_total_mem_gb() -> float:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                kb = int(line.split()[1])
+                return kb / (1024 * 1024)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _parse_pos_int_env(name: str) -> int | None:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        val = int(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def _compute_sa2_build_parallelism() -> tuple[int, int, int]:
+    """按当前机器 CPU 核数与系统内存动态计算 SA2 源码编译并发度。
+
+    Colab Ampere+ 实例最低为 L4 (12 vCPU / 53 GB RAM)，A100/H100 更高；
+    按每个 nvcc 进程约占 3 GB 内存估算并发上限，既跑满高配实例又防止小内存 OOM。
+    """
+    cpu_count = max(1, os.cpu_count() or 2)
+    mem_gb = _read_total_mem_gb()
+    if mem_gb > 0:
+        mem_cap = max(1, int(mem_gb // 3))
+        default_jobs = max(1, min(cpu_count, mem_cap, 8))
+    else:
+        default_jobs = max(1, min(cpu_count, 4))
+    max_jobs = _parse_pos_int_env("MAX_JOBS") or default_jobs
+    default_nvcc = 4 if (mem_gb >= 32 and cpu_count >= 8) else 2
+    nvcc_threads = _parse_pos_int_env("NVCC_THREADS") or default_nvcc
+    ext_parallel = _parse_pos_int_env("EXT_PARALLEL") or min(2, max_jobs)
+    return max_jobs, nvcc_threads, ext_parallel
+
+
+_SA2_REPO_URL = "https://github.com/thu-ml/SageAttention.git"
+_SA2_VERSION_TAG = "v2.2.0"
+
+
+def _patch_sa2_source(src_dir: Path, nvcc_threads: int) -> None:
+    setup_py = src_dir / "setup.py"
+    if setup_py.is_file():
+        text = setup_py.read_text(encoding="utf-8")
+        text = text.replace('"--threads=8",', f'"--threads={nvcc_threads}",')
+        if 'elif capability.startswith("10.0"):' not in text:
+            text = text.replace(
+                'elif capability.startswith("12.0"):',
+                'elif capability.startswith("10.0"):\n            HAS_SM120 = True\n            num = "100"\n        elif capability.startswith("12.0"):',
+            )
+        setup_py.write_text(text, encoding="utf-8")
+    core_py = src_dir / "sageattention" / "core.py"
+    if core_py.is_file():
+        text = core_py.read_text(encoding="utf-8")
+        text = text.replace('elif arch == "sm120":', 'elif arch in ("sm100", "sm120", "sm121"):')
+        core_py.write_text(text, encoding="utf-8")
+
+
+def _build_sa2_from_source(py: str, cuda_cap: str) -> bool:
+    arch_tag = f"sm{str(cuda_cap).replace('.', '')}"
+    max_jobs, nvcc_threads, ext_parallel = _compute_sa2_build_parallelism()
+    _deploy_log(
+        f"从源码编译安装 SageAttention-2 ({_SA2_VERSION_TAG}, {arch_tag}, "
+        f"MAX_JOBS={max_jobs}, NVCC_THREADS={nvcc_threads}, EXT_PARALLEL={ext_parallel})..."
+    )
+    tmp_dir = Path(tempfile.mkdtemp(prefix="sa2-build-"))
+    src_dir = tmp_dir / "SageAttention"
+    try:
+        cloned = _deploy_exec(
+            ["git", "clone", "--depth", "1", "--branch", _SA2_VERSION_TAG, _SA2_REPO_URL, str(src_dir)],
+            timeout=180,
+            label="git clone SageAttention",
+        )
+        if not cloned:
+            _deploy_log("SageAttention-2 源码克隆失败", "error")
+            return False
+
+        _patch_sa2_source(src_dir, nvcc_threads)
+
+        cuda_home = os.environ.get("CUDA_HOME") or "/usr/local/cuda"
+        build_env = os.environ.copy()
+        build_env["CUDA_HOME"] = cuda_home
+        build_env["TORCH_CUDA_ARCH_LIST"] = str(cuda_cap)
+        build_env["MAX_JOBS"] = str(max_jobs)
+        build_env["NVCC_THREADS"] = str(nvcc_threads)
+        build_env["EXT_PARALLEL"] = str(ext_parallel)
+        stubs_dir = f"{cuda_home}/lib64/stubs"
+        prev_lib = build_env.get("LIBRARY_PATH", "")
+        build_env["LIBRARY_PATH"] = f"{stubs_dir}:{prev_lib}" if prev_lib else stubs_dir
+        prev_path = build_env.get("PATH", "")
+        cuda_bin = f"{cuda_home}/bin"
+        if cuda_bin not in prev_path.split(":"):
+            build_env["PATH"] = f"{cuda_bin}:{prev_path}" if prev_path else cuda_bin
+
+        installed = _deploy_exec(
+            [py, "-m", "pip", "install", str(src_dir), "--no-deps", "--no-build-isolation", "--no-cache-dir"],
+            timeout=900,
+            label=f"build SA2 ({arch_tag})",
+            env=build_env,
+        )
+        if installed:
+            _deploy_log(f"SageAttention-2 ({arch_tag}) 编译安装完成", "success")
+        else:
+            _deploy_log(f"SageAttention-2 ({arch_tag}) 编译安装失败", "error")
+        return bool(installed)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _install_sa2(py, cuda_cap, *, build_from_source: bool = False):
     if subprocess.run([py, "-c", "import sageattention"], capture_output=True).returncode == 0:
         _deploy_log("SageAttention-2 已安装，跳过安装", "success")
-        return
+        return True
 
     wheel_map = {
         "8.0": "sm80", "8.6": "sm86", "8.9": "sm89",
         "9.0": "sm90", "10.0": "sm100", "12.0": "sm120", "12.1": "sm120",
     }
     wheel_suffix = wheel_map.get(cuda_cap)
+    whl_src = None
+    wheel_tag = ""
+    if wheel_suffix:
+        python_tag = subprocess.check_output(
+            [py, "-c", "import sys; print(f'cp{sys.version_info.major}{sys.version_info.minor}')"],
+            text=True,
+        ).strip()
+        wheel_tag = f"{python_tag}-{python_tag}-linux_{platform.machine()}"
+        wheel_pattern = f"sageattention-*.{wheel_suffix}-{wheel_tag}.whl"
+        whl_src = next(Path("/opt/wheels/sa2").glob(wheel_pattern), None)
+
+    if whl_src is not None:
+        _deploy_log(f"安装 SA2 ({wheel_suffix})...")
+        installed = _deploy_exec(
+            [py, "-m", "pip", "install", str(whl_src), "--no-deps", "--no-cache-dir"],
+            label=f"pip install SA2-{wheel_suffix}",
+        )
+        if installed:
+            _deploy_log(f"SageAttention-2 ({wheel_suffix}) 安装完成", "success")
+        else:
+            _deploy_log(f"SageAttention-2 ({wheel_suffix}) 安装失败", "error")
+        return bool(installed)
+
+    if build_from_source:
+        return _build_sa2_from_source(py, cuda_cap)
+
     if not wheel_suffix:
         _deploy_log(f"未知 GPU 架构 {cuda_cap}, 跳过 SA2", "warn")
-        return
-
-    python_tag = subprocess.check_output(
-        [py, "-c", "import sys; print(f'cp{sys.version_info.major}{sys.version_info.minor}')"],
-        text=True,
-    ).strip()
-    wheel_tag = f"{python_tag}-{python_tag}-linux_{platform.machine()}"
-    wheel_pattern = f"sageattention-*.{wheel_suffix}-{wheel_tag}.whl"
-    whl_src = next(Path("/opt/wheels/sa2").glob(wheel_pattern), None)
-    if whl_src is None:
-        _deploy_log(f"未找到匹配的 SA2 wheel: {wheel_tag}, {wheel_suffix}", "warn")
-        return
-
-    _deploy_log(f"安装 SA2 ({wheel_suffix})...")
-    installed = _deploy_exec(
-        [py, "-m", "pip", "install", str(whl_src), "--no-deps", "--no-cache-dir"],
-        label=f"pip install SA2-{wheel_suffix}",
-    )
-    if installed:
-        _deploy_log(f"SageAttention-2 ({wheel_suffix}) 安装完成", "success")
     else:
-        _deploy_log(f"SageAttention-2 ({wheel_suffix}) 安装失败", "error")
+        _deploy_log(f"未找到匹配的 SA2 wheel: {wheel_tag}, {wheel_suffix}", "warn")
+    return False
 
 
 def _deploy_step(name):
@@ -283,7 +470,7 @@ def _run_deploy(config):
         _step_ssh(config)
         _step_check_pytorch(PY)
         _step_install_comfyui(PY)
-        _step_accelerators(PY)
+        _step_accelerators(PY, config)
         _step_plugins(config, PY)
         _step_sync_assets(config)
         _step_start_services(config, cfg, PY)
@@ -555,11 +742,22 @@ def _step_install_comfyui(PY):
     _mark_step_done("comfyui_install")
 
 
-def _step_accelerators(PY):
+def _step_accelerators(PY, config=None):
     gpu_info = _detect_gpu_info()
     cuda_cap = gpu_info.get("cuda_cap", "")
     if not supports_attention_accelerators(cuda_cap):
         _deploy_step("install_attn_skip")
+        return
+
+    if _is_colab_runtime():
+        if not _wants_sageattention(config):
+            _deploy_log("Colab 环境未启用 SageAttention-2，跳过源码编译")
+            _deploy_step("install_attn_skip")
+            return
+        _deploy_step("install_attn:SA2")
+        _deploy_log(f"GPU: {gpu_info.get('name', '?')} | CUDA Cap: {cuda_cap}")
+        _install_sa2(PY, cuda_cap, build_from_source=True)
+        _deploy_log("加速组件安装流程结束")
         return
 
     _deploy_step("install_attn:SA2")
@@ -830,7 +1028,19 @@ def _build_launch_args(config, cuda_cap):
 def _step_start_services(config, cfg, PY):
     _deploy_step("start_services")
     gpu_info = _detect_gpu_info()
-    comfy_args = _build_launch_args(config, gpu_info.get("cuda_cap", ""))
+    cuda_cap = gpu_info.get("cuda_cap", "")
+    comfy_args = _build_launch_args(config, cuda_cap)
+    if _is_colab_runtime() and "--use-sage-attention" in shlex.split(comfy_args):
+        sa2_ok, _sa2_reason, sa2_detail = check_sageattention_runtime(cuda_cap, python=PY)
+        if not sa2_ok:
+            comfy_args = shlex.join([
+                arg for arg in shlex.split(comfy_args)
+                if arg != "--use-sage-attention"
+            ])
+            _deploy_log(
+                f"SageAttention-2 不可用 ({sa2_detail})，已自动移除 --use-sage-attention 回退默认方案",
+                "warn",
+            )
     if config.get("comfyui_args"):
         from .comfyui_args_check import check_comfyui_args
         check_ok, unsupported = check_comfyui_args(comfy_args, python=PY)

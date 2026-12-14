@@ -19,6 +19,7 @@ import {
   collectParams,
   extractExtraArgs,
   isParamEnabled,
+  isParamValueDisabled,
   type ParamValue,
 } from './paramsCommand'
 import type {
@@ -82,6 +83,13 @@ async function loadParams() {
   extraArgs.value = extractExtraArgs(d.raw_args || [], paramsSchema.value)
   savedCurrent.value = cloneParams(paramsCurrent.value)
   savedExtraArgs.value = extraArgs.value
+  // 切换旧版 ComfyUI 或加速组件失效后，把已禁用的残留参数归回默认值，让用户可直接点保存清除
+  for (const [key, s] of Object.entries(paramsSchema.value)) {
+    const value = paramsCurrent.value[key] ?? s.value
+    if (isParamValueDisabled(s, value)) {
+      paramsCurrent.value[key] = s.value
+    }
+  }
   loaded.value = true
 }
 
@@ -119,17 +127,23 @@ function getParamOptions(paramKey: string, schema: ParamSchema) {
     }
     return options
   }
+  const disabledReasons = schema.disabled_options || {}
   return (schema.options || []).map((option) => {
     const value = Array.isArray(option) ? option[0] : option
     const fallbackLabel = Array.isArray(option) ? option[1] : option
     const key = `comfyui.params.fields.${paramKey}.options.${value}`
-    return { value, label: te(key) ? t(key) : fallbackLabel }
+    return {
+      value,
+      label: te(key) ? t(key) : fallbackLabel,
+      ...(disabledReasons[String(value)] ? { disabled: true } : {}),
+    }
   })
 }
 
 function paramEnabled(paramKey: string): boolean {
   const schema = paramsSchema.value[paramKey]
   if (!schema) return true
+  if (schema.disabled) return false
   return isParamEnabled(schema, paramsCurrent.value)
 }
 

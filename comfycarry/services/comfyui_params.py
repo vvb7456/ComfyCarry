@@ -385,10 +385,27 @@ def _depends_satisfied(params, gv):
     return True
 
 
+ALLOWED_PARAM_KEYS = frozenset(COMFYUI_PARAM_GROUPS.keys()) | {"listen", "port"}
+
+
 def build_comfyui_args(params):
-    listen = str(params.get("listen") or "0.0.0.0").strip()
+    if not isinstance(params, dict):
+        raise ValueError("params must be an object")
+
+    unknown_keys = sorted(str(k) for k in params.keys() if k not in ALLOWED_PARAM_KEYS)
+    if unknown_keys:
+        raise ValueError(f"unknown parameter(s): {', '.join(unknown_keys)}")
+
+    raw_listen = params.get("listen")
+    if isinstance(raw_listen, bool) or (raw_listen is not None and not isinstance(raw_listen, str)):
+        raise ValueError("invalid listen")
+    listen = str(raw_listen or "0.0.0.0").strip() or "0.0.0.0"
+
+    raw_port = params.get("port", 8188)
+    if isinstance(raw_port, bool):
+        raise ValueError("invalid port")
     try:
-        port = int(params.get("port", 8188))
+        port = int(raw_port)
     except (TypeError, ValueError) as exc:
         raise ValueError("invalid port") from exc
     if port <= 0 or port > 65535:
@@ -398,19 +415,25 @@ def build_comfyui_args(params):
 
     for gk, gv in COMFYUI_PARAM_GROUPS.items():
         val = params.get(gk)
-        if val is None or val == "default" or val is False or val == "":
+        if val is None or val == "":
             continue
-        # 联动条件不满足 → 不产出 flag (如 preview_method=none 时 preview_size 无效)
-        if not _depends_satisfied(params, gv):
-            continue
-        if gv["type"] == "select" and "flag_map" in gv and val in gv["flag_map"]:
-            args.append(gv["flag_map"][val])
-        elif gv["type"] == "select" and "flag_prefix" in gv and val != "default":
-            allowed = {str(opt[0]) for opt in gv.get("options", ())}
+        if isinstance(val, bool):
+            raise ValueError(f"invalid value for {gk}")
+        if gv["type"] == "select":
             sval = str(val)
+            if sval == "default":
+                continue
+            allowed = {str(opt[0]) for opt in gv.get("options", ())}
             if allowed and sval not in allowed:
-                raise ValueError(f"invalid value for {gk}")
-            args.extend([gv["flag_prefix"], sval])
+                opts_text = ", ".join(str(opt[0]) for opt in gv.get("options", ()))
+                raise ValueError(f"invalid value '{sval}' for {gk} (allowed: {opts_text})")
+            if not _depends_satisfied(params, gv):
+                continue
+            if "flag_map" in gv:
+                if sval in gv["flag_map"]:
+                    args.append(gv["flag_map"][sval])
+            elif "flag_prefix" in gv:
+                args.extend([gv["flag_prefix"], sval])
         elif gv["type"] == "number" and "flag_prefix" in gv:
             try:
                 num = float(val)
@@ -418,7 +441,7 @@ def build_comfyui_args(params):
                 raise ValueError(f"invalid number for {gk}") from exc
             if not math.isfinite(num) or num < 0:
                 raise ValueError(f"invalid number for {gk}")
-            if num == 0:
+            if num == 0 or not _depends_satisfied(params, gv):
                 continue
             if gk in _FLOAT_NUMBER_PARAMS:
                 formatted = str(int(num)) if num.is_integer() else f"{num:g}"
@@ -434,6 +457,8 @@ def build_comfyui_args(params):
                 continue
             if gk == "cuda_device" and not _CUDA_DEVICE_RE.match(text_val):
                 raise ValueError("cuda_device must be comma-separated GPU indices (e.g. 0 or 0,1)")
+            if not _depends_satisfied(params, gv):
+                continue
             args.extend([gv["flag_prefix"], text_val])
 
     return shlex.join(args)

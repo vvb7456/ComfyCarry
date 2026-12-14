@@ -222,6 +222,59 @@ function resolveAvailableEntry(
   return null;
 }
 
+function compactComfyParamSchema(rawSchema: unknown): Record<string, unknown> | undefined {
+  if (!rawSchema || typeof rawSchema !== "object" || Array.isArray(rawSchema)) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, spec] of Object.entries(rawSchema as Record<string, unknown>)) {
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) continue;
+    const rec = spec as Record<string, unknown>;
+    const entry: Record<string, unknown> = {};
+    if (typeof rec.type === "string" && rec.type) {
+      entry.type = rec.type;
+    }
+    const disabledOptions =
+      rec.disabled_options &&
+      typeof rec.disabled_options === "object" &&
+      !Array.isArray(rec.disabled_options)
+        ? (rec.disabled_options as Record<string, string>)
+        : undefined;
+    if (Array.isArray(rec.options)) {
+      const options = rec.options
+        .map((opt) => {
+          if (Array.isArray(opt) && opt.length > 0) return String(opt[0]);
+          if (typeof opt === "string" || typeof opt === "number") return String(opt);
+          return "";
+        })
+        .filter((v) => v.length > 0 && !(disabledOptions && v in disabledOptions));
+      if (options.length > 0) {
+        entry.options = options;
+      }
+    }
+    if (rec.disabled === true) {
+      entry.disabled = true;
+      if (typeof rec.disabled_reason === "string" && rec.disabled_reason) {
+        entry.disabled_reason = rec.disabled_reason;
+      }
+    } else if (disabledOptions && Object.keys(disabledOptions).length > 0) {
+      entry.disabled_options = disabledOptions;
+    }
+    if (
+      rec.depends_on &&
+      typeof rec.depends_on === "object" &&
+      !Array.isArray(rec.depends_on) &&
+      Object.keys(rec.depends_on).length > 0
+    ) {
+      entry.depends_on = rec.depends_on;
+    }
+    if (Object.keys(entry).length > 0) {
+      out[key] = entry;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[] {
   const { flask, maxOutputChars, taskCtx } = ctx;
   // === 4. 系统诊断、日志与受控运维 ===
@@ -328,6 +381,7 @@ export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[
               paramsResp.data && typeof paramsResp.data === "object"
                 ? (paramsResp.data as Record<string, unknown>)
                 : null;
+            const compactSchema = rawParams ? compactComfyParamSchema(rawParams.schema) : undefined;
             const compactParams = rawParams
               ? {
                   current: rawParams.current,
@@ -335,6 +389,7 @@ export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[
                   ...(typeof rawParams.extra_args === "string" && rawParams.extra_args
                     ? { extra_args: rawParams.extra_args }
                     : {}),
+                  ...(compactSchema ? { schema: compactSchema } : {}),
                 }
               : paramsResp.data;
             const rawVersions =
@@ -660,7 +715,16 @@ export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[
         const hasExtraArgs = params.extra_args !== undefined;
 
         const curResp = await flask.requestJson<{
-          schema?: Record<string, { type?: string; options?: Array<[string, string]> }>;
+          schema?: Record<
+            string,
+            {
+              type?: string;
+              options?: Array<[string, string]>;
+              disabled?: boolean;
+              disabled_reason?: string;
+              disabled_options?: Record<string, string>;
+            }
+          >;
           current?: Record<string, unknown>;
           extra_args?: string;
         }>("GET", "/api/comfyui/params", { timeoutMs: 20_000, signal });
@@ -702,12 +766,33 @@ export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[
               maxOutputChars
             );
           }
+          const isResetVal = val === "default" || val === 0 || val === "";
+          if (spec.disabled && !isResetVal) {
+            return toolError(
+              {
+                error: `Parameter '${key}' is disabled in the current environment`,
+                hint: `Reason: ${spec.disabled_reason || "unavailable"}.`,
+              },
+              maxOutputChars
+            );
+          }
           if (spec.type === "select" && Array.isArray(spec.options)) {
-            const validOpts = spec.options.map((o) => String(o[0]));
-            if (!validOpts.includes(String(val))) {
+            const disabledOpts = spec.disabled_options || {};
+            const strVal = String(val);
+            const validOpts = spec.options.map((o) => String(o[0])).filter((v) => !disabledOpts[v]);
+            if (disabledOpts[strVal]) {
               return toolError(
                 {
-                  error: `Invalid value '${String(val)}' for '${key}'`,
+                  error: `Value '${strVal}' for '${key}' is currently unavailable (${disabledOpts[strVal]})`,
+                  hint: `Allowed values: ${validOpts.join(", ")}.`,
+                },
+                maxOutputChars
+              );
+            }
+            if (!validOpts.includes(strVal)) {
+              return toolError(
+                {
+                  error: `Invalid value '${strVal}' for '${key}'`,
                   hint: `Allowed values: ${validOpts.join(", ")}.`,
                 },
                 maxOutputChars

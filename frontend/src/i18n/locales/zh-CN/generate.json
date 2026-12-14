@@ -318,8 +318,7 @@
       "disk_low": "磁盘剩余空间不足",
       "file_missing": "文件未找到",
       "exec_error": "ComfyUI 执行出错",
-      "comfy_offline": "ComfyUI 已掉线",
-      "user_stopped": "已手动停止"
+      "comfy_offline": "ComfyUI 已掉线"
     },
     "reason_detail": "{reason}：{detail}",
     "btn_running": "后台运行中"
@@ -903,7 +902,8 @@
     "invalid_width": "分辨率宽度需为整数",
     "invalid_height": "分辨率高度需为整数",
     "invalid_resolution": "分辨率宽高需为正整数",
-    "resolution_not_multiple": "视频分辨率需为 {mod} 的倍数（当前 {width}×{height}）",
+    "resolution_not_multiple": "分辨率需为 {mod} 的倍数（当前 {width}×{height}）",
+    "resolution_out_of_range": "分辨率需在 {min}–{max} 之间（当前 {width}×{height}）",
     "resolution_too_large": "视频分辨率超出 720p 预算（{width}×{height} > 1280×720），请降低分辨率",
     "invalid_duration": "时长需为数字",
     "duration_not_positive": "时长需大于 0 秒",

@@ -42,7 +42,6 @@ export UV_CONSTRAINT="$PIP_CONSTRAINT"
 # SAM2 构建会导入 torch，使用运行时已有的 CUDA 环境。
 export PIP_NO_BUILD_ISOLATION=0
 export PYTHONUNBUFFERED=1
-export MAX_JOBS="${MAX_JOBS:-2}"
 if [[ -z ${PUBLIC_TUNNEL+x} ]] && [[ -f "$WORKSPACE_DIR/.dashboard_env" ]]; then
     PUBLIC_TUNNEL=$(python3 - "$WORKSPACE_DIR/.dashboard_env" <<'PY'
 import json
@@ -90,7 +89,7 @@ fi
 say "环境参数: WORKSPACE_DIR=$WORKSPACE_DIR | COMFYUI_DIR=$COMFYUI_DIR"
 say "发布通道: DEV_RELEASE=$DEV_RELEASE | RELEASE_CHANNEL=${RELEASE_CHANNEL:-<unset>} | COMFYCARRY_RELEASE_TAG=${COMFYCARRY_RELEASE_TAG:-latest} | FORCE_UPDATE=${FORCE_UPDATE:-false}"
 say "存储与隧道: DRIVE_MOUNT=$DRIVE_MOUNT | DRIVE_ROOT=$DRIVE_ROOT (存在=$([[ -d "$DRIVE_ROOT" ]] && echo yes || echo no)) | DRIVE_DIR=$DRIVE_DIR | PUBLIC_TUNNEL=$PUBLIC_TUNNEL"
-read -r TORCH_CUDA_ARCH_LIST RUNTIME_WHEEL_TAG < <("$COMFYCARRY_PYTHON" - <<'PY'
+TORCH_CUDA_ARCH_LIST=$("$COMFYCARRY_PYTHON" - <<'PY'
 import json
 import os
 import sys
@@ -104,14 +103,10 @@ if not torch.cuda.is_available():
 major, minor = torch.cuda.get_device_capability()
 if (major, minor) < (7, 5):
     raise SystemExit(f"当前 GPU ({torch.cuda.get_device_name(0)}, sm_{major}{minor}) 算力低于 7.5，不支持运行。")
-torch_ver = torch.__version__.split('+')[0]
-cuda_ver = (torch.version.cuda or '').replace('.', '')
-py_tag = f"py{sys.version_info.major}{sys.version_info.minor}"
-wheel_tag = f"{py_tag}-torch{torch_ver}-cu{cuda_ver}"
 print(
     f"Python {sys.version.split()[0]} ({sys.executable}) / "
     f"PyTorch {torch.__version__} (CUDA {torch.version.cuda or 'unknown'}) / "
-    f"GPU {torch.cuda.get_device_name(0)} (sm_{major}{minor}, wheel_tag={wheel_tag})",
+    f"GPU {torch.cuda.get_device_name(0)} (sm_{major}{minor})",
     file=sys.stderr,
 )
 # 后续安装 ComfyUI 和插件时保留原生计算环境。
@@ -125,7 +120,6 @@ Path(os.environ['PIP_CONSTRAINT']).write_text(''.join(constraints))
 info = {
     "version": "colab", "runtime": "colab", "plugins_preinstalled": False,
     "torch": torch.__version__, "cuda_toolkit": torch.version.cuda or "",
-    "sa2": False,
     "build_date": datetime.now(timezone.utc).isoformat(),
 }
 Path("/opt/.comfycarry-prebuilt").write_text(json.dumps(info, indent=2))
@@ -144,11 +138,10 @@ ipython_config.write_text(
     "c.InteractiveShellApp.exec_lines = []\n"
     "c.InteractiveShellApp.matplotlib = None\n"
 )
-print(f"{major}.{minor} {wheel_tag}")
+print(f"{major}.{minor}")
 PY
 )
 export TORCH_CUDA_ARCH_LIST
-gpu_cap="${TORCH_CUDA_ARCH_LIST/./}"
 if [[ -d /etc/profile.d ]]; then
     cat > /etc/profile.d/comfycarry-colab.sh <<EOF
 export WORKSPACE_DIR=${WORKSPACE_DIR@Q}
@@ -271,42 +264,6 @@ fi
 say "安装 ComfyUI 和运行依赖"
 "$COMFYCARRY_PYTHON" -m pip install \
     -r "$COMFYUI_DIR/requirements.txt" -r "$INSTALLER_DIR/scripts/colab-requirements.txt"
-
-WHEEL_URL=https://github.com/vvb7456/ComfyCarry/releases/download/wheels-py313-torch2.11.0-cu130
-if [[ "$RUNTIME_WHEEL_TAG" == "py313-torch2.11.0-cu130" ]]; then
-    while read -r arch digest; do
-        [[ "$arch" == "sm$gpu_cap" ]] || continue
-        say "安装 SageAttention-2 ($arch)"
-        sa_wheel="$WORKSPACE_DIR/.cache/sageattention-2.2.0+cu130torch2.11.0.${arch}-cp313-cp313-linux_x86_64.whl"
-        mkdir -p "$(dirname "$sa_wheel")"
-        if [[ ! -f "$sa_wheel" ]]; then
-            download "$WHEEL_URL/$(basename "$sa_wheel")" "$sa_wheel"
-        fi
-        printf '%s  %s\n' "$digest" "$sa_wheel" | sha256sum -c -
-        "$COMFYCARRY_PYTHON" -m pip install --no-deps "$sa_wheel"
-    done <<'WHEELS'
-sm80 eae6018ba9cb3e2db6a909b6317c45c8edad36b56114e2b0492ffb264e05395d
-sm86 88952d2bf104d447dca86204b9fa1f1f49332f177b95202044eff0e8ea117a91
-sm89 0ea5c67e5d39d3921f981736db1ede13355a24e4550b7d3e5f209d32c0063138
-sm90 17c528976e236b17814e219db60025ba55f7b13d3b7d9186549dc33c0a21cff7
-sm100 ad93884995a1661e9641cc47c1abb977cf54b9a1b74418cec8b589941f5d8b1a
-sm120 89e726e0ec7d1cd2094d1513daa7877351123956f6e7d2eb48f52d06fc585547
-WHEELS
-elif (( gpu_cap >= 80 )); then
-    say "当前运行时 ($RUNTIME_WHEEL_TAG) 无预编译 SageAttention-2 wheel，跳过预装"
-else
-    say "当前 GPU (sm$gpu_cap) 算力低于 8.0，跳过 SageAttention-2 预装"
-fi
-"$COMFYCARRY_PYTHON" - <<'PY'
-import importlib.util
-import json
-from pathlib import Path
-
-prebuilt_path = Path("/opt/.comfycarry-prebuilt")
-info = json.loads(prebuilt_path.read_text())
-info["sa2"] = importlib.util.find_spec("sageattention") is not None
-prebuilt_path.write_text(json.dumps(info, indent=2))
-PY
 
 mkdir -p /run/sshd
 ssh-keygen -A

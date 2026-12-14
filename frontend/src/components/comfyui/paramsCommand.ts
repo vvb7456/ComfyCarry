@@ -4,6 +4,13 @@ export type ParamValue = string | number | boolean
 
 export const LRU_CACHE_SIZE_PRESETS = ['16', '32', '64', '128', '256']
 
+export function isParamValueDisabled(
+  schema: ParamSchema,
+  value: ParamValue,
+): boolean {
+  return Boolean(schema.disabled || schema.disabled_options?.[String(value)])
+}
+
 /** schema 默认值 + listen/port 补全, 与后端 build_comfyui_args 口径一致 */
 export function collectParams(
   schema: Record<string, ParamSchema>,
@@ -11,7 +18,8 @@ export function collectParams(
 ): Record<string, ParamValue> {
   const result: Record<string, ParamValue> = {}
   for (const [key, s] of Object.entries(schema)) {
-    result[key] = current[key] ?? s.value
+    const value = current[key] ?? s.value
+    result[key] = isParamValueDisabled(s, value) ? s.value : value
   }
   result.listen = current.listen || '0.0.0.0'
   result.port = current.port || 8188

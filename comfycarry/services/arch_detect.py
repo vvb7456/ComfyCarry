@@ -152,6 +152,11 @@ _GGUF_ARCH_MAP = {
 }
 GGUF_DIFFUSION_ARCHS = frozenset(_GGUF_ARCH_MAP.keys())
 
+# 与 city96 ComfyUI-GGUF loader.py TXT_ARCH_LIST 同源，供 header_probe 正向判定 clip_gguf
+GGUF_TEXT_ENCODER_ARCHS = frozenset({
+    "t5", "t5encoder", "llama", "qwen2vl", "qwen3", "qwen3vl", "gemma3",
+})
+
 # 1MB 下载前探针在张量列表被截断时仍可作为扩散主干正向判据的 DiT 特异前缀
 _GGUF_DIFFUSION_TENSOR_MARKERS = (
     "double_blocks",
@@ -312,7 +317,8 @@ def is_diffusion_gguf(
     arch_meta: str | None,
 ) -> bool:
     """判断 GGUF 文件是否属于扩散生图/视频主模型（用于区分 unet_gguf vs clip_gguf）。"""
-    if arch_meta and arch_meta in GGUF_DIFFUSION_ARCHS:
+    arch_norm = arch_meta.strip().lower() if isinstance(arch_meta, str) else ""
+    if arch_norm and arch_norm in GGUF_DIFFUSION_ARCHS:
         return True
     if keys:
         detected = match_arch_from_keys(keys, shapes)
@@ -321,6 +327,12 @@ def is_diffusion_gguf(
         if any(m in t for m in _GGUF_DIFFUSION_TENSOR_MARKERS for t in keys):
             return True
     return False
+
+
+def is_text_encoder_gguf(arch_meta: str | None) -> bool:
+    """判断 GGUF 文件是否命中上游 ComfyUI-GGUF TXT_ARCH_LIST 文本编码器白名单。"""
+    arch_norm = arch_meta.strip().lower() if isinstance(arch_meta, str) else ""
+    return bool(arch_norm and arch_norm in GGUF_TEXT_ENCODER_ARCHS)
 
 
 # ── 3. 通用键名与张量形状工具 ──────────────────────────────────────────────────

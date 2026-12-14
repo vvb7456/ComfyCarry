@@ -29,6 +29,7 @@ from ..utils import parse_safetensors_header
 from .arch_detect import (
     detect_packaging,
     is_diffusion_gguf,
+    is_text_encoder_gguf,
     parse_gguf_header_bytes,
 )
 
@@ -155,7 +156,8 @@ def classify_from_probe(
         gguf:
             parse_gguf_header → arch + tensor_names
             arch ∈ GGUF_DIFFUSION_ARCHS 或 tensor_names 命中扩散锚点 → 'unet_gguf'
-            否则 → 'clip_gguf'
+            arch ∈ GGUF_TEXT_ENCODER_ARCHS                           → 'clip_gguf'
+            否则 → None (落回 MANUAL)
 
     detect_packaging 是现成的且已实测无误判, 直接复用。
     """
@@ -179,6 +181,8 @@ def classify_from_probe(
             return None
         if is_diffusion_gguf(info.tensor_names, info.shapes, info.arch):
             return "unet_gguf"
-        return "clip_gguf"
+        if is_text_encoder_gguf(info.arch):
+            return "clip_gguf"
+        return None
 
     return None

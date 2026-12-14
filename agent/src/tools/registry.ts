@@ -67,7 +67,7 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
     defaultNative: true,
     defaultBash: true,
     label: "管理生图产物与素材",
-    description: "浏览 ComfyUI 输出/输入目录的媒体文件、读取图片内嵌生成元数据、复制素材到输入目录，或删除指定媒体文件。",
+    description: "浏览 ComfyUI 输出/输入目录的媒体文件、读取图片/视频内嵌生成元数据、复制素材到输入目录，或删除指定媒体文件。",
     destructive: (args) => args.action === "delete",
     refreshScopes: (args) =>
       args.action === "delete" && (args.source === undefined || args.source === "output")
@@ -85,7 +85,7 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
         return `删除 ${source} 媒体文件: ${preview || "(未指定)"}`;
       }
       if (action === "copy_to_input") return `复制素材到 input/: ${String(args.filename || "")}`;
-      if (action === "read_metadata") return `读取图片元数据: ${String(args.filename || "")}`;
+      if (action === "read_metadata") return `读取媒体元数据: ${String(args.filename || "")}`;
       return `浏览 ${source} 媒体目录`;
     },
   },

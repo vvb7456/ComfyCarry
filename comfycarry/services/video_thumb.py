@@ -137,8 +137,8 @@ def _parse_fps(raw: Any) -> float | None:
         return None
 
 
-def probe_video_file(src_path: Path) -> dict[str, Any] | None:
-    """调用 ffprobe 读取视频时长、分辨率、帧率、编码与音轨信息；失败返回 None。"""
+def probe_video_raw(src_path: Path) -> dict[str, Any] | None:
+    """调用 ffprobe 返回原始 JSON（包含 format / format.tags / streams）；失败返回 None。"""
     cmd = [
         "ffprobe",
         "-v", "quiet",
@@ -157,7 +157,11 @@ def probe_video_file(src_path: Path) -> dict[str, Any] | None:
         raw = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return None
+    return raw if isinstance(raw, dict) else None
 
+
+def parse_probe_video_info(raw: dict[str, Any], src_path: Path | None = None) -> dict[str, Any]:
+    """从 ffprobe 原始 JSON 中提取时长、分辨率、帧率、编码与音轨信息。"""
     streams = raw.get("streams") if isinstance(raw.get("streams"), list) else []
     fmt = raw.get("format") if isinstance(raw.get("format"), dict) else {}
     v_stream = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
@@ -177,10 +181,11 @@ def probe_video_file(src_path: Path) -> dict[str, Any] | None:
     info: dict[str, Any] = {
         "has_audio": a_stream is not None,
     }
-    try:
-        info["size_bytes"] = src_path.stat().st_size
-    except OSError:
-        pass
+    if src_path is not None:
+        try:
+            info["size_bytes"] = src_path.stat().st_size
+        except OSError:
+            pass
     if duration is not None:
         info["duration_sec"] = duration
     if v_stream:
@@ -204,6 +209,14 @@ def probe_video_file(src_path: Path) -> dict[str, Any] | None:
         if isinstance(a_stream.get("channels"), int) and a_stream["channels"] > 0:
             info["audio_channels"] = a_stream["channels"]
     return info
+
+
+def probe_video_file(src_path: Path) -> dict[str, Any] | None:
+    """调用 ffprobe 读取视频时长、分辨率、帧率、编码与音轨信息；失败返回 None。"""
+    raw = probe_video_raw(src_path)
+    if raw is None:
+        return None
+    return parse_probe_video_info(raw, src_path)
 
 
 def _normalize_media_query(filename: str, subfolder: str, img_type: str) -> tuple[str, str, str]:

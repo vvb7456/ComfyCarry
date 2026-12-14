@@ -25,11 +25,88 @@ from ..services.prompt_expander import get_expander
 from ..services.workflow_builder import (
     H3_DURATION_RANGE,
     H3_FPS,
+    H3_FRAME_GRID,
+    H3_FRAME_GRID_OFFSET,
     H3_MAX_PIXELS,
+    H3_TURBO_LORAS,
+    _lora_basename,
     h3_align_length,
 )
 
 logger = logging.getLogger(__name__)
+
+_IMAGE_REF_LIMITS = {
+    "qwen_image21": 16,
+    "qwen_image21_turbo": 16,
+    "minimax_h3_image": 16,
+    "krea2": 2,
+    "flux1": 1,
+    "flux2": 4,
+}
+
+_IMAGE_RESOLUTION_RULES = {
+    "minimax_h3_image": {
+        "default_w": 1024,
+        "default_h": 1024,
+        "mod": 32,
+        "min_side": 64,
+        "max_side": 6272,
+    },
+}
+
+
+def _parse_int_field(data: dict, key: str, default: int) -> int | None:
+    if key not in data:
+        return default
+    raw = data[key]
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, float) and not raw.is_integer():
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _validate_resolution(
+    data: dict,
+    *,
+    default_w: int,
+    default_h: int,
+    mod: int,
+    min_side: int | None = None,
+    max_side: int | None = None,
+    max_pixels: int | None = None,
+) -> dict | None:
+    width = _parse_int_field(data, "width", default_w)
+    if width is None:
+        return {"error_key": "generate.err.invalid_width"}
+    height = _parse_int_field(data, "height", default_h)
+    if height is None:
+        return {"error_key": "generate.err.invalid_height"}
+    if width <= 0 or height <= 0:
+        return {"error_key": "generate.err.invalid_resolution"}
+    if (min_side is not None and (width < min_side or height < min_side)) or (
+        max_side is not None and (width > max_side or height > max_side)
+    ):
+        return {
+            "error_key": "generate.err.resolution_out_of_range",
+            "error_params": {"min": min_side, "max": max_side, "width": width, "height": height},
+        }
+    if width % mod != 0 or height % mod != 0:
+        return {
+            "error_key": "generate.err.resolution_not_multiple",
+            "error_params": {"mod": mod, "width": width, "height": height},
+        }
+    if max_pixels is not None and width * height > max_pixels:
+        return {
+            "error_key": "generate.err.resolution_too_large",
+            "error_params": {"width": width, "height": height},
+        }
+    data["width"] = width
+    data["height"] = height
+    return None
 
 
 def _validate_input_file(name: str, label: str) -> dict | None:
@@ -87,41 +164,44 @@ def _validate_h3_common(data: dict, opts: dict) -> tuple[dict | None, int]:
         data[key] = fname
 
     # ── 分辨率: %32 整除; W×H ≤ H3_MAX_PIXELS ──
-    try:
-        width = int(data.get("width", 1344))
-    except (TypeError, ValueError):
-        return {"error_key": "generate.err.invalid_width"}, 400
-    try:
-        height = int(data.get("height", 768))
-    except (TypeError, ValueError):
-        return {"error_key": "generate.err.invalid_height"}, 400
-    if width <= 0 or height <= 0:
-        return {"error_key": "generate.err.invalid_resolution"}, 400
-    if width % 32 != 0 or height % 32 != 0:
-        return {
-            "error_key": "generate.err.resolution_not_multiple",
-            "error_params": {"mod": 32, "width": width, "height": height},
-        }, 400
-    if width * height > H3_MAX_PIXELS:
-        return {
-            "error_key": "generate.err.resolution_too_large",
-            "error_params": {"width": width, "height": height},
-        }, 400
-    data["width"] = width
-    data["height"] = height
+    if err := _validate_resolution(
+        data, default_w=1344, default_h=768, mod=32, max_pixels=H3_MAX_PIXELS,
+    ):
+        return err, 400
 
     h3_min, h3_max = H3_DURATION_RANGE
-    try:
-        duration = int(float(data.get("duration_s", 5)))
-    except (TypeError, ValueError):
-        return {"error_key": "generate.err.invalid_duration"}, 400
-    if duration < h3_min or duration > h3_max:
-        return {
-            "error_key": "generate.err.invalid_duration",
-            "error_params": {"min": h3_min, "max": h3_max, "current": duration},
-        }, 400
-    data["duration_s"] = duration
-    data["length"] = h3_align_length(duration * H3_FPS)
+    h3_max_length = h3_align_length(h3_max * H3_FPS)
+    raw_length = data.get("length")
+    if raw_length is not None and raw_length != "":
+        length = _parse_int_field(data, "length", 0)
+        if (
+            length is None
+            or length < H3_FRAME_GRID_OFFSET
+            or length > h3_max_length
+            or (length - H3_FRAME_GRID_OFFSET) % H3_FRAME_GRID != 0
+        ):
+            return {
+                "error_key": "generate.err.invalid_param",
+                "error_params": {
+                    "field": "length",
+                    "min": H3_FRAME_GRID_OFFSET,
+                    "max": h3_max_length,
+                    "step": H3_FRAME_GRID,
+                },
+            }, 400
+        data["length"] = length
+    else:
+        try:
+            duration = int(float(data.get("duration_s", 5)))
+        except (TypeError, ValueError):
+            return {"error_key": "generate.err.invalid_duration"}, 400
+        if duration < h3_min or duration > h3_max:
+            return {
+                "error_key": "generate.err.invalid_duration",
+                "error_params": {"min": h3_min, "max": h3_max, "current": duration},
+            }, 400
+        data["duration_s"] = duration
+        data["length"] = h3_align_length(duration * H3_FPS)
 
     data["batch_size"] = 1
     for k in ("cfg", "negative_prompt", "speed"):
@@ -475,29 +555,14 @@ def submit_generation(data: dict) -> tuple[dict, int]:
             else:
                 data["start_image"] = ""
 
-            try:
-                width = int(data.get("width", 640 if is_14b else 1280))
-            except (TypeError, ValueError):
-                return {"error_key": "generate.err.invalid_width"}, 400
-            try:
-                height = int(data.get("height", 640 if is_14b else 704))
-            except (TypeError, ValueError):
-                return {"error_key": "generate.err.invalid_height"}, 400
-            mod = 16 if is_14b else 32
-            if width <= 0 or height <= 0:
-                return {"error_key": "generate.err.invalid_resolution"}, 400
-            if width % mod != 0 or height % mod != 0:
-                return {
-                    "error_key": "generate.err.resolution_not_multiple",
-                    "error_params": {"mod": mod, "width": width, "height": height},
-                }, 400
-            if width * height > 921600:
-                return {
-                    "error_key": "generate.err.resolution_too_large",
-                    "error_params": {"width": width, "height": height},
-                }, 400
-            data["width"] = width
-            data["height"] = height
+            if err := _validate_resolution(
+                data,
+                default_w=640 if is_14b else 1280,
+                default_h=640 if is_14b else 704,
+                mod=16 if is_14b else 32,
+                max_pixels=921600,
+            ):
+                return err, 400
 
             max_duration = 7 if is_14b else 5
             try:
@@ -519,17 +584,52 @@ def submit_generation(data: dict) -> tuple[dict, int]:
 
             data["batch_size"] = 1
 
-            if not is_14b:
+            if is_14b:
+                raw_speed = data.get("speed")
+                if raw_speed is None or raw_speed == "":
+                    data["speed"] = "standard"
+                elif isinstance(raw_speed, str) and raw_speed.strip().lower() in ("standard", "fast"):
+                    data["speed"] = raw_speed.strip().lower()
+                else:
+                    return {"error_key": "generate.err.invalid_param"}, 400
+            else:
                 data.pop("speed", None)
                 data.pop("fast", None)
 
     # ── LoRA 文件存在性校验 (支持数组格式) ─────────────────────────────────
-    loras = data.get("loras") or []
+    loras = list(data.get("loras") or [])
 
-    lora_list = opts.get("loras", [])
+    raw_lora_list = opts.get("loras")
+    has_lora_opts = isinstance(raw_lora_list, list)
+    lora_list = raw_lora_list if has_lora_opts else []
+    if model_type in H3_TURBO_LORAS and data.get("fast") and has_lora_opts:
+        turbo_lora = H3_TURBO_LORAS[model_type]
+        turbo_base = _lora_basename(turbo_lora)
+        matched = (
+            turbo_lora
+            if turbo_lora in lora_list
+            else next((item for item in lora_list if _lora_basename(item) == turbo_base), None)
+        )
+        turbo_entries = [
+            entry for entry in loras
+            if isinstance(entry, dict) and _lora_basename(str(entry.get("name", ""))) == turbo_base
+        ]
+        if not turbo_entries:
+            if not matched:
+                return {
+                    "error_key": "generate.err.lora_not_found",
+                    "error_params": {"name": turbo_lora},
+                }, 400
+            loras.insert(0, {"name": matched, "strength": 1.0})
+        elif matched:
+            for entry in turbo_entries:
+                name = str(entry.get("name", "")).strip()
+                if name and name not in lora_list and name == turbo_base:
+                    entry["name"] = matched
+
     for lora_entry in loras:
         lora_name = str(lora_entry.get("name", "")).strip()
-        if lora_name and lora_list and lora_name not in lora_list:
+        if lora_name and has_lora_opts and lora_name not in lora_list:
             return {
                 "error_key": "generate.err.lora_not_found",
                 "error_params": {"name": lora_name},
@@ -566,6 +666,9 @@ def submit_generation(data: dict) -> tuple[dict, int]:
     data["controlnets"] = validated_cns
 
     if model_type not in _VIDEO_ARCHS:
+        if res_rule := _IMAGE_RESOLUTION_RULES.get(model_type):
+            if err := _validate_resolution(data, **res_rule):
+                return err, 400
         raw_image_refs = data.get("refs")
         if raw_image_refs is None:
             raw_image_refs = []
@@ -579,10 +682,11 @@ def submit_generation(data: dict) -> tuple[dict, int]:
             if not isinstance(name, str) or not name.strip():
                 return {"error_key": "generate.err.minimax_h3_refs_invalid"}, 400
             validated_image_refs.append({**ref, "name": name.strip()})
-        if model_type == "minimax_h3_image" and len(validated_image_refs) > 16:
+        ref_limit = _IMAGE_REF_LIMITS.get(model_type)
+        if ref_limit is not None and len(validated_image_refs) > ref_limit:
             return {
                 "error_key": "generate.err.minimax_h3_refs_images_too_many",
-                "error_params": {"limit": 16, "current": len(validated_image_refs)},
+                "error_params": {"limit": ref_limit, "current": len(validated_image_refs)},
             }, 400
         for ref in validated_image_refs:
             if err := _validate_input_file(ref["name"], "ref"):

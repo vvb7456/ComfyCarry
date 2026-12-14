@@ -405,7 +405,7 @@ export function useGenerateSubmit(
       if (state.vaeOverride) payload.vae = state.vaeOverride
     }
 
-    if (state.i2i.enabled && state.i2i.image) {
+    if (activeConfig?.modules.includes('i2i') && state.i2i.enabled && state.i2i.image) {
       if (state.i2i.mode === 'inpaint' && state.i2i.mask) {
         payload.inpaint_image = state.i2i.image
         payload.inpaint_mask = state.i2i.mask

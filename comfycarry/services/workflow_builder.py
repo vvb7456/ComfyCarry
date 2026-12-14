@@ -1116,22 +1116,6 @@ class WorkflowBuilder:
         }
         return nid
 
-    def add_grow_mask(self, mask_ref, expand: int) -> str:
-        nid = self._next_id()
-        self._nodes[nid] = {
-            "class_type": "GrowMask",
-            "inputs": {"mask": self._ref(mask_ref), "expand": expand, "tapered_corners": True},
-        }
-        return nid
-
-    def add_set_latent_noise_mask(self, samples_ref, mask_ref) -> str:
-        nid = self._next_id()
-        self._nodes[nid] = {
-            "class_type": "SetLatentNoiseMask",
-            "inputs": {"samples": self._ref(samples_ref), "mask": self._ref(mask_ref)},
-        }
-        return nid
-
     def add_vae_encode_for_inpaint(
         self,
         image_node_id: str,
@@ -1657,31 +1641,17 @@ def _add_controlnet_chain(b, model_ref, pos_ref, neg_ref, vae_ref, params, arch)
     return model_ref, pos_ref, neg_ref
 
 
-def _add_image_input_latent(b, vae_ref, params, width, height, batch_size, rgba=False):
+def _add_image_input_latent(b, vae_ref, params, width, height, batch_size):
     inpaint = bool(params.get("inpaint_image") and params.get("inpaint_mask"))
     filename = params["inpaint_image"] if inpaint else params.get("i2i_image")
     if not filename:
         return None, 1.0
     image = b.add_load_image(filename)
-    if rgba:
-        image = b.add_join_image_alpha(image, (image, 1))
     image = b.add_image_scale(image, width, height)
     if inpaint:
         mask = b.add_load_image_mask(params["inpaint_mask"], channel="red")
         grow = int(params.get("inpaint_grow_mask_by", 6))
-        if rgba:
-            # Qwen 低去噪重绘保留原图，再对缩放后的遮罩扩边并加噪。
-            mask_image = b._next_id()
-            b._nodes[mask_image] = {"class_type": "MaskToImage", "inputs": {"mask": b._ref(mask)}}
-            mask_image = b.add_image_scale(mask_image, width, height, method="nearest-exact")
-            resized_mask = b._next_id()
-            b._nodes[resized_mask] = {"class_type": "ImageToMask", "inputs": {
-                "image": b._ref(mask_image), "channel": "red",
-            }}
-            mask = b.add_grow_mask(resized_mask, grow)
-            latent = b.add_set_latent_noise_mask(b.add_vae_encode(image, vae_ref), mask)
-        else:
-            latent = b.add_vae_encode_for_inpaint(image, vae_ref, mask, grow)
+        latent = b.add_vae_encode_for_inpaint(image, vae_ref, mask, grow)
         denoise = float(params["inpaint_denoise"])
     else:
         latent = b.add_vae_encode(image, vae_ref)
@@ -2092,9 +2062,12 @@ def build_split_workflow(params: dict, arch: str) -> dict:
 
     # ComfyUI MiniMaxH3ImageModel 仅支持 batch size == 1
     batch_size = 1 if is_minimax_h3_image else max(1, min(int(params.get("batch_size", 1)), 16))
-    latent, i2i_denoise = _add_image_input_latent(
-        b, vae_ref, params, width, height, batch_size, rgba=is_qwen_image21,
-    )
+    if is_qwen_image21 or is_minimax_h3_image:
+        latent, i2i_denoise = None, 1.0
+    else:
+        latent, i2i_denoise = _add_image_input_latent(
+            b, vae_ref, params, width, height, batch_size,
+        )
     if latent is None:
         if is_minimax_h3_image:
             latent = (positive[0], 1)
@@ -2308,7 +2281,8 @@ def build_flux2_workflow(params: dict) -> dict:
     positive = b.add_clip_text_encode(params.get("positive_prompt", ""), clip_ref)
     pos_ref = (positive, 0)
 
-    guider_mode = str(params["guider_mode"])
+    raw_guider_mode = params.get("guider_mode")
+    guider_mode = str(raw_guider_mode).strip().lower() if raw_guider_mode not in (None, "") else "cfg"
 
     reference_latents = []
     for ref in params.get("refs") or []:
@@ -2330,10 +2304,12 @@ def build_flux2_workflow(params: dict) -> dict:
         guider = b.add_cfg_guider(model_ref, pos_ref, neg_ref, cfg)
 
     batch_size = max(1, min(int(params.get("batch_size", 1)), 16))
+    width = int(params.get("width", 1024))
+    height = int(params.get("height", 1024))
     # flux2 仅 t2i: 直接喂编码 latent 会被全量重噪 = 忽略参考图, 故不接 i2i/inpaint 分支
     latent = b.add_empty_latent(
-        int(params.get("width", 1024)),
-        int(params.get("height", 1024)),
+        width,
+        height,
         batch_size=batch_size,
         class_type="EmptyFlux2LatentImage",
     )
@@ -2346,7 +2322,7 @@ def build_flux2_workflow(params: dict) -> dict:
     if scheduler == "flux2_turbo":
         sigmas = b.add_manual_sigmas(FLUX2_TURBO_SIGMAS)
     elif scheduler == "flux2":
-        sigmas = b.add_flux2_scheduler(steps, int(params["width"]), int(params["height"]))
+        sigmas = b.add_flux2_scheduler(steps, width, height)
     else:
         sigmas = b.add_basic_scheduler(model_ref, scheduler, steps)
     sampled = b.add_sampler_custom_advanced(noise, guider, sampler, sigmas, latent)
@@ -2372,6 +2348,10 @@ def build_flux2_workflow(params: dict) -> dict:
     b.add_preview_image(final_image)
 
     return b.build()
+
+
+def _lora_basename(name: str) -> str:
+    return str(name or "").strip().replace("\\", "/").rsplit("/", 1)[-1]
 
 
 # Wan 2.2 Lightning 加速件文件名 — t2v 与 i2v 不通用, high/low 成对。
@@ -2487,30 +2467,62 @@ def build_wan22_workflow(params: dict, variant: str = "t2v") -> dict:
         high_model = (unet_high_node, 0)
         low_model = (unet_low_node, 0)
 
-        # 加速件 (快速档): high/low 各挂一件到对应段, 在用户 LoRA 之前。
-        if params["speed"] == "fast":
-            lora_pair = WAN22_LIGHTNING_LORAS[variant]
-            high_light = b.add_lora_loader_model_only(
-                high_model, lora_pair["high"], strength_model=1.0,
-            )
-            high_model = (high_light, 0)
-            low_light = b.add_lora_loader_model_only(
-                low_model, lora_pair["low"], strength_model=1.0,
-            )
-            low_model = (low_light, 0)
+        raw_speed = params.get("speed")
+        if raw_speed is None or raw_speed == "":
+            speed = "standard"
+        elif isinstance(raw_speed, str) and raw_speed.strip().lower() in ("standard", "fast"):
+            speed = raw_speed.strip().lower()
+        else:
+            raise ValueError(f"Unsupported Wan 2.2 speed: {raw_speed!r} (expected 'standard' or 'fast')")
 
+        user_loras: list[tuple[str, float, str]] = []
+        user_high_bases: set[str] = set()
+        user_low_bases: set[str] = set()
         for lora_entry in (params.get("loras") or []):
             lora_name = str(lora_entry.get("name", "")).strip()
             if not lora_name:
                 continue
             strength = float(lora_entry.get("strength", 1.0))
             apply = str(lora_entry.get("apply", "both")).lower()
+            user_loras.append((lora_name, strength, apply))
+            base = _lora_basename(lora_name)
             if apply in ("high", "both"):
+                user_high_bases.add(base)
+            if apply in ("low", "both"):
+                user_low_bases.add(base)
+
+        seen_high: set[str] = set()
+        seen_low: set[str] = set()
+
+        # 加速件 (快速档): high/low 各挂一件到对应段, 在用户 LoRA 之前;
+        # 若用户 loras 已显式包含同文件名加速件 (含子目录路径), 以用户条目为准避免权重叠加。
+        if speed == "fast":
+            lora_pair = WAN22_LIGHTNING_LORAS[variant]
+            high_base = _lora_basename(lora_pair["high"])
+            if high_base not in user_high_bases:
+                high_light = b.add_lora_loader_model_only(
+                    high_model, lora_pair["high"], strength_model=1.0,
+                )
+                high_model = (high_light, 0)
+                seen_high.add(high_base)
+            low_base = _lora_basename(lora_pair["low"])
+            if low_base not in user_low_bases:
+                low_light = b.add_lora_loader_model_only(
+                    low_model, lora_pair["low"], strength_model=1.0,
+                )
+                low_model = (low_light, 0)
+                seen_low.add(low_base)
+
+        for lora_name, strength, apply in user_loras:
+            base = _lora_basename(lora_name)
+            if apply in ("high", "both") and base not in seen_high:
                 node = b.add_lora_loader_model_only(high_model, lora_name, strength)
                 high_model = (node, 0)
-            if apply in ("low", "both"):
+                seen_high.add(base)
+            if apply in ("low", "both") and base not in seen_low:
                 node = b.add_lora_loader_model_only(low_model, lora_name, strength)
                 low_model = (node, 0)
+                seen_low.add(base)
 
         high_ms = b.add_model_sampling_sd3(high_model, shift=shift)
         low_ms = b.add_model_sampling_sd3(low_model, shift=shift)
@@ -2613,6 +2625,10 @@ H3_DURATION_RANGE = (4, 15)      # 整数秒
 H3_FRAME_GRID = 17               # length = 17k+5
 H3_FRAME_GRID_OFFSET = 5
 H3_MAX_PIXELS = 768 * 1344
+H3_TURBO_LORAS = {
+    "minimax_h3": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+    "minimax_h3_ref": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+}
 
 
 def h3_align_length(frames: int) -> int:
@@ -2621,7 +2637,7 @@ def h3_align_length(frames: int) -> int:
     return H3_FRAME_GRID * k + H3_FRAME_GRID_OFFSET
 
 
-def _h3_shared_setup(params: dict):
+def _h3_shared_setup(params: dict, arch: str = "minimax_h3"):
     """
     H3 家族 (FL2VA / Ref2VA) 公共前半段: 加载层 + 分辨率/帧数/种子/步数解析。
     返回: (builder, clip_node, vae_node, audio_vae_node, unet_node,
@@ -2640,8 +2656,30 @@ def _h3_shared_setup(params: dict):
         weight_dtype=str(params.get("unet_weight_dtype", "default")),
     )
 
+    user_loras: list[tuple[str, float]] = []
     for lora in params.get("loras") or []:
-        unet_node = b.add_lora_loader_model_only(unet_node, lora["name"], float(lora.get("strength", 1)))
+        lora_name = str(lora.get("name", "")).strip()
+        if not lora_name:
+            continue
+        user_loras.append((lora_name, float(lora.get("strength", 1))))
+
+    seen_loras: set[str] = set()
+    if params.get("fast"):
+        turbo_lora = H3_TURBO_LORAS.get(arch)
+        if turbo_lora:
+            turbo_base = _lora_basename(turbo_lora)
+            user_bases = {_lora_basename(name) for name, _ in user_loras}
+            if turbo_base not in user_bases:
+                unet_node = b.add_lora_loader_model_only(unet_node, turbo_lora, 1.0)
+                seen_loras.add(turbo_base)
+
+    for lora_name, strength in user_loras:
+        base = _lora_basename(lora_name)
+        if base in seen_loras:
+            continue
+        unet_node = b.add_lora_loader_model_only(unet_node, lora_name, strength)
+        seen_loras.add(base)
+
     if params.get("fast"):
         shifted = b._next_id()
         b._nodes[shifted] = {"class_type": "MiniMaxH3SigmaShift", "inputs": {
@@ -2732,7 +2770,7 @@ def build_minimax_h3_workflow(params: dict, variant: str = "i2v") -> dict:
         raise ValueError(f"Unsupported variant: {variant!r} (expected t2v/i2v)")
 
     b, clip_node, vae_node, audio_vae_node, unet_node, length, width, height, seed, steps = \
-        _h3_shared_setup(params)
+        _h3_shared_setup(params, arch="minimax_h3")
 
     load_start = load_last = None
     if variant == "i2v":
@@ -2795,7 +2833,7 @@ def build_minimax_h3_ref_workflow(params: dict) -> dict:
         raise ValueError("refs must not be empty")
 
     b, clip_node, vae_node, audio_vae_node, unet_node, length, width, height, seed, steps = \
-        _h3_shared_setup(params)
+        _h3_shared_setup(params, arch="minimax_h3_ref")
 
     image_refs: list = []
     video_refs: list = []

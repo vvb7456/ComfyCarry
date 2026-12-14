@@ -28,8 +28,9 @@ from ..services.comfyui_params import (
 )
 from ..services.comfyui_bridge import get_bridge
 from ..services.comfyui_version import get_versions, switch_version
+from ..services import comfyui_args_check
 from ..services.deploy_engine import (
-    _detect_python, _detect_gpu_info, supports_attention_accelerators,
+    _detect_python, _detect_gpu_info, check_sageattention_runtime,
 )
 from ..services.video_thumb import get_video_info, get_video_thumbnail, is_video_filename
 
@@ -90,28 +91,52 @@ def api_comfyui_params_get():
             if isinstance(raw_args, str):
                 raw_args = raw_args.split()
         current = parse_comfyui_args(raw_args)
-        attn_supported = supports_attention_accelerators(_detect_gpu_info().get("cuda_cap", ""))
+        py = _detect_python()
+        sa2_ok, sa2_reason, _sa2_detail = check_sageattention_runtime(
+            _detect_gpu_info().get("cuda_cap", ""), python=py,
+        )
+        try:
+            available_flags = comfyui_args_check.dump_cli_flags(py)
+        except Exception:
+            available_flags = None
+
         schema = {}
         for gk, gv in COMFYUI_PARAM_GROUPS.items():
-            schema[gk] = {
+            entry = {
                 "label": gv["label"], "type": gv["type"],
                 "value": current.get(gk),
             }
+            disabled_options: dict[str, str] = {}
             if "options" in gv:
-                opts = list(gv["options"])
-                if gk == "attention" and not attn_supported:
-                    opts = [o for o in opts if o[0] != "sage"]
-                schema[gk]["options"] = opts
+                entry["options"] = list(gv["options"])
+                if gk == "attention" and not sa2_ok:
+                    disabled_options["sage"] = sa2_reason
+                if available_flags is not None and "flag_map" in gv:
+                    for opt_val, flag in gv["flag_map"].items():
+                        if flag not in available_flags and opt_val not in disabled_options:
+                            disabled_options[opt_val] = "unsupported_version"
+            if available_flags is not None:
+                if "flag_prefix" in gv and gv["flag_prefix"] not in available_flags:
+                    entry["disabled"] = True
+                    entry["disabled_reason"] = "unsupported_version"
+                elif "flag_map" in gv and "flag_prefix" not in gv:
+                    flags = list(gv["flag_map"].values())
+                    if flags and all(f not in available_flags for f in flags):
+                        entry["disabled"] = True
+                        entry["disabled_reason"] = "unsupported_version"
+            if disabled_options and not entry.get("disabled"):
+                entry["disabled_options"] = disabled_options
             if "depends_on" in gv:
-                schema[gk]["depends_on"] = gv["depends_on"]
+                entry["depends_on"] = gv["depends_on"]
             if "help" in gv:
-                schema[gk]["help"] = gv["help"]
+                entry["help"] = gv["help"]
             if "flag" in gv:
-                schema[gk]["flag"] = gv["flag"]
+                entry["flag"] = gv["flag"]
             if "flag_map" in gv:
-                schema[gk]["flag_map"] = gv["flag_map"]
+                entry["flag_map"] = gv["flag_map"]
             if "flag_prefix" in gv:
-                schema[gk]["flag_prefix"] = gv["flag_prefix"]
+                entry["flag_prefix"] = gv["flag_prefix"]
+            schema[gk] = entry
         return jsonify({
             "schema": schema,
             "current": current,
@@ -139,14 +164,18 @@ def restart_comfyui(args_str: str = "") -> tuple[bool, dict | None]:
         args_str = ensure_preview_method(_get_config("comfyui_args", ""))
     py = _detect_python()
 
-    from ..services.comfyui_args_check import check_comfyui_args
-    check_ok, unsupported = check_comfyui_args(args_str, python=py)
+    check_ok, unsupported, parse_error = comfyui_args_check.validate_comfyui_args(args_str, python=py)
     if not check_ok:
         return False, {"error_key": "comfyui.err.args_check_failed"}
     if unsupported:
         return False, {
             "error_key": "comfyui.err.unsupported_args",
             "error_params": {"flags": ", ".join(unsupported)},
+        }
+    if parse_error:
+        return False, {
+            "error_key": "comfyui.err.invalid_param",
+            "error_params": {"detail": parse_error},
         }
     try:
         # 清掉 pm2 注入的日志路径环境变量, 否则它们覆盖 --log 命令行参数
@@ -173,9 +202,16 @@ def restart_comfyui(args_str: str = "") -> tuple[bool, dict | None]:
 
 @bp.route("/api/comfyui/params", methods=["PUT"])
 def api_comfyui_params_update():
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _err("invalid_param", 400, detail="request body must be a JSON object")
     params = data.get("params", {})
-    extra_args = data.get("extra_args", "").strip()
+    raw_extra_args = data.get("extra_args", "")
+    if raw_extra_args is None:
+        raw_extra_args = ""
+    if not isinstance(raw_extra_args, str):
+        return _err("invalid_extra_args")
+    extra_args = raw_extra_args.strip()
     try:
         args_str = build_comfyui_args(params)
     except ValueError as e:
@@ -187,9 +223,22 @@ def api_comfyui_params_update():
             return _err("invalid_extra_args")
         args_str = args_str + " " + " ".join(shlex.quote(t) for t in tokens)
 
+    final_flags = {
+        t.split("=", 1)[0]
+        for t in shlex.split(args_str)
+        if t.startswith("-") and t not in ("-", "--")
+    }
+    if "--use-sage-attention" in final_flags:
+        sa2_ok, _sa2_reason, sa2_detail = check_sageattention_runtime(
+            _detect_gpu_info().get("cuda_cap", ""), python=_detect_python(),
+        )
+        if not sa2_ok:
+            return _err("invalid_param", 400, detail=sa2_detail)
+
     ok, err_body = restart_comfyui(args_str)
     if not ok:
-        return jsonify(err_body), 500
+        status = 400 if (err_body or {}).get("error_key") == "comfyui.err.invalid_param" else 500
+        return jsonify(err_body), status
 
     # 持久化到 .dashboard_env (容器重启后可恢复)
     _set_config("comfyui_args", args_str)

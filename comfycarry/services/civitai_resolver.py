@@ -714,7 +714,10 @@ def resolve_civitai_download(
         if dir_key == CLASSIFY_MANUAL:
             # token 已在 furl 的 query 参数里 (见上方拼接), 探针不带 Authorization
             # 头 —— 跟随 307 到 R2 预签名 URL 时带 auth 会触发 S3 双重鉴权 400。
-            probe_ext = os.path.splitext(fname)[1].lower()
+            probe_ext = (
+                os.path.splitext(f.get("name", "") or "")[1].lower()
+                or os.path.splitext(fname)[1].lower()
+            )
             probe_applicable = (
                 (probe_ext in (".safetensors", ".sft") and entry_type.lower() == "checkpoint")
                 or probe_ext == ".gguf"

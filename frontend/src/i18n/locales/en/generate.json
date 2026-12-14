@@ -318,8 +318,7 @@
       "disk_low": "Not enough free disk space",
       "file_missing": "File not found",
       "exec_error": "ComfyUI execution error",
-      "comfy_offline": "ComfyUI went offline",
-      "user_stopped": "Stopped manually"
+      "comfy_offline": "ComfyUI went offline"
     },
     "reason_detail": "{reason}: {detail}",
     "btn_running": "Running in background"
@@ -903,7 +902,8 @@
     "invalid_width": "Resolution width must be an integer",
     "invalid_height": "Resolution height must be an integer",
     "invalid_resolution": "Resolution width and height must be positive integers",
-    "resolution_not_multiple": "Video resolution must be a multiple of {mod} (current {width}×{height})",
+    "resolution_not_multiple": "Resolution must be a multiple of {mod} (current {width}×{height})",
+    "resolution_out_of_range": "Resolution must be between {min} and {max} (current {width}×{height})",
     "resolution_too_large": "Video resolution exceeds 720p budget ({width}×{height} > 1280×720), please lower the resolution",
     "invalid_duration": "Duration must be a number",
     "duration_not_positive": "Duration must be greater than 0 seconds",

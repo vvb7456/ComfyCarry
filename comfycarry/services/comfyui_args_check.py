@@ -33,6 +33,57 @@ for a in cli_args.parser._actions:
 print(json.dumps(sorted(flags)))
 """
 
+_VALIDATE_SCRIPT = r"""
+import io, json, sys
+from contextlib import redirect_stdout, redirect_stderr
+
+raw_tokens = sys.argv[1] if len(sys.argv) > 1 else "[]"
+tokens = json.loads(raw_tokens)
+sys.argv = ["main.py"]
+try:
+    from comfy import cli_args
+except Exception:
+    print(json.dumps({"ok": False}))
+    raise SystemExit(0)
+
+flags = set()
+for a in cli_args.parser._actions:
+    flags.update(a.option_strings)
+
+req_flags = [t.split("=", 1)[0] for t in tokens if t.startswith("-") and t not in ("-", "--")]
+unsupported = sorted(f for f in set(req_flags) if f not in flags)
+if unsupported:
+    print(json.dumps({"ok": True, "unsupported": unsupported, "error": None}))
+    raise SystemExit(0)
+
+
+class _ParseErr(Exception):
+    pass
+
+
+def _on_error(msg):
+    raise _ParseErr(msg)
+
+
+def _on_exit(status=0, msg=None):
+    text = (msg or "").strip()
+    raise _ParseErr(text or "arguments trigger early exit (e.g. --help)")
+
+
+cli_args.parser.error = _on_error
+cli_args.parser.exit = _on_exit
+
+try:
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        cli_args.parser.parse_args(tokens)
+except _ParseErr as e:
+    print(json.dumps({"ok": True, "unsupported": [], "error": str(e)}))
+except Exception as e:
+    print(json.dumps({"ok": True, "unsupported": [], "error": str(e)}))
+else:
+    print(json.dumps({"ok": True, "unsupported": [], "error": None}))
+"""
+
 
 def dump_cli_flags(python: str) -> set[str]:
     """任何失败都抛 RuntimeError。
@@ -76,3 +127,34 @@ def check_comfyui_args(args_str: str, python: str) -> tuple[bool, list[str]]:
     flags = [t.split("=", 1)[0] for t in tokens
              if t.startswith("-") and t not in ("-", "--")]
     return True, sorted(f for f in set(flags) if f not in available)
+
+
+def validate_comfyui_args(args_str: str, python: str) -> tuple[bool, list[str], str | None]:
+    """使用磁盘上当前 ComfyUI 的 cli_args.parser 对完整命令行做试解析。
+
+    返回 (ok, unsupported_flags, parse_error):
+      - ok=False                          — 无法读取 ComfyUI 参数定义
+      - ok=True, [flags], None            — 存在当前版本不支持的 flag
+      - ok=True, [], "error detail"       — 互斥参数冲突或参数取值/类型非法
+      - ok=True, [], None                 — 校验通过
+    """
+    try:
+        tokens = shlex.split(args_str or "")
+    except ValueError as e:
+        return True, [], f"invalid argument syntax: {e}"
+    try:
+        r = subprocess.run(
+            [python, "-c", _VALIDATE_SCRIPT, json.dumps(tokens)],
+            cwd=COMFYUI_DIR, capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, [], None
+    try:
+        data = json.loads(r.stdout.strip() or "null")
+    except ValueError:
+        return False, [], None
+    if not isinstance(data, dict) or not data.get("ok"):
+        return False, [], None
+    unsupported = data.get("unsupported") or []
+    error = data.get("error")
+    return True, list(unsupported), (str(error) if error else None)

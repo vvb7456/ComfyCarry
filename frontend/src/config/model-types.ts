@@ -283,7 +283,7 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
     hasNegativePrompt: true,
     promptStyle: 'natural',
     defaultModels: { clip: 'qwen3vl_8b_int8_convrot.safetensors', vae: 'qwen_image_2.1_vae_bf16.safetensors' },
-    modules: ['lora', 'i2i', 'controlnet', 'upscale', 'hires', 'face'],
+    modules: ['lora', 'controlnet', 'upscale', 'hires', 'face'],
   },
   minimax_h3_image: {
     key: 'minimax_h3_image',
