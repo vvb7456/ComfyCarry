@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { useAppStore } from '@/stores/app'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import ServiceIdentityIcon from '@/components/ui/ServiceIdentityIcon.vue'
 import StatusDot from '@/components/ui/StatusDot.vue'
@@ -31,6 +32,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
+const app = useAppStore()
 </script>
 
 <template>
@@ -45,15 +47,15 @@ const { t } = useI18n({ useScope: 'global' })
       </div>
     </div>
 
-    <div v-if="initialLoading && !data" class="dash-svc-grid">
-      <div v-for="i in 4" :key="i" class="dash-svc-card dash-svc-card--skeleton">
+    <div v-if="initialLoading && !data" class="dash-svc-grid" :class="{ 'dash-svc-grid--3': app.isColab }">
+      <div v-for="i in (app.isColab ? 3 : 4)" :key="i" class="dash-svc-card dash-svc-card--skeleton">
         <div class="dash-skeleton dash-skeleton--icon" style="margin-bottom: 12px"></div>
         <div class="dash-skeleton dash-skeleton--text" style="width: 60%; height: 14px; margin-bottom: 8px"></div>
         <div class="dash-skeleton dash-skeleton--text" style="width: 80%; height: 12px"></div>
       </div>
     </div>
 
-    <div v-else class="dash-svc-grid">
+    <div v-else class="dash-svc-grid" :class="{ 'dash-svc-grid--3': app.isColab }">
       <div class="dash-svc-card">
         <div class="dash-svc-card__top">
           <div class="dash-svc-card__icon">
@@ -123,7 +125,7 @@ const { t } = useI18n({ useScope: 'global' })
         </div>
       </div>
 
-      <div class="dash-svc-card">
+      <div v-if="!app.isColab" class="dash-svc-card">
         <div class="dash-svc-card__top">
           <div class="dash-svc-card__icon">
             <ServiceIdentityIcon service="sync" size="md" />
@@ -166,10 +168,17 @@ const { t } = useI18n({ useScope: 'global' })
   gap: var(--sp-3);
 }
 
+.dash-svc-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 /* 四张卡各留 180px（含内边距），再加三段 12px 间距。 */
 @container page (max-width: 756px) {
   .dash-svc-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dash-svc-grid--3 {
+    grid-template-columns: repeat(1, minmax(0, 1fr));
   }
 }
 

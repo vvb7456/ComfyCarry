@@ -99,6 +99,19 @@ def get_agent_data_dir() -> Path:
     return (WORKSPACE_ROOT / ".Pi_Agent").resolve()
 
 
+def is_colab_runtime() -> bool:
+    if os.environ.get("COMFYCARRY_RUNTIME") == "colab":
+        return True
+    marker = Path("/opt/.comfycarry-prebuilt")
+    if marker.exists():
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+            return isinstance(data, dict) and data.get("runtime") == "colab"
+        except Exception:
+            pass
+    return False
+
+
 def get_agent_attachments_dir() -> Path:
     return (get_agent_data_dir() / "attachments").resolve()
 

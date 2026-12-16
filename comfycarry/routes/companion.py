@@ -34,6 +34,12 @@ bp = Blueprint("companion", __name__)
 log = logging.getLogger("comfycarry.companion")
 
 
+@bp.before_request
+def _block_in_colab():
+    if cfg.is_colab_runtime():
+        return jsonify({"error": "Colab 环境下已关闭 Companion WebDAV"}), 403
+
+
 _clients_lock = threading.Lock()
 # client_id -> info (与 heartbeat body 同构 + last_seen)。仅在线条目保留,
 # 超过 _ONLINE_TTL 未再上报的条目在 GET /clients 读取时被过滤 (不主动删除,

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 
 interface BootstrapEnv {
   version?: string
@@ -7,6 +7,7 @@ interface BootstrapEnv {
   commit?: string
   managed?: boolean
   gpu_name?: string
+  runtime?: string
 }
 
 function readBootstrapEnv(): BootstrapEnv {
@@ -25,13 +26,18 @@ export const useAppStore = defineStore('app', () => {
   // 实例级环境属性: 优先从 HTML 同步注入读取, 未注入时为 null (未就绪态)
   const managed = ref<boolean | null>(typeof boot.managed === 'boolean' ? boot.managed : null)
   const gpuName = ref(boot.gpu_name || '')
+  const runtime = ref(boot.runtime || '')
+  const isColab = computed(() => runtime.value === 'colab')
 
-  function setRuntimeEnv(info: { managed?: boolean; gpu_name?: string }) {
+  function setRuntimeEnv(info: { managed?: boolean; gpu_name?: string; runtime?: string }) {
     if (typeof info.managed === 'boolean') {
       managed.value = info.managed
     }
     if (typeof info.gpu_name === 'string' && info.gpu_name) {
       gpuName.value = info.gpu_name
+    }
+    if (typeof info.runtime === 'string' && info.runtime) {
+      runtime.value = info.runtime
     }
   }
 
@@ -73,6 +79,8 @@ export const useAppStore = defineStore('app', () => {
     commit,
     managed,
     gpuName,
+    runtime,
+    isColab,
     setRuntimeEnv,
     toggleSidebar,
     openMobileSidebar,

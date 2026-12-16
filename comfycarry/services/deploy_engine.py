@@ -598,6 +598,8 @@ def _step_tunnel(config):
 def _step_rclone(config):
     """STEP 3: Rclone conf 落地 (仅导入链路: method='base64', conf 内容来自
     导入 JSON 配置 / 设置页导入; wizard 的凭据走 wizard_remotes, 见 _step_sync_assets)"""
+    if _is_colab_runtime():
+        return
     import base64 as _b64
     rclone_method = config.get("rclone_config_method", "skip")
     rclone_value = config.get("rclone_config_value", "")
@@ -937,6 +939,8 @@ def _custom_rule_from_wizard(wr: dict, remote: str, idx: int, ts: int) -> dict |
 
 
 def _step_sync_assets(config):
+    if _is_colab_runtime():
+        return
     rclone_method = config.get("rclone_config_method", "skip")
     rclone_value = config.get("rclone_config_value", "")
 
@@ -1051,12 +1055,13 @@ def _step_start_services(config, cfg, PY):
 
     # watch worker 的启动只看规则本身: conf 可能来自 base64 导入, remote
     # 也可能来自 wizard_remotes (OAuth 链路), 不能用 conf 有无做代理判断
-    rules = _load_sync_rules()
-    watch_rules = [r for r in rules
-                   if r.get("trigger") == "watch" and r.get("enabled", True)]
-    if watch_rules:
-        start_sync_worker()
-        _deploy_log(f"Sync Worker 已启动 ({len(watch_rules)} 条监控规则)", "success")
+    if not _is_colab_runtime():
+        rules = _load_sync_rules()
+        watch_rules = [r for r in rules
+                       if r.get("trigger") == "watch" and r.get("enabled", True)]
+        if watch_rules:
+            start_sync_worker()
+            _deploy_log(f"Sync Worker 已启动 ({len(watch_rules)} 条监控规则)", "success")
 
     civitai_token = config.get("civitai_token", "")
     if civitai_token:

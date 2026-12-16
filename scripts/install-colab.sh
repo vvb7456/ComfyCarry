@@ -206,17 +206,6 @@ if ! command -v cloudflared >/dev/null; then
     chmod 755 /usr/local/bin/cloudflared
 fi
 
-# Wizard 的存储配置页面在部署开始前就调用 rclone。
-if ! command -v rclone >/dev/null; then
-    say "安装 Rclone"
-    rclone_tmp=$(mktemp -d)
-    download https://downloads.rclone.org/rclone-current-linux-amd64.zip "$rclone_tmp/rclone.zip"
-    unzip -q "$rclone_tmp/rclone.zip" -d "$rclone_tmp"
-    rclone_binary=$(find "$rclone_tmp" -mindepth 2 -name rclone -type f -print -quit)
-    install -m 755 "$rclone_binary" /usr/local/bin/rclone
-    rm -rf "$rclone_tmp"
-fi
-
 if [[ ! -f "$COMFYUI_DIR/main.py" ]]; then
     COMFYUI_REF="${COMFYUI_REF:-$(git ls-remote --refs --tags https://github.com/Comfy-Org/ComfyUI.git 'v*' | awk -F/ '{print $NF}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)}"
     say "克隆 ComfyUI (ref=$COMFYUI_REF -> $COMFYUI_DIR)"

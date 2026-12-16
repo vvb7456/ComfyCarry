@@ -57,7 +57,7 @@ export interface OverviewData {
     pm2_status: string
     port: number
   }
-  sync: {
+  sync?: {
     worker_running: boolean
     rules_count: number
     watch_rules: number
@@ -77,7 +77,7 @@ export interface OverviewData {
     services?: ServiceEntry[]
     error?: string
   }
-  version: { version: string }
+  version: { version: string; runtime?: string }
 }
 
 /** Fast-changing activity data from GET /api/activity (5s poll) */
@@ -95,7 +95,7 @@ export interface ActivityData {
     active: DownloadTask[]
     queue_count: number
   }
-  sync: {
+  sync?: {
     worker_running: boolean
     last_log_lines: Array<string | SyncLogEntry>
   }

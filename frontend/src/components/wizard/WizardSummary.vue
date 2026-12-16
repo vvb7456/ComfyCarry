@@ -17,7 +17,7 @@ const props = defineProps<{
 }>()
 
 const { t, te } = useI18n({ useScope: 'global' })
-const { syncTemplates } = useWizardState()
+const { syncTemplates, isColab } = useWizardState()
 
 /** 预设名本地化: name_key 优先, 缺翻译回退后端兜底名 */
 function templateName(id: string): string {
@@ -127,7 +127,7 @@ const sections = computed<SummarySection[]>(() => {
         { label: t('wizard.summary.ssh_keys'), value: c.ssh_keys.length ? t('wizard.summary.keys_count', { count: c.ssh_keys.length }) : t('wizard.summary.skipped'), icon: configured(c.ssh_keys.length), active: c.ssh_keys.length > 0 },
       ],
     },
-    {
+    ...(!isColab.value ? [{
       title: t('wizard.summary.cloud_sync'),
       rows: [
         { label: t('wizard.summary.rclone_config'), value: rcloneLabels[c._rclone_display_method || dm] ?? rcloneLabels[dm] ?? dm, icon: rcloneIcons[c._rclone_display_method || dm] ?? rcloneIcons[dm] ?? 'tune', active: dm !== 'skip' },
@@ -136,7 +136,7 @@ const sections = computed<SummarySection[]>(() => {
         ...(c.wizard_sync_rules.length ? [{ label: t('wizard.summary.rule_details'), value: c.wizard_sync_rules.map(r => templateName(r.template_id)).join(', '), active: true }] : []),
         ...(c._imported_sync_rules && !c.wizard_sync_rules.length ? [{ label: t('wizard.summary.rule_details'), value: t('wizard.summary.imported'), active: true }] : []),
       ],
-    },
+    }] : []),
     {
       title: t('wizard.summary.models_plugins'),
       rows: [

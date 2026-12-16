@@ -238,12 +238,13 @@ def main():
             print(f"  公共 Tunnel 恢复失败: {e}")
 
     # 启动 watch worker
-    rules = _load_sync_rules()
-    watch_rules = [r for r in rules
-                   if r.get("trigger") == "watch" and r.get("enabled", True)]
-    if watch_rules:
-        start_sync_worker()
-        print(f"  Sync Worker 已启动 ({len(watch_rules)} 条监控规则)")
+    if not cfg.is_colab_runtime():
+        rules = _load_sync_rules()
+        watch_rules = [r for r in rules
+                       if r.get("trigger") == "watch" and r.get("enabled", True)]
+        if watch_rules:
+            start_sync_worker()
+            print(f"  Sync Worker 已启动 ({len(watch_rules)} 条监控规则)")
 
     # 启动 Companion WebDAV serve (rclone serve webdav, 经 Flask 反代 /api/companion/dav 暴露)
     try:

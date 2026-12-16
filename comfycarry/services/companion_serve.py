@@ -53,6 +53,8 @@ def _build_cmd():
 
 def start():
     global _proc
+    if cfg.is_colab_runtime():
+        return False
     with _lock:
         if _proc and _proc.poll() is None:
             return True

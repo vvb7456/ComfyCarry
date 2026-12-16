@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from ..config import (
     RCLONE_CONF, SYNC_RULES_FILE, SYNC_SETTINGS_FILE,
     REMOTE_ROOT_DIR_KEY, resolve_workspace_path, WORKSPACE_ROOT,
+    is_colab_runtime,
 )
 
 
@@ -231,6 +232,8 @@ def _run_sync_rule(rule):
 
 
 def _run_sync_rule_inner(rule):
+    if is_colab_runtime():
+        return False, {}
     remote = rule.get("remote", "")
     remote_path = rule.get("remote_path", "")
     local_path = rule.get("local_path", "")
@@ -467,6 +470,8 @@ def enqueue_job(rules: list[dict], trigger_type: str = "manual",
     """持 _queue_lock 让「写 queued 行 + 放队列」与「停止清队」整体互斥, 避免
     出现「DB 还是 queued 但队列里已没有」或反之的半截记录。
     """
+    if is_colab_runtime():
+        return ""
     job_id = f"sync-{uuid.uuid4().hex[:12]}"
     snapshots = [build_rule_snapshot(r) for r in rules]
     with _queue_lock:
@@ -614,6 +619,8 @@ def is_worker_running():
 
 def start_sync_worker():
     global _sync_worker_thread
+    if is_colab_runtime():
+        return
     stop_sync_worker(cancel_pending=False)
     _sync_worker_stop.clear()
     _sync_worker_thread = threading.Thread(target=_sync_worker_loop, daemon=True, name="sync-worker")

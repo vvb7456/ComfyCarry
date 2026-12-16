@@ -23,7 +23,7 @@ import StepConfirm from './StepConfirm.vue'
 defineOptions({ name: 'WizardApp' })
 
 const { t, locale } = useI18n({ useScope: 'global' })
-const { currentStep, deployState, initLoading, init, totalSteps } = useWizardState()
+const { currentStep, deployState, initLoading, init, totalSteps, isColab } = useWizardState()
 
 function toggleLang() {
   switchLanguage(locale.value === 'zh-CN' ? 'en' : 'zh-CN')
@@ -31,8 +31,15 @@ function toggleLang() {
 
 const stepLabels = computed(() => {
   const arr = t('wizard.step_labels')
-  return Array.isArray(arr) ? arr as string[] : []
+  const list = Array.isArray(arr) ? arr as string[] : []
+  return isColab.value ? list.filter((_, i) => i !== 3 && i !== 4) : list
 })
+
+const stepperTotal = computed(() => (isColab.value ? totalSteps - 2 : totalSteps))
+
+const stepperCurrent = computed(() => (
+  isColab.value && currentStep.value >= 5 ? currentStep.value - 2 : currentStep.value
+))
 
 onMounted(() => {
   init()
@@ -66,8 +73,8 @@ onMounted(() => {
 
       <WizardStepper
         v-if="deployState !== 'deploying' && deployState !== 'done'"
-        :total="totalSteps"
-        :current="currentStep"
+        :total="stepperTotal"
+        :current="stepperCurrent"
         :labels="stepLabels"
         class="wizard-app__stepper"
       />

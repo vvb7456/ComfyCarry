@@ -49,6 +49,15 @@ class DavProxyMiddleware:
         if not (path == self.prefix or path.startswith(self.prefix + "/")):
             return self.app(environ, start_response)
 
+        from ..config import is_colab_runtime
+        if is_colab_runtime():
+            body = b"Companion WebDAV is disabled in Colab runtime"
+            start_response(
+                "403 Forbidden",
+                [("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(body)))],
+            )
+            return [body]
+
         return self._proxy(environ, start_response)
 
     def _build_target_path(self, path):

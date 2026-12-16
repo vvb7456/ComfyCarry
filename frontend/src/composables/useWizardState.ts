@@ -62,6 +62,7 @@ const supportsAcceleratedAttention = computed(() =>
   && prebuiltInfo.value?.sa2 !== false,
 )
 const prebuiltInfo = ref<PrebuiltInfo | null>(null)
+const isColab = computed(() => prebuiltInfo.value?.runtime === 'colab')
 const detectedImageType = ref<DetectedImageType>('prebuilt')
 const pluginData = ref<PluginInfo[]>([])
 const envVars = ref<SetupStateEnvVars>({})
@@ -184,14 +185,20 @@ export function useWizardState() {
     if (state.public_tunnel_subdomain) config.public_tunnel_subdomain = state.public_tunnel_subdomain
     if (state.tunnel_mode) config.tunnel_mode = state.tunnel_mode as WizardConfig['tunnel_mode']
     if (state.civitai_token) config.civitai_token = state.civitai_token
-    if (state.rclone_config_method && state.rclone_config_method !== 'skip') {
-      // 导入链路透传: 'base64' 来自导入 JSON / 设置页导入, wizard 自身只产生 'manual'
-      config.rclone_config_method = state.rclone_config_method as WizardConfig['rclone_config_method']
-      config._rclone_display_method = state.rclone_config_method
+    if (!isColab.value) {
+      if (state.rclone_config_method && state.rclone_config_method !== 'skip') {
+        // 导入链路透传: 'base64' 来自导入 JSON / 设置页导入, wizard 自身只产生 'manual'
+        config.rclone_config_method = state.rclone_config_method as WizardConfig['rclone_config_method']
+        config._rclone_display_method = state.rclone_config_method
+      }
+      if (state.wizard_remotes) config.wizard_remotes = state.wizard_remotes
+      if (state.wizard_sync_rules) config.wizard_sync_rules = state.wizard_sync_rules
+      if (state._imported_sync_rules) {
+        config._imported_sync_rules = true
+        config._imported_sync_rules_count = state._imported_sync_rules_count || 0
+      }
     }
     if (state.plugins) config.plugins = state.plugins
-    if (state.wizard_remotes) config.wizard_remotes = state.wizard_remotes
-    if (state.wizard_sync_rules) config.wizard_sync_rules = state.wizard_sync_rules
     if (state.attention !== undefined) {
       config.attention = supportsAcceleratedAttention.value ? state.attention : 'default'
     }
@@ -200,10 +207,6 @@ export function useWizardState() {
     if (state.ssh_keys) config.ssh_keys = state.ssh_keys
     if (state.agent_config) {
       config.agent_config = normalizeImportedAgentConfig(state.agent_config)
-    }
-    if (state._imported_sync_rules) {
-      config._imported_sync_rules = true
-      config._imported_sync_rules_count = state._imported_sync_rules_count || 0
     }
   }
 
@@ -214,6 +217,11 @@ export function useWizardState() {
 
     if (currentStep.value === 0 && importedConfig.value) {
       currentStep.value = TOTAL_STEPS - 1
+      return true
+    }
+
+    if (currentStep.value === 2 && isColab.value) {
+      currentStep.value = 5
       return true
     }
 
@@ -243,6 +251,10 @@ export function useWizardState() {
 
     // Skip step 4 when going back from step 5 without any remote (mirror of nextStep)
     if (currentStep.value === 5) {
+      if (isColab.value) {
+        currentStep.value = 2
+        return true
+      }
       if (config.wizard_remotes.length === 0
         && (config.rclone_config_method === 'skip' || !config.rclone_config_method)) {
         currentStep.value = 3
@@ -285,6 +297,11 @@ export function useWizardState() {
         'tunnel_mode', 'public_tunnel_subdomain', 'cf_api_token', 'cf_domain', 'cf_subdomain',
         'cf_custom_services', 'cf_suffix_overrides', 'cf_protocol',
       ] as const) delete copy[key]
+    }
+    if (isColab.value) {
+      delete copy.rclone_config_base64
+      delete copy.sync_rules
+      delete copy.sync_settings
     }
 
     // Store raw import data — will be applied to backend at deploy time
@@ -403,6 +420,7 @@ export function useWizardState() {
 
     // Computed
     isUnsupported,
+    isColab,
     supportsAcceleratedAttention,
     totalSteps,
 

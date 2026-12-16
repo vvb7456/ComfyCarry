@@ -1,4 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import { useAppStore } from '@/stores/app'
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -55,6 +56,12 @@ const router = createRouter({
       component: () => import('@/pages/SettingsPage.vue'),
     },
   ],
+})
+
+router.beforeEach((to) => {
+  if (to.name === 'sync' && useAppStore().isColab) {
+    return { name: 'dashboard' }
+  }
 })
 
 export default router

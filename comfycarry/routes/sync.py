@@ -19,7 +19,7 @@ from ..config import (
     SYNC_RULE_DIRECTIONS, SYNC_RULE_METHODS, SYNC_RULE_TRIGGERS,
     REMOTE_ROOT_DIR_KEY, normalize_remote_root_dir,
     resolve_workspace_path, normalize_file_path, WORKSPACE_ROOT,
-    _RCLONE_TOKEN_RE,
+    _RCLONE_TOKEN_RE, is_colab_runtime,
 )
 from ..services.sync_engine import (
     _load_sync_rules, _save_sync_rules, _parse_rclone_conf,
@@ -30,6 +30,12 @@ from ..services.sync_engine import (
 )
 
 bp = Blueprint("sync", __name__)
+
+
+@bp.before_request
+def _block_in_colab():
+    if is_colab_runtime():
+        return _err("disabled_in_colab", 403)
 
 # rclone remote 名 / 类型 / 配置键的合法字符集 (_RCLONE_TOKEN_RE, config.py)。
 # 校验的意义不只是转义 —— list 参数下 "--config=x" 这种 key 仍会被 rclone

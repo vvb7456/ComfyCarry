@@ -174,30 +174,32 @@ def build_export_config_dict(*, include_timestamp: bool = True) -> dict:
     except Exception:
         pass
 
-    rclone_conf = Path.home() / ".config" / "rclone" / "rclone.conf"
-    if rclone_conf.exists():
-        try:
-            config["rclone_config_base64"] = _b64.b64encode(
-                rclone_conf.read_bytes()
-            ).decode("ascii")
-        except Exception:
-            pass
+    if not cfg.is_colab_runtime():
+        rclone_conf = Path.home() / ".config" / "rclone" / "rclone.conf"
+        if rclone_conf.exists():
+            try:
+                config["rclone_config_base64"] = _b64.b64encode(
+                    rclone_conf.read_bytes()
+                ).decode("ascii")
+            except Exception:
+                pass
 
     extra_plugins, disabled_default_plugins = scan_installed_plugins()
     config["extra_plugins"] = extra_plugins
     config["disabled_default_plugins"] = disabled_default_plugins
 
-    if SYNC_RULES_FILE.exists():
-        try:
-            config["sync_rules"] = json.loads(SYNC_RULES_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+    if not cfg.is_colab_runtime():
+        if SYNC_RULES_FILE.exists():
+            try:
+                config["sync_rules"] = json.loads(SYNC_RULES_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                pass
 
-    if SYNC_SETTINGS_FILE.exists():
-        try:
-            config["sync_settings"] = json.loads(SYNC_SETTINGS_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        if SYNC_SETTINGS_FILE.exists():
+            try:
+                config["sync_settings"] = json.loads(SYNC_SETTINGS_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                pass
 
     config["comfyui_args"] = _get_config("comfyui_args", "")
 
@@ -307,6 +309,11 @@ def api_settings_import_config():
         data = {key: value for key, value in data.items() if key not in {
             "tunnel_mode", "public_tunnel_subdomain", "cf_api_token", "cf_domain",
             "cf_subdomain", "cf_custom_services", "cf_suffix_overrides", "cf_protocol",
+        }}
+
+    if cfg.is_colab_runtime():
+        data = {key: value for key, value in data.items() if key not in {
+            "rclone_config_base64", "sync_rules", "sync_settings",
         }}
 
     applied = []

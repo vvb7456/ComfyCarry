@@ -11,7 +11,7 @@ from ..config import (
     _RCLONE_TOKEN_RE,
     normalize_remote_root_dir,
     _load_setup_state, _save_setup_state,
-    get_config,
+    get_config, is_colab_runtime,
 )
 from ..services.deploy_engine import (
     start_deploy, get_deploy_thread, get_deploy_log_slice,
@@ -116,6 +116,14 @@ def _apply_deploy_plan(state, data):
     mirror_names = {r.get("name") for r in mirror if isinstance(r, dict)}
     state["wizard_remotes"] = deepcopy(wizard_draft.mirror_names([n for n in mirror_names if n]))
 
+    if is_colab_runtime():
+        state["rclone_config_method"] = "skip"
+        state["rclone_config_value"] = ""
+        state["wizard_remotes"] = []
+        state["wizard_sync_rules"] = []
+        state.pop("_imported_sync_rules", None)
+        state.pop("_imported_sync_rules_count", None)
+
 
 def _persist_agent_config(data):
     agent_cfg = data.get("agent_config")
@@ -142,6 +150,8 @@ def _draft_safe() -> list[dict]:
 
 @bp.route("/api/setup/remotes", methods=["POST"])
 def api_setup_wizard_remote():
+    if is_colab_runtime():
+        return _err("disabled_in_colab", 403)
     data = request.get_json(force=True) or {}
     name = (data.get("name") or "").strip()
     rtype = (data.get("type") or "").strip()
@@ -212,6 +222,8 @@ def api_setup_wizard_remote():
 
 @bp.route("/api/setup/remotes/<name>", methods=["DELETE"])
 def api_setup_wizard_remote_delete(name: str):
+    if is_colab_runtime():
+        return _err("disabled_in_colab", 403)
     name = (name or "").strip()
     if not name:
         return _err("name_type_required", 400)

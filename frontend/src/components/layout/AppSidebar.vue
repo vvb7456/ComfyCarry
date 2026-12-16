@@ -56,7 +56,7 @@ interface NavGroup {
   items: NavItem[]
 }
 
-const navGroups: NavGroup[] = [
+const navGroups = computed<NavGroup[]>(() => [
   {
     key: 'workspace',
     titleKey: 'nav.group_workspace',
@@ -79,7 +79,7 @@ const navGroups: NavGroup[] = [
     key: 'network',
     titleKey: 'nav.group_network',
     items: [
-      { page: 'sync',   service: 'sync',   labelKey: 'nav.sync' },
+      ...(!app.isColab ? [{ page: 'sync', service: 'sync', labelKey: 'nav.sync' }] : []),
       { page: 'tunnel', service: 'tunnel', labelKey: 'nav.tunnel' },
       { page: 'ssh',    service: 'ssh',    label: 'SSH' },
     ],
@@ -91,7 +91,7 @@ const navGroups: NavGroup[] = [
       { page: 'settings', icon: 'settings', labelKey: 'nav.settings' },
     ],
   },
-]
+])
 
 const currentPage = computed(() => route.name as string)
 

@@ -86,12 +86,14 @@ def _get_build_version() -> dict[str, str]:
 
 
 def get_version():
+    from ..config import is_colab_runtime
     from ..services.managed_tunnel import is_managed
     from ..services.cloud_backup import short_gpu_name
 
     version_info: dict = _get_build_version()
     version_info["managed"] = is_managed()
     version_info["gpu_name"] = short_gpu_name()
+    version_info["runtime"] = "colab" if is_colab_runtime() else "docker"
     return version_info
 
 
@@ -540,23 +542,25 @@ def api_overview():
 
     result["comfyui"] = comfyui
 
-    sync_status = {
-        "worker_running": sync_engine.is_worker_running(),
-        "rules_count": 0,
-        "last_log_lines": [],
-    }
-    try:
-        rules = sync_engine._load_sync_rules()
-        sync_status["rules_count"] = len(rules)
-        sync_status["active_rules"] = len([r for r in rules if r.get("enabled", True)])
-        sync_status["watch_rules"] = len([r for r in rules
-                                          if r.get("trigger") == "watch" and r.get("enabled", True)])
-    except Exception:
-        pass
-    log_buf = sync_engine.get_sync_log_buffer()
-    if log_buf:
-        sync_status["last_log_lines"] = list(log_buf)[-5:]
-    result["sync"] = sync_status
+    from ..config import is_colab_runtime
+    if not is_colab_runtime():
+        sync_status = {
+            "worker_running": sync_engine.is_worker_running(),
+            "rules_count": 0,
+            "last_log_lines": [],
+        }
+        try:
+            rules = sync_engine._load_sync_rules()
+            sync_status["rules_count"] = len(rules)
+            sync_status["active_rules"] = len([r for r in rules if r.get("enabled", True)])
+            sync_status["watch_rules"] = len([r for r in rules
+                                              if r.get("trigger") == "watch" and r.get("enabled", True)])
+        except Exception:
+            pass
+        log_buf = sync_engine.get_sync_log_buffer()
+        if log_buf:
+            sync_status["last_log_lines"] = list(log_buf)[-5:]
+        result["sync"] = sync_status
 
     tunnel_info = {"running": False, "urls": {}}
     try:
@@ -646,12 +650,14 @@ def api_activity():
         pass
     result["downloads"] = downloads
 
-    sync_status = {"worker_running": sync_engine.is_worker_running()}
-    log_buf = sync_engine.get_sync_log_buffer()
-    if log_buf:
-        sync_status["last_log_lines"] = list(log_buf)[-5:]
-    else:
-        sync_status["last_log_lines"] = []
-    result["sync"] = sync_status
+    from ..config import is_colab_runtime
+    if not is_colab_runtime():
+        sync_status = {"worker_running": sync_engine.is_worker_running()}
+        log_buf = sync_engine.get_sync_log_buffer()
+        if log_buf:
+            sync_status["last_log_lines"] = list(log_buf)[-5:]
+        else:
+            sync_status["last_log_lines"] = []
+        result["sync"] = sync_status
 
     return jsonify(result)
