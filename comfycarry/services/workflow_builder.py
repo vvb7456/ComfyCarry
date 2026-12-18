@@ -2624,7 +2624,6 @@ H3_FPS = 24
 H3_DURATION_RANGE = (4, 15)      # 整数秒
 H3_FRAME_GRID = 17               # length = 17k+5
 H3_FRAME_GRID_OFFSET = 5
-H3_MAX_PIXELS = 768 * 1344
 H3_TURBO_LORAS = {
     "minimax_h3": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
     "minimax_h3_ref": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
@@ -2744,7 +2743,7 @@ def build_minimax_h3_workflow(params: dict, variant: str = "i2v") -> dict:
 
     特征: CFG-distilled → 无 negative、无 cfg、无 CLIPTextEncode 节点。
     length 满足 17k+5 (k≥0); 官方默认 fps=24, sampler=res_multistep, scheduler=simple,
-    steps=20, denoise=1.0, 分辨率 1344×768, MAX_PIXELS=1032192, divisor=32。
+    steps=20, denoise=1.0, 分辨率 1344×768, divisor=32。
 
     params 关键字段:
         unet             (str, 必填)     — UNet 文件名 (models/diffusion_models/)

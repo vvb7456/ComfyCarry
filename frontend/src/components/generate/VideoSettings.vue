@@ -28,33 +28,45 @@ const video = computed(() => state.value.video!)
 const vd = computed(() => config.value.videoDefaults!)
 
 const resLimits = computed(() => getResolutionLimits(config.value))
-const pixelBudget = computed(() => resLimits.value.maxPixels ?? 921600)
 
 /** 哨兵值 — 与图像页 state.resolution 的 'custom' 同构 */
 const RES_FIT = 'ref'
 const RES_CUSTOM = 'custom'
 
-/* ── 整除吸附: 取最近 divisor 倍数 (14B%16 / 5B%32) ── */
-function snap(v: number, d: number): number {
-  return Math.max(d, Math.round(v / d) * d)
+function snapSide(v: number, d: number, min = resLimits.value.min, max = resLimits.value.max): number {
+  const lo = Math.ceil(min / d) * d
+  const hi = Math.floor(max / d) * d
+  return Math.min(hi, Math.max(lo, Math.round(v / d) * d))
 }
 
-/**
- * 「贴合起始画面」的尺寸推导。
- *   1. 连续解: w/h = refRatio, w×h ≤ budget, 最大化面积 → h = sqrt(budget/refRatio)
- *   2. 各自整除吸附到最近 divisor 倍数
- *   3. 吸附后若超预算: 从较大边减一个 divisor 直到 ≤ 预算 (硬约束, 否则提交校验会拒)
- * 无法做到零裁切 —— 吸附残差约 1~2%, 但相对固定档位的 16%/60% 不是一个量级。
- */
-function deriveFitSize(refW: number, refH: number, budget: number, d: number): { w: number; h: number } {
+function deriveFitSize(
+  refW: number,
+  refH: number,
+  opts: { divisor: number; min: number; max: number; fitShortEdge?: number; fitPixels?: number },
+): { w: number; h: number } {
+  const { divisor: d, min, max, fitShortEdge, fitPixels } = opts
+  if (fitShortEdge) {
+    if (refW >= refH) {
+      return {
+        w: snapSide(Math.round((fitShortEdge * refW) / refH), d, min, max),
+        h: snapSide(fitShortEdge, d, min, max),
+      }
+    }
+    return {
+      w: snapSide(fitShortEdge, d, min, max),
+      h: snapSide(Math.round((fitShortEdge * refH) / refW), d, min, max),
+    }
+  }
+  const budget = fitPixels ?? 921600
   const ratio = refW / refH
   const hCont = Math.sqrt(budget / ratio)
-  let w = snap(ratio * hCont, d)
-  let h = snap(hCont, d)
+  let w = snapSide(ratio * hCont, d, min, max)
+  let h = snapSide(hCont, d, min, max)
   let guard = 0
-  while (w * h > budget && guard++ < 64) {
-    if (w >= h) w -= d
-    else h -= d
+  while (w * h > budget && (w > min || h > min) && guard++ < 64) {
+    if (w >= h && w - d >= min) w -= d
+    else if (h - d >= min) h -= d
+    else break
   }
   return { w, h }
 }
@@ -63,21 +75,24 @@ const hasRef = computed(() => props.refWidth > 0 && props.refHeight > 0)
 
 const fitSize = computed(() => {
   if (!hasRef.value) return null
-  return deriveFitSize(props.refWidth, props.refHeight, pixelBudget.value, vd.value.divisor)
+  return deriveFitSize(props.refWidth, props.refHeight, {
+    divisor: vd.value.divisor,
+    min: resLimits.value.min,
+    max: resLimits.value.max,
+    fitShortEdge: vd.value.fitShortEdge,
+    fitPixels: vd.value.fitPixels,
+  })
 })
 
-type Orient = 'landscape' | 'portrait' | 'square'
-
 const presetEntries = computed(() => {
-  const out: { value: string; label: string; width: number; height: number }[] = []
+  const out: { value: string; label: string; hint: string; width: number; height: number }[] = []
   const presets = vd.value.presets
-  for (const tier of Object.keys(presets)) {
-    for (const orient of ['landscape', 'portrait', 'square'] as Orient[]) {
-      const p = presets[tier]?.[orient]
-      if (!p) continue
+  for (const tier of Object.values(presets)) {
+    for (const [ratio, p] of Object.entries(tier)) {
       out.push({
         value: `${p.width}x${p.height}`,
         label: t('generate.video.res_preset', { w: p.width, h: p.height }),
+        hint: ratio,
         width: p.width,
         height: p.height,
       })
@@ -87,14 +102,14 @@ const presetEntries = computed(() => {
 })
 
 const resolutionOptions = computed(() => {
-  const opts: { value: string; label: string }[] = []
+  const opts: { value: string; label: string; hint?: string }[] = []
   if (video.value.refImage) {
     opts.push({
       value: RES_FIT,
       label: t('generate.video.res_fit_option', { w: fitSize.value?.w ?? video.value.width, h: fitSize.value?.h ?? video.value.height }),
     })
   }
-  for (const e of presetEntries.value) opts.push({ value: e.value, label: e.label })
+  for (const e of presetEntries.value) opts.push({ value: e.value, label: e.label, hint: e.hint })
   opts.push({ value: RES_CUSTOM, label: t('generate.basic.custom') })
   return opts
 })
@@ -136,18 +151,10 @@ watch(
 )
 
 function onCustomWidth(raw: number) {
-  const d = vd.value.divisor
-  let w = snap(raw, d)
-  const maxW = Math.floor(pixelBudget.value / video.value.height / d) * d
-  if (w > maxW) w = maxW
-  video.value.width = w
+  video.value.width = snapSide(raw, vd.value.divisor)
 }
 function onCustomHeight(raw: number) {
-  const d = vd.value.divisor
-  let h = snap(raw, d)
-  const maxH = Math.floor(pixelBudget.value / video.value.width / d) * d
-  if (h > maxH) h = maxH
-  video.value.height = h
+  video.value.height = snapSide(raw, vd.value.divisor)
 }
 
 const fps = computed(() => vd.value.fps)

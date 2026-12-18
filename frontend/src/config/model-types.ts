@@ -84,24 +84,16 @@ export interface ModelTypeConfig {
   /** 双 UNet (Wan 2.2 14B): true 时 AdvancedSettings 显示 high/low 两个 UNet 下拉, submit 带 unetHigh/unetLow。
    *  与 dualClip (两种 slot) 不同: 双 UNet 是同类型两件, 走配对折叠, 不沿用双 CLIP 模式。 */
   dualUnet?: boolean
-  /** 视频默认参数 (仅 mediaType:'video'): 帧率/时长上限/整除约束/shift/档位预设/速度开关。
-   *  档位 = 推荐值 (训练分布内画质最稳); 合法性 = 整除约束 (W/H 须能被 divisor 整除)。
-   *  presets 表达 480p/720p 两档 × 横/竖/方 三向; 图生视频默认跟随起始画面比例推导。 */
+  /** 视频默认参数 (仅 mediaType:'video'): 帧率/时长上限/整除约束/shift/档位预设/速度开关。 */
   videoDefaults?: {
     fps: number
     /** 时长上限 (秒); 帧长公式 frames = fps × duration + 1, 步进 0.5s */
     maxDurationS: number
-    /** 宽高整除约束 (14B=16 / 5B=32) */
+    /** 宽高整除约束 (14B=16 / 5B=32 / H3=32) */
     divisor: number
     /** ModelSamplingSD3 shift (14B=5.0 / 5B=8.0); H3 (FL2V) 无 shift 不设 */
     shift?: number
-    presets: {
-      [tier: string]: {
-        landscape: { width: number; height: number }
-        portrait: { width: number; height: number }
-        square: { width: number; height: number }
-      }
-    }
+    presets: Record<string, Record<string, { width: number; height: number }>>
     /** 速度开关 (仅 14B): true 时 UI 显示快速/标准 SegmentedControl; 5B 不设 = 无开关 */
     speedToggle?: boolean
     /** 时长滑块下限 (秒); 缺省 1 (H3 = 4) */
@@ -112,8 +104,10 @@ export interface ModelTypeConfig {
     frameGrid?: number
     /** 帧长对齐网格偏移 (H3 = 5, 即 17k+5); 仅 frameGrid 存在时有意义 */
     frameGridOffset?: number
-    /** 像素预算 (W×H); 缺省 921600 (Wan 720p) */
-    maxPixels?: number
+    /** 跟随起始画面时的目标短边 (H3 = 768); 优先于 fitPixels */
+    fitShortEdge?: number
+    /** 跟随起始画面时的目标像素面积 (Wan = 921600); 仅用于 RES_FIT 推导 */
+    fitPixels?: number
   }
   /** 条目内可切换的视频模式 (单条目双模式, 如 5B 的 t2v/i2v); 14B t2v/i2v 为独立条目不设此字段 */
   videoModes?: ('t2v' | 'i2v' | 'ref')[]
@@ -704,19 +698,26 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
     videoDefaults: {
       fps: 16,
       maxDurationS: 7,  // 帧长 frames = 16×7+1 = 113
-      divisor: 16,  // W/H 整除约束 (14B)
-      shift: 5.0,  // ModelSamplingSD3
-      speedToggle: true,  // 速度开关: 快速(默认 4步/cfg1.0, 挂 lightning LoRA 对) / 标准(20步/cfg3.5)
+      divisor: 16,
+      shift: 5.0,
+      speedToggle: true,
+      fitPixels: 921600,
       presets: {
         '480p': {
-          landscape: { width: 832, height: 480 },
-          portrait: { width: 480, height: 832 },
-          square: { width: 640, height: 640 },
+          '16:9': { width: 832, height: 480 },
+          '9:16': { width: 480, height: 832 },
+          '4:3': { width: 640, height: 480 },
+          '3:4': { width: 480, height: 640 },
+          '1:1': { width: 640, height: 640 },
+          '21:9': { width: 1120, height: 480 },
         },
         '720p': {
-          landscape: { width: 1280, height: 720 },
-          portrait: { width: 720, height: 1280 },
-          square: { width: 960, height: 960 },
+          '16:9': { width: 1280, height: 720 },
+          '9:16': { width: 720, height: 1280 },
+          '4:3': { width: 960, height: 720 },
+          '3:4': { width: 720, height: 960 },
+          '1:1': { width: 960, height: 960 },
+          '21:9': { width: 1680, height: 720 },
         },
       },
     },
@@ -748,19 +749,26 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
     videoModes: ['t2v', 'i2v'],
     videoDefaults: {
       fps: 24,
-      maxDurationS: 5,  // frames = 24×5+1 = 121; 模板默认 length=121
-      divisor: 32,  // W/H 整除约束 (5B)
-      shift: 8.0,  // ModelSamplingSD3
+      maxDurationS: 5,  // frames = 24×5+1 = 121
+      divisor: 32,
+      shift: 8.0,
+      fitPixels: 921600,
       presets: {
         '480p': {
-          landscape: { width: 832, height: 448 },
-          portrait: { width: 448, height: 832 },
-          square: { width: 640, height: 640 },
+          '16:9': { width: 832, height: 448 },
+          '9:16': { width: 448, height: 832 },
+          '4:3': { width: 640, height: 480 },
+          '3:4': { width: 480, height: 640 },
+          '1:1': { width: 640, height: 640 },
+          '21:9': { width: 1024, height: 448 },
         },
         '720p': {
-          landscape: { width: 1280, height: 704 },
-          portrait: { width: 704, height: 1280 },
-          square: { width: 960, height: 960 },
+          '16:9': { width: 1280, height: 704 },
+          '9:16': { width: 704, height: 1280 },
+          '4:3': { width: 960, height: 704 },
+          '3:4': { width: 704, height: 960 },
+          '1:1': { width: 960, height: 960 },
+          '21:9': { width: 1664, height: 704 },
         },
       },
     },
@@ -793,19 +801,23 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
     modeModels: { t2v: ['minimax_h3'], i2v: ['minimax_h3'], ref: ['minimax_h3_ref'] },
     videoDefaults: {
       fps: 24,
-      maxDurationS: 15,  // 整数秒 4-15
-      durationMin: 4,  // 最短 4 秒
-      durationStep: 1,  // 整数秒步进 (H3 无 0.5s)
+      maxDurationS: 15,
+      durationMin: 4,
+      durationStep: 1,  // H3 时长为整数秒，无 0.5s 步进
       divisor: 32,
-      // 帧长须落在 17k+5 网格 (FL2V latent 约束); 无 shift/speedToggle
+      // 帧长须落在 17k+5 网格 (FL2V latent 约束)
       frameGrid: 17,
       frameGridOffset: 5,
-      maxPixels: 1032192,  // 预算 ≈ 1344×768
+      fitShortEdge: 768,
       presets: {
         '768p': {
-          landscape: { width: 1344, height: 768 },
-          portrait: { width: 768, height: 1344 },
-          square: { width: 768, height: 768 },
+          '16:9': { width: 1344, height: 768 },
+          '9:16': { width: 768, height: 1344 },
+          '4:3': { width: 1024, height: 768 },
+          '3:4': { width: 768, height: 1024 },
+          '1:1': { width: 768, height: 768 },
+          '21:9': { width: 1792, height: 768 },
+          '9:21': { width: 768, height: 1792 },
         },
       },
     },
@@ -986,19 +998,14 @@ export interface ResolutionLimits {
   min: number
   max: number
   step: number
-  maxPixels?: number
 }
-
-const DEFAULT_VIDEO_MAX_PIXELS = 921600
 
 export function getResolutionLimits(config?: ModelTypeConfig | null): ResolutionLimits {
   if (config?.mediaType === 'video' && config.videoDefaults) {
-    const vd = config.videoDefaults
     return {
-      min: vd.divisor,
-      max: 4096,
-      step: vd.divisor,
-      maxPixels: vd.maxPixels ?? DEFAULT_VIDEO_MAX_PIXELS,
+      min: 64,
+      max: config.maxResolution ?? 4096,
+      step: config.videoDefaults.divisor,
     }
   }
   return {

@@ -344,7 +344,7 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
   applyHiResFields(args, state, updated)
   applyUpscaleFields(args, state, updated)
   applyFaceDetailerFields(args, state, updated)
-  applyRefsAndVideoFields(args, state, updated)
+  applyRefsAndVideoFields(args, gen, state, updated)
 
   return {
     ok: true,
@@ -707,7 +707,12 @@ function applyFaceDetailerFields(args: Record<string, unknown>, state: ModelStat
   updated.push('face_detailer')
 }
 
-function applyRefsAndVideoFields(args: Record<string, unknown>, state: ModelState, updated: string[]): void {
+function applyRefsAndVideoFields(
+  args: Record<string, unknown>,
+  gen: GenerateStore,
+  state: ModelState,
+  updated: string[],
+): void {
   const resolution = asString(args.resolution)
   if (Array.isArray(args.refs)) {
     const refs: RefItem[] = []
@@ -750,13 +755,16 @@ function applyRefsAndVideoFields(args: Record<string, unknown>, state: ModelStat
       state.video.height = Number(match[2])
     }
   }
-  if (asNumber(video.width) !== undefined) {
-    state.video.width = Math.round(asNumber(video.width)!)
-    if (videoRes === undefined && resolution === undefined) state.video.resolution = 'custom'
+  const vw = asNumber(video.width)
+  const vh = asNumber(video.height)
+  if (vw !== undefined) {
+    state.video.width = Math.round(vw)
   }
-  if (asNumber(video.height) !== undefined) {
-    state.video.height = Math.round(asNumber(video.height)!)
-    if (videoRes === undefined && resolution === undefined) state.video.resolution = 'custom'
+  if (vh !== undefined) {
+    state.video.height = Math.round(vh)
+  }
+  if (videoRes === undefined && resolution === undefined && (vw !== undefined || vh !== undefined)) {
+    state.video.resolution = matchResolutionPreset(gen.currentConfig, state.video.width, state.video.height, true)
   }
   if (Array.isArray(video.refs)) {
     const refs: RefItem[] = []

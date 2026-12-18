@@ -904,7 +904,6 @@
     "invalid_resolution": "Resolution width and height must be positive integers",
     "resolution_not_multiple": "Resolution must be a multiple of {mod} (current {width}×{height})",
     "resolution_out_of_range": "Resolution must be between {min} and {max} (current {width}×{height})",
-    "resolution_too_large": "Video resolution exceeds 720p budget ({width}×{height} > 1280×720), please lower the resolution",
     "invalid_duration": "Duration must be a number",
     "duration_not_positive": "Duration must be greater than 0 seconds",
     "duration_too_long": "Duration limit is {max} seconds (current {current} seconds)",

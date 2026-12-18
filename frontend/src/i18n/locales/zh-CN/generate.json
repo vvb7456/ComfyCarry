@@ -904,7 +904,6 @@
     "invalid_resolution": "分辨率宽高需为正整数",
     "resolution_not_multiple": "分辨率需为 {mod} 的倍数（当前 {width}×{height}）",
     "resolution_out_of_range": "分辨率需在 {min}–{max} 之间（当前 {width}×{height}）",
-    "resolution_too_large": "视频分辨率超出 720p 预算（{width}×{height} > 1280×720），请降低分辨率",
     "invalid_duration": "时长需为数字",
     "duration_not_positive": "时长需大于 0 秒",
     "duration_too_long": "时长上限 {max} 秒（当前 {current} 秒）",

@@ -188,15 +188,16 @@ export interface RestoreResult {
 }
 
 /** 视频架构的默认视频态: 从 config.videoDefaults 推导。
- *  durationS 默认 5; width/height 取默认档 landscape (优先 720p, 缺失时回退到第一个档位, 如 H3 的 768p);
+ *  durationS 默认 5; width/height 取默认档 16:9 (优先 720p, 缺失时回退到第一个档位, 如 H3 的 768p);
  *  refImage 空。resolution 默认指向那一档预设本身 (自洽: 下拉选中项与 width/height 一致);
  *  用户选择起始画面后切到 'ref' (贴合项)。 */
 export function createDefaultVideoState(config: ModelTypeConfig): VideoState {
   const vd = config.videoDefaults
   const presets = vd?.presets
-  const p720 = presets?.['720p'] ?? Object.values(presets ?? {})[0]
-  const w = p720?.landscape?.width ?? 1280
-  const h = p720?.landscape?.height ?? 720
+  const defaultTier = presets?.['720p'] ?? Object.values(presets ?? {})[0]
+  const firstPreset = defaultTier?.['16:9'] ?? Object.values(defaultTier ?? {})[0]
+  const w = firstPreset?.width ?? 1280
+  const h = firstPreset?.height ?? 720
   return {
     refImage: '',
     lastImage: '',

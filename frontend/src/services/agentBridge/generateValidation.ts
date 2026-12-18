@@ -89,15 +89,6 @@ export function validateGenerateSetParams(
     }
     return null
   }
-  let pixelBudgetError: string | null = null
-  if (resLimits.maxPixels && (reqW !== undefined || reqH !== undefined)) {
-    const curState = modelType ? gen.modelStates[modelType] : gen.currentState
-    const effW = reqW !== undefined ? Math.round(reqW) : (curState?.video?.width ?? 0)
-    const effH = reqH !== undefined ? Math.round(reqH) : (curState?.video?.height ?? 0)
-    if (effW > 0 && effH > 0 && effW * effH > resLimits.maxPixels) {
-      pixelBudgetError = `Requested video dimensions ${effW}x${effH} (${effW * effH} px) exceed max pixel budget ${resLimits.maxPixels} for ${targetConfig?.key ?? 'video model'}.`
-    }
-  }
 
   return (
     validateEnum('sampler', rawSampler, allowedSamplers) ||
@@ -120,7 +111,6 @@ export function validateGenerateSetParams(
     ) : null) ||
     checkDim('width', reqW) ||
     checkDim('height', reqH) ||
-    pixelBudgetError ||
     (rawFormat !== undefined && !VALID_IMAGE_FORMATS.has(rawFormat.toLowerCase())
       ? `Invalid format "${rawFormat}". Available: png, jpeg, webp, tiff, bmp`
       : null)

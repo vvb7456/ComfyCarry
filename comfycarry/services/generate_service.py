@@ -27,7 +27,6 @@ from ..services.workflow_builder import (
     H3_FPS,
     H3_FRAME_GRID,
     H3_FRAME_GRID_OFFSET,
-    H3_MAX_PIXELS,
     H3_TURBO_LORAS,
     _lora_basename,
     h3_align_length,
@@ -77,7 +76,6 @@ def _validate_resolution(
     mod: int,
     min_side: int | None = None,
     max_side: int | None = None,
-    max_pixels: int | None = None,
 ) -> dict | None:
     width = _parse_int_field(data, "width", default_w)
     if width is None:
@@ -98,11 +96,6 @@ def _validate_resolution(
         return {
             "error_key": "generate.err.resolution_not_multiple",
             "error_params": {"mod": mod, "width": width, "height": height},
-        }
-    if max_pixels is not None and width * height > max_pixels:
-        return {
-            "error_key": "generate.err.resolution_too_large",
-            "error_params": {"width": width, "height": height},
         }
     data["width"] = width
     data["height"] = height
@@ -127,7 +120,7 @@ def _validate_h3_common(data: dict, opts: dict) -> tuple[dict | None, int]:
 
     校验并归一化 (顺序与 P1 minimax_h3 分支逐字一致):
       - unet / clip / vae / audio_vae 必填 + 文件列表校验
-      - 分辨率: %32 整除, W×H ≤ H3_MAX_PIXELS
+      - 分辨率: 64–4096, %32 整除
       - 时长: 整数秒钳 [4,15], length = h3_align_length(duration×24) 写回
       - batch_size=1; pop cfg/negative_prompt/speed
     起始画面 / refs 校验不在本函数 (由各分支单独处理)。
@@ -163,9 +156,8 @@ def _validate_h3_common(data: dict, opts: dict) -> tuple[dict | None, int]:
             }, 400
         data[key] = fname
 
-    # ── 分辨率: %32 整除; W×H ≤ H3_MAX_PIXELS ──
     if err := _validate_resolution(
-        data, default_w=1344, default_h=768, mod=32, max_pixels=H3_MAX_PIXELS,
+        data, default_w=1344, default_h=768, mod=32, min_side=64, max_side=4096,
     ):
         return err, 400
 
@@ -560,7 +552,8 @@ def submit_generation(data: dict) -> tuple[dict, int]:
                 default_w=640 if is_14b else 1280,
                 default_h=640 if is_14b else 704,
                 mod=16 if is_14b else 32,
-                max_pixels=921600,
+                min_side=64,
+                max_side=4096,
             ):
                 return err, 400
 
