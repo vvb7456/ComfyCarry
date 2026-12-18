@@ -86,7 +86,7 @@ Run `gen_preprocess_image` (`POST /api/generate/preprocess`) for `pose`, `canny`
 
 ### Four-Step Agent Execution Loop
 
-1. **Stage input media**: Copy an `output` or `attachment` asset into `{ComfyUI}/input/` with `gen_media`, or inspect existing files via `gen_media` `list` on `source="input"`.
+1. **Stage input media**: Copy an `output`, `temp`, or `attachment` image, video, or audio file into `{ComfyUI}/input/` via `gen_media(action="copy_to_input")`, or inspect existing files via `gen_media` `list` on `source="input"`.
 2. **Preprocess control map**: Call `gen_preprocess_image` with `input_name` and `type` (`pose`, `canny`, `depth`, or `lineart`), then capture `output_filename`. Skip this step for `tile`, `i2i`, and `ref`.
 3. **Patch canvas state**: Call `ui_generate_set_params` with `i2i`, `refs`, or `control_nets` (`ui_generate_set_params` updates the live canvas without queuing a run):
 ```json

@@ -5,6 +5,7 @@ import { MODEL_DIRS } from "../../contracts.js";
 import { compactDownloadTaskPayload } from "../../task-runtime.js";
 import {
   findOfficialModelVersion,
+  findOfficialModelVersionsBySha256,
   searchOfficialModels,
 } from "../official-models.js";
 import { formatFlaskError, toolError, toolOk } from "../result.js";
@@ -836,12 +837,31 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
         if (rawFilename) body.custom_filename = rawFilename;
         if (params.dir_keys) body.dir_keys = params.dir_keys;
       } else if (inferredSource === "whitelist") {
+        const shaCandidates = params.sha256 ? findOfficialModelVersionsBySha256(params.sha256) : [];
         const officialHit = findOfficialModelVersion({
           sha256: params.sha256,
           url: params.url,
           filename: rawFilename,
           target_path: rawTargetPath,
+          strict: true,
         });
+        if (params.sha256 && !officialHit && !params.url && shaCandidates.length > 1) {
+          return toolError(
+            {
+              status: 409,
+              error_code: "ambiguous_sha256",
+              error: `SHA256 '${params.sha256}' matches multiple official catalog files`,
+              hint: "Pass filename or target_path to select the target file.",
+              extra: {
+                candidates: shaCandidates.map((m) => ({
+                  filename: m.version.filename,
+                  target_path: m.version.target_path,
+                })),
+              },
+            },
+            maxOutputChars
+          );
+        }
         const resolvedUrl = (params.url || officialHit?.version.url || "").trim();
         if (params.sha256 && !resolvedUrl) {
           return toolError(

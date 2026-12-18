@@ -76,11 +76,28 @@ export function findOfficialModelVersionById(
   return null;
 }
 
+export function findOfficialModelVersionsBySha256(
+  sha256: string
+): Array<{ entry: OfficialModelEntry; version: OfficialModelVersion }> {
+  const targetSha = (sha256 || "").trim().toLowerCase();
+  if (!targetSha) return [];
+  const matches: Array<{ entry: OfficialModelEntry; version: OfficialModelVersion }> = [];
+  for (const entry of loadOfficialModels()) {
+    for (const version of entry.versions) {
+      if ((version.sha256 || "").trim().toLowerCase() === targetSha) {
+        matches.push({ entry, version });
+      }
+    }
+  }
+  return matches;
+}
+
 export function findOfficialModelVersion(query: {
   sha256?: string;
   url?: string;
   filename?: string;
   target_path?: string;
+  strict?: boolean;
 }): { entry: OfficialModelEntry; version: OfficialModelVersion } | null {
   const targetSha = (query.sha256 || "").trim().toLowerCase();
   const targetUrl = (query.url || "").trim();
@@ -88,19 +105,16 @@ export function findOfficialModelVersion(query: {
   const targetPath = (query.target_path || "").trim();
   if (!targetSha && !targetUrl) return null;
 
-  const all = loadOfficialModels();
   if (targetSha) {
-    const shaMatches: Array<{ entry: OfficialModelEntry; version: OfficialModelVersion }> = [];
-    for (const entry of all) {
-      for (const version of entry.versions) {
-        if ((version.sha256 || "").trim().toLowerCase() === targetSha) {
-          shaMatches.push({ entry, version });
-        }
-      }
-    }
+    const shaMatches = findOfficialModelVersionsBySha256(targetSha);
     if (shaMatches.length > 0) {
       if (targetPath) {
-        const exactPath = shaMatches.find((m) => m.version.target_path === targetPath);
+        const exactPath = shaMatches.find(
+          (m) =>
+            m.version.target_path === targetPath ||
+            m.version.filename === targetPath ||
+            targetPath.endsWith("/" + m.version.filename)
+        );
         if (exactPath) return exactPath;
       }
       if (targetFile) {
@@ -111,11 +125,14 @@ export function findOfficialModelVersion(query: {
         const exactUrl = shaMatches.find((m) => (m.version.url || "").trim() === targetUrl);
         if (exactUrl) return exactUrl;
       }
+      if (query.strict && shaMatches.length > 1) {
+        return null;
+      }
       return shaMatches[0]!;
     }
   }
   if (targetUrl) {
-    for (const entry of all) {
+    for (const entry of loadOfficialModels()) {
       for (const version of entry.versions) {
         if ((version.url || "").trim() === targetUrl) {
           return { entry, version };

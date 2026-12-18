@@ -75,7 +75,7 @@ FLUX.1 ControlNets operate in latent space (`ControlNetApplyAdvanced` receives `
 
 - **Multi-LoRA weight discipline**: FLUX.1 attention saturates quickly when multiple LoRAs stack; clamp individual LoRA strengths to `0.4–0.7` in multi-LoRA combinations to prevent grid noise and color clipping.
 - **Native ComfyUI (`8188`) specialist workflows**:
-  - **Fill Dev inpaint/outpaint**: Wire `LoadImage` + `LoadImageMask` (or `LoadImage` mask output) → optional `ImagePadForOutpainting` → `VAEEncodeForInpaint` → `flux1-fill-dev.safetensors` or `flux.1-fill-dev-OneReward-transformer_fp8.safetensors` for seam-free region reconstruction.
+  - **Fill Dev inpaint/outpaint**: Wire `LoadImage` + `LoadImageMask` (or `LoadImage` mask output) → optional `ImagePadForOutpaint` → `VAEEncodeForInpaint` → `flux1-fill-dev.safetensors` or `flux.1-fill-dev-OneReward-transformer_fp8.safetensors` for seam-free region reconstruction.
   - **Redux style remix**: Wire `CLIPVisionLoader` (`sigclip_vision_patch14_384.safetensors`) + `LoadImage` → `CLIPVisionEncode`, and `StyleModelLoader` (`flux1-redux-dev.safetensors`) → `StyleModelApply` into positive conditioning to transfer visual style without prose style descriptions.
   - **ByteDance USO subject/style decoupling**: Apply `ModelPatchLoader` (`uso-flux1-projector-v1.safetensors`) + `LoraLoader` (`uso-flux1-dit-lora-v1.safetensors`) alongside SigCLIP features (`sigclip_vision_patch14_384.safetensors`).
   - **Canny / Depth / Removal / PiD**: Run `flux1-canny-dev.safetensors` for dedicated Canny DiT generation, `flux1-depth-dev-lora.safetensors` or `removal_timestep_alpha-2-1740.safetensors` on Dev, and `pid_flux1_1024_to_4096_4step_bf16.safetensors` for 4-step 1K-to-4K diffusion upscaling.

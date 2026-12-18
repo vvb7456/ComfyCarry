@@ -75,7 +75,7 @@ export async function buildGenerateStateSummary(
     scheduler: state.scheduler,
     seed_mode: state.seedMode,
     seed_value: state.seedValue,
-    batch: state.batch,
+    batch: modelCfg?.batchLocked || modelCfg?.mediaType === 'video' ? 1 : state.batch,
     prefix: state.prefix,
     format: state.format,
     run_mode: state.runMode,

@@ -27,6 +27,7 @@ from ..services.comfyui_bridge import get_bridge
 from ..services.prompt_expander import get_expander
 from ..services.generate_service import submit_generation
 from ..services import generate_state_store
+from ..services.video_thumb import probe_video_file
 from ..services.workflow_builder import (
     build_sdxl_workflow,
     build_anima_workflow,
@@ -650,6 +651,11 @@ def api_generate_upload_image():
     return jsonify(result)
 
 
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"}
+
+
 @bp.route("/api/generate/copy-output-image", methods=["POST"])
 def api_generate_copy_output_image():
     import shutil
@@ -671,18 +677,36 @@ def api_generate_copy_output_image():
         return _err("invalid_file")
     if not source.is_file():
         return _err("file_not_found", 404, name=filename)
-    try:
-        with Image.open(source) as image:
-            if image.format not in ("PNG", "JPEG", "WEBP", "BMP") or getattr(image, "is_animated", False):
-                return _err("invalid_file")
-            width, height = image.size
-            extension = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "BMP": ".bmp"}[image.format]
-    except (UnidentifiedImageError, OSError):
-        return _err("invalid_file")
+    ext = source.suffix.lower()
+    width = None
+    height = None
+    if ext in VIDEO_EXTENSIONS:
+        info = probe_video_file(source)
+        if not info or not info.get("video_codec"):
+            return _err("invalid_file")
+        width = info.get("width")
+        height = info.get("height")
+        extension = ext
+    elif ext in AUDIO_EXTENSIONS:
+        if source.stat().st_size <= 0:
+            return _err("invalid_file")
+        extension = ext
+    else:
+        try:
+            with Image.open(source) as image:
+                if image.format not in ("PNG", "JPEG", "WEBP", "BMP") or getattr(image, "is_animated", False):
+                    return _err("invalid_file")
+                width, height = image.size
+                extension = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "BMP": ".bmp"}[image.format]
+        except (UnidentifiedImageError, OSError):
+            return _err("invalid_file")
     target = Path(COMFYUI_DIR) / "input" / f"comfycarry_input_{uuid.uuid4().hex}{extension}"
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
-    return jsonify({"filename": target.name, "width": width, "height": height})
+    return jsonify({
+        "filename": target.name,
+        **({"width": width, "height": height} if width and height else {}),
+    })
 
 
 @bp.route("/api/generate/preprocess", methods=["POST"])
@@ -698,6 +722,7 @@ def api_generate_preprocess():
 
     返回: {"prompt_id": "...", "output_filename": "preprocess_pose_xxx.png"}
     """
+    from pathlib import Path
     import uuid as _uuid
     import json as _json
 
@@ -717,6 +742,7 @@ def api_generate_preprocess():
         if not os.path.isfile(src_path):
             return _err("file_not_found", 404, name=input_name)
         src_name = input_name
+        local_src = src_path
     elif "file" in request.files:
         file = request.files["file"]
         if not file or not file.filename:
@@ -738,6 +764,7 @@ def api_generate_preprocess():
         src_name = f"comfycarry_src_{pp_type}_{uid}{ext}"
         dest = os.path.join(input_dir, src_name)
         file.save(dest)
+        local_src = dest
     else:
         return _err("no_image_or_input")
 
@@ -745,7 +772,9 @@ def api_generate_preprocess():
     params_str = request.form.get("params", "")
     if params_str:
         try:
-            extra_params = _json.loads(params_str)
+            parsed = _json.loads(params_str)
+            if isinstance(parsed, dict):
+                extra_params = parsed
         except _json.JSONDecodeError:
             pass
 
@@ -755,6 +784,23 @@ def api_generate_preprocess():
     os.makedirs(output_dir, exist_ok=True)
     output_name = f"preprocess_{pp_type}_{uid}"
     video = os.path.splitext(src_name)[1].lower() in VIDEO_EXTENSIONS
+    video_size = None
+    if video:
+        vinfo = probe_video_file(Path(local_src))
+        vw = vinfo.get("width") if vinfo else None
+        vh = vinfo.get("height") if vinfo else None
+        if isinstance(vw, int) and isinstance(vh, int) and vw > 0 and vh > 0:
+            try:
+                res_int = int(extra_params.get("resolution", 1024))
+            except (TypeError, ValueError):
+                res_int = 1024
+            eff_res = res_int if res_int >= 64 else 512
+            scale = eff_res / min(vw, vh)
+            if round(vw * scale) % 2 != 0 or round(vh * scale) % 2 != 0:
+                video_size = (
+                    max(2, round(vw * scale / 2) * 2),
+                    max(2, round(vh * scale / 2) * 2),
+                )
 
     try:
         prompt = build_preprocess_workflow({
@@ -762,6 +808,7 @@ def api_generate_preprocess():
             "image": src_name,
             "type": pp_type,
             "video": video,
+            **({"video_size": video_size} if video_size else {}),
             "save_prefix": output_name,
             "input_dir": output_dir,
         })
@@ -793,10 +840,6 @@ def api_generate_preprocess():
         "prompt_id": prompt_id,
         "output_filename": output_relpath,
     })
-
-
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
-VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov"}
 
 @bp.route("/api/generate/input-images")
 def api_generate_input_images():

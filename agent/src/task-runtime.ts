@@ -1091,16 +1091,22 @@ export class TaskRuntime {
       const resp = await this.flask
         .requestJson<Record<string, unknown>>("GET", "/api/downloads/snapshot", { signal })
         .catch(() => null);
-      const tasks = Array.isArray(resp?.data?.tasks)
-        ? (resp!.data!.tasks as Array<Record<string, unknown>>)
-        : [];
+      if (!resp || !resp.ok || !Array.isArray(resp.data?.tasks)) {
+        return {
+          terminal: false,
+          status: "running",
+          summary: "Waiting for download status sync",
+          live: { state: "unreachable" },
+        };
+      }
+      const tasks = resp.data!.tasks as Array<Record<string, unknown>>;
       const hit = tasks.find((t) => String(t.id ?? t.download_id ?? "") === targetId);
       if (!hit) {
         return {
-          terminal: true,
-          status: "done",
-          summary: `Download ${targetId} left active queue (completed or cleared)`,
-          result: { download_id: targetId, found: false },
+          terminal: false,
+          status: "running",
+          summary: "Waiting for download queue sync",
+          live: { state: "missing" },
         };
       }
       const st = String(hit.status || "");
@@ -1348,22 +1354,36 @@ export class TaskRuntime {
 
             // For ComfyUI prompt tasks, if neither in queue nor in history for 3 consecutive checks (~9s),
             // it was interrupted or ComfyUI restarted cleanly.
+            const liveState = (probe.live as Record<string, unknown> | undefined)?.state;
             if (
-              (task.kind === "generation" || task.kind === "interrogate" || task.kind === "preprocess") &&
-              (probe.live as Record<string, unknown> | undefined)?.state === "missing"
+              (task.kind === "generation" ||
+                task.kind === "interrogate" ||
+                task.kind === "preprocess" ||
+                task.kind === "download") &&
+              liveState === "missing"
             ) {
               const misses = (this.missingCounts.get(task.id) ?? 0) + 1;
               this.missingCounts.set(task.id, misses);
               if (misses >= 3) {
-                this.completeTask(
-                  task,
-                  "error",
-                  `ComfyUI ${task.kind} ${task.target_id} vanished from queue with no history output (interrupted or ComfyUI restarted)`,
-                  { prompt_id: task.target_id, missing: true },
-                  true
-                );
+                if (task.kind === "download") {
+                  this.completeTask(
+                    task,
+                    "done",
+                    `Download ${task.target_id} left active queue (completed or cleared)`,
+                    { download_id: task.target_id, found: false },
+                    true
+                  );
+                } else {
+                  this.completeTask(
+                    task,
+                    "error",
+                    `ComfyUI ${task.kind} ${task.target_id} vanished from queue with no history output (interrupted or ComfyUI restarted)`,
+                    { prompt_id: task.target_id, missing: true },
+                    true
+                  );
+                }
               }
-            } else {
+            } else if (liveState !== "unreachable") {
               this.missingCounts.delete(task.id);
             }
 

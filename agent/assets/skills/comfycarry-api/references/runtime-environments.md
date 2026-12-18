@@ -54,7 +54,7 @@ Identify the active environment via `sys_inspect` (`GET /api/version`, `GET /api
 | `$WORKSPACE_ROOT/.comfycarry-jupyter/` | Colab isolated JupyterLab and IPython configuration (`JUPYTER_NO_CONFIG=1`) preventing Colab host kernel extension conflicts. |
 | `/opt/.comfycarry-prebuilt` | JSON build manifest recording `"runtime"` (`"docker"` or `"colab"`) and `"plugins_preinstalled"` (plus `"torch"`, `"cuda_toolkit"`, and `"sa2_archs"` on Docker images). |
 | `$WORKSPACE_ROOT/*.log` | `dashboard.log`, `comfy.log`, `jupyter.log`, `tunnel.log`, `sync.log`, `sshd.log`, `agent.log`, `setup.log`, `deploy.log`, `colab-install.log`, and Managed Cloud `management-agent.log` / `usage-collector.log`. |
-| `$WORKSPACE_ROOT/.dashboard_env`, `~/.config/rclone/rclone.conf`, `$WORKSPACE_ROOT/ComfyCarry/.civitai_config.json` | **Forbidden secret files** (Dashboard password/API key/tunnel & Agent keys, `rclone` OAuth tokens, CivitAI token) — never read or print. |
+| `$WORKSPACE_ROOT/.dashboard_env`, `~/.config/rclone/rclone.conf`, `$WORKSPACE_ROOT/ComfyCarry/.civitai_config.json` | Persistent JSON state for Dashboard settings/`api_key`/tunnel & Agent config, `rclone` remote configuration, and CivitAI download token. |
 
 ## 4. Environment-Specific Networking & Storage Pitfalls
 

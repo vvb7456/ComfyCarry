@@ -2918,6 +2918,12 @@ def build_preprocess_workflow(params: dict) -> dict:
         raise ValueError(f"Unsupported preprocessor type: {pp_type}")
 
     if params.get("video"):
+        video_size = params.get("video_size")
+        if video_size:
+            ew = max(2, (int(video_size[0]) // 2) * 2)
+            eh = max(2, (int(video_size[1]) // 2) * 2)
+            # libx264 (yuv420p) 要求宽高均为偶数，避免等比缩放产生奇数边崩溃。
+            processed = b.add_image_scale(processed, ew, eh, method="bilinear")
         # 沿用源帧率保存，控制视频的动作时间与原片一致。
         result = b.add_create_video(processed, fps=(load_img, 2))
         b.add_save_video(result, prefix=save_prefix)

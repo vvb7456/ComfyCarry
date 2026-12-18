@@ -27,11 +27,11 @@ Native `comfy-core` end-to-end music architecture generating **48 kHz stereo** v
 - **AIO template (external checkpoint)**: `audio_ace_step_1_5_checkpoint.json`.
 - **Node chain & standalone ports**:
   1. **Loaders**: `UNETLoader` + **`DualCLIPLoader` with `type="ace"`** pairing `qwen_0.6b_ace15.safetensors` with either `qwen_1.7b_ace15.safetensors` or `qwen_4b_ace15.safetensors` + `VAELoader` (`ace_1.5_vae.safetensors`).
-  2. **Conditioning (`TextEncodeAceStepAudio1.5`)**: Never pack `[genre: pop, 120bpm]` into a single prompt string. Populate dedicated ports:
+  2. **Conditioning (`TextEncodeAceStepAudio1.5`, 15 required inputs)**: Wire `clip` from `DualCLIPLoader` (`type="ace"`) and never pack `[genre: pop, 120bpm]` into a single prompt string:
      - `tags`: comma-separated English descriptors for genre, instruments, mood, and vocals, such as `pop, synthwave, energetic, female vocals`
      - `lyrics`: structured lyrics using `[verse]`, `[chorus]`, `[bridge]`, `[outro]` section markers, or `[instrumental]` / empty for instrumentals
      - Musical metadata ports: `seed`, `bpm`, `duration`, `timesignature`, `language`, `keyscale`
-     - Advanced ports: `generate_audio_codes` (enables LLM audio-code planning for song-level structural coherence) and `cfg_scale`
+     - Audio-code & LLM sampling ports: `generate_audio_codes`, `cfg_scale`, `temperature` (default `0.85`), `top_p` (`0.9`), `top_k` (`0`), and `min_p` (`0.0`)
   3. **Latent, sampling & 48 kHz decode**:
      - `EmptyAceStep1.5LatentAudio` matched to `duration`
      - `ModelSamplingAuraFlow` with `shift=3` + `ConditioningZeroOut` for negative conditioning + `KSampler`:

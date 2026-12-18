@@ -543,7 +543,12 @@ function applyResolutionAndSamplingFields(
   }
 
   const batch = asNumber(args.batch ?? args.batch_size)
-  if (batch !== undefined) { state.batch = Math.max(1, Math.round(batch)); updated.push('batch') }
+  if (batch !== undefined) {
+    state.batch = gen.currentConfig?.batchLocked || gen.currentConfig?.mediaType === 'video'
+      ? 1
+      : Math.min(16, Math.max(1, Math.round(batch)))
+    updated.push('batch')
+  }
   const prefix = asString(args.prefix) ?? asString(args.save_prefix)
   if (prefix !== undefined) { state.prefix = prefix; updated.push('prefix') }
   const format = asString(args.format) ?? asString(args.output_format)

@@ -45,11 +45,10 @@ Load on demand via `read_skill("sync-backups-and-companion", "<path>")`:
 ## Agent Mode Routing
 
 - **Native mode**: No write tools exist for `/api/sync/*` or `/api/settings/import-config`; inspect state via `sys_inspect(sections=["ops"], ops_sections=["sync", "settings"])` and `sys_logs(service="sync")`, and open UI pages via `ui_navigate(route="sync", tab="sync")`, `ui_navigate(route="sync", tab="clients")`, or `ui_navigate(route="settings")`.
-- **Bash mode**: Call `http://127.0.0.1:5000/api/...`, adding `-H "X-API-Key: $COMFYCARRY_API_KEY"` when `$COMFYCARRY_API_KEY` is present in the environment; if unset and an endpoint returns HTTP `401`, guide the user via `ui_navigate`.
+- **Bash mode**: Call `http://127.0.0.1:${MANAGER_PORT:-5000}/api/...`, reading `"api_key"` from JSON `${WORKSPACE_ROOT:-/workspace}/.dashboard_env` for `-H "X-API-Key: <api_key>"`.
 
 ## Key Guardrails
 
-- **Never read or print secret credential files**: Never read, inspect, or output `.dashboard_env`, `~/.config/rclone/rclone.conf`, or `.civitai_config.json`.
 - **Prefer `method: "copy"` over `method: "sync"`**: Combining `direction: "push"` with `method: "sync"` deletes remote files absent locally—an empty local `models/` wipes the remote backup.
 - **Restart ComfyUI after plugin or arg imports**: When `POST /api/settings/import-config` returns `comfyui_restart_needed: true` or `plugins_installing > 0`, wait for background installs to finish before running `sys_comfy_control(action="restart")`.
 - **Point Desktop Companion to port `5000`, never `8188`**: Enter the ComfyCarry Dashboard URL on port `5000` or its panel tunnel domain in `ComfyCarry.exe`, never native ComfyUI (`8188`).

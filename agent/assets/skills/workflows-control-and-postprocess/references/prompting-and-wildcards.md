@@ -68,7 +68,7 @@ Choose between Danbooru tag extraction and visual inspection based on the target
 
 ### Official WD14 Tagger Whitelist (`{ComfyUI}/custom_nodes/ComfyUI-WD14-Tagger/models/`)
 
-Each WD14 model requires **both** its `.onnx` weights and matching `.csv` label table (`GET /api/generate/tagger-models` verifies paired installation):
+Each WD14 model requires **both** its `.onnx` weights and matching `.csv` label table (`GET /api/generate/tagger-models` verifies paired installation; both `.csv` files share the same SHA-256, so pass `filename` with `sha256` in `download_submit`):
 
 | Model ID | Whitelist Filenames | Size | Notes |
 | :--- | :--- | :--- | :--- |

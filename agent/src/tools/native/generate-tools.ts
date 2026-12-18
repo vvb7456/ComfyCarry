@@ -1073,7 +1073,7 @@ export function createGenerateNativeTools(ctx: NativeToolContext): ToolDefinitio
                 : "Required WD14 Tagger model weights are not installed",
               hint: anyDownloading
                 ? "Wait for the active download to finish, then retry gen_interrogate_image."
-                : "Download a WD14 Tagger model pair (.onnx and .csv) via download_submit(sha256=..., target_path=...) first, then retry gen_interrogate_image.",
+                : "Download a WD14 Tagger model pair (.onnx and .csv) via download_submit(sha256=..., filename=...) first, then retry gen_interrogate_image.",
               extra: { options: missingOptions },
             },
             maxOutputChars
