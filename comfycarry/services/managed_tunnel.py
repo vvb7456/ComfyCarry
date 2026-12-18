@@ -7,7 +7,7 @@ from uuid import UUID
 
 from ..config import get_config, set_config
 
-_ENV = ("PROVISIONING_INSTANCE_ID", "PROVISIONING_TOKEN", "MANAGEMENT_API_URL",
+_ENV = ("PROVISIONING_INSTANCE_ID", "MANAGED_BACKUP_TOKEN", "MANAGEMENT_API_URL",
         "MANAGED_TUNNEL_TOKEN", "MANAGED_TUNNEL_URLS")
 _KEY = "_managed_provisioning"
 

@@ -1,36 +1,127 @@
 #!/bin/bash
 # ==============================================================================
-# ComfyUI Docker 入口脚本 (v3.1)
+# ComfyUI Docker 入口脚本 (v4.1)
 #
-# 最小化入口 — SSH + 环境持久化 + bootstrap.sh + 保活
-# 应用逻辑由 bootstrap.sh 接管 (托管开通用 COMFYCARRY_BUNDLE_DIR 包内脚本,
-# 自托管从 GitHub 获取)
+# 最小化入口 — 托管代理后台退避引导与环境隔离 + SSH + bootstrap.sh + 保活
 # ==============================================================================
 
 export WORKSPACE_DIR="${WORKSPACE_DIR:-/workspace}"
 export COMFYUI_DIR="${COMFYUI_DIR:-$WORKSPACE_DIR/ComfyUI}"
 mkdir -p "$WORKSPACE_DIR"
 
-# ── 固定部署包 (托管开通): 先用包内当前独立脚本覆盖 /opt ──
-# 镜像里的 /opt 脚本属于构建时快照, 托管启动必须与本次校验过的包一致。
 COMFYCARRY_BUNDLE_DIR="${COMFYCARRY_BUNDLE_DIR:-}"
 if [ -n "$COMFYCARRY_BUNDLE_DIR" ]; then
     [ -d "$COMFYCARRY_BUNDLE_DIR" ] || { echo "托管部署包目录不存在" >&2; exit 1; }
-    for _pair in \
-        "comfycarry/services/management_agent.py:/opt/comfycarry-management-agent.py" \
-        "comfycarry/services/management_agent.py:/opt/management_agent.py" \
-        "comfycarry/services/usage_collector.py:/opt/comfycarry-usage-collector.py" \
-        "comfycarry/services/system_monitor.py:/opt/system_monitor.py"; do
-        _src="${COMFYCARRY_BUNDLE_DIR}/${_pair%%:*}"
-        _dst="${_pair##*:}"
-        if [ -f "$_src" ]; then
-            install -m 0644 "$_src" "$_dst" || exit 1
-        else
-            echo "托管部署包缺少 $_src" >> "$WORKSPACE_DIR/setup.log"
-            exit 1
-        fi
-    done
+    if [ -f "$COMFYCARRY_BUNDLE_DIR/comfycarry/services/system_monitor.py" ]; then
+        install -m 0644 "$COMFYCARRY_BUNDLE_DIR/comfycarry/services/system_monitor.py" /opt/system_monitor.py || exit 1
+    fi
 fi
+
+# ── 托管平台独立守护进程引导 (先隔离凭证并拉起后台退避守护循环, 随后立刻擦除引导环境变量) ──
+AGENT_STATE_DIR="${AGENT_STATE_DIR:-/var/lib/comfycarry-agent}"
+AGENT_RUNTIME_DIR="${AGENT_RUNTIME_DIR:-/run/comfycarry-agent}"
+AGENT_BIN="$AGENT_STATE_DIR/bin/comfycarry-agent"
+
+_bootstrap_managed_agent() {
+    local instance_id="${PROVISIONING_INSTANCE_ID:-}"
+    local api_url="${MANAGEMENT_API_URL:-}"
+    local boot_token="${AGENT_BOOTSTRAP_TOKEN:-}"
+    local base_url="${AGENT_BINARY_BASE_URL:-${api_url%/}/api/v1/agent/binary}"
+    if [ -z "$instance_id" ] || [ -z "$api_url" ]; then
+        return 0
+    fi
+    if [ -z "$boot_token" ] && [ ! -f "$AGENT_STATE_DIR/identity.key" ]; then
+        return 0
+    fi
+
+    local arch=""
+    local expected_sha=""
+    case "$(uname -m)" in
+        x86_64|amd64)
+            arch="amd64"
+            expected_sha="${AGENT_BINARY_SHA256_AMD64:-}"
+            ;;
+        aarch64|arm64)
+            arch="arm64"
+            expected_sha="${AGENT_BINARY_SHA256_ARM64:-}"
+            ;;
+        *)
+            echo "不支持的代理架构: $(uname -m)" >> "$WORKSPACE_DIR/setup.log"
+            return 0
+            ;;
+    esac
+
+    (umask 077 && mkdir -p "$AGENT_STATE_DIR/bin" "$AGENT_RUNTIME_DIR")
+    if [ -n "$boot_token" ] && [ ! -f "$AGENT_STATE_DIR/identity.key" ]; then
+        (umask 077 && printf '%s\n' "$boot_token" > "$AGENT_RUNTIME_DIR/.bootstrap_token")
+    else
+        rm -f "$AGENT_RUNTIME_DIR/.bootstrap_token"
+    fi
+
+    local bin_url="${base_url%/}/${arch}"
+    if [ -n "$expected_sha" ]; then
+        bin_url="${bin_url}?sha=${expected_sha}"
+    fi
+
+    (
+        unset AGENT_BOOTSTRAP_TOKEN AGENT_BINARY_BASE_URL AGENT_BINARY_SHA256_AMD64 AGENT_BINARY_SHA256_ARM64 \
+              MANAGED_BACKUP_TOKEN MANAGEMENT_API_KEY MANAGED_TUNNEL_TOKEN
+
+        _ensure_agent_binary() {
+            if [ -x "$AGENT_BIN" ]; then
+                if [ -z "$expected_sha" ]; then
+                    return 0
+                fi
+                local current_sha
+                current_sha="$(sha256sum "$AGENT_BIN" 2>/dev/null | awk '{print $1}')"
+                if [ "$current_sha" = "$expected_sha" ]; then
+                    return 0
+                fi
+            fi
+
+            local tmp_bin="$AGENT_STATE_DIR/bin/.comfycarry-agent.tmp"
+            local delay=2
+            while true; do
+                rm -f "$tmp_bin"
+                if wget -q --timeout=15 --tries=1 -O "$tmp_bin" "$bin_url" 2>> "$WORKSPACE_DIR/setup.log"; then
+                    if [ -n "$expected_sha" ]; then
+                        local dl_sha
+                        dl_sha="$(sha256sum "$tmp_bin" 2>/dev/null | awk '{print $1}')"
+                        if [ "$dl_sha" != "$expected_sha" ]; then
+                            echo "托管代理二进制摘要校验不匹配，${delay}s 后重试" >> "$WORKSPACE_DIR/setup.log"
+                            rm -f "$tmp_bin"
+                            sleep "$delay"
+                            delay=$(( delay < 30 ? delay * 2 : 30 ))
+                            continue
+                        fi
+                    fi
+                    if install -m 0700 "$tmp_bin" "$AGENT_BIN"; then
+                        rm -f "$tmp_bin"
+                        return 0
+                    fi
+                fi
+                rm -f "$tmp_bin"
+                if [ -x "$AGENT_BIN" ] && [ -z "$expected_sha" ]; then
+                    return 0
+                fi
+                sleep "$delay"
+                delay=$(( delay < 30 ? delay * 2 : 30 ))
+            done
+        }
+
+        _ensure_agent_binary
+        while true; do
+            "$AGENT_BIN" run >> "$AGENT_STATE_DIR/agent.log" 2>&1
+            _rc=$?
+            [ "$_rc" -eq 0 ] && break
+            sleep 3
+        done
+    ) &
+}
+
+_bootstrap_managed_agent
+unset AGENT_BOOTSTRAP_TOKEN AGENT_BINARY_BASE_URL AGENT_BINARY_SHA256_AMD64 AGENT_BINARY_SHA256_ARM64
+unset -f _bootstrap_managed_agent
 
 # Vast.ai: SSH_PUBLIC_KEY / RunPod: PUBLIC_KEY
 SSH_KEY="${SSH_PUBLIC_KEY:-${PUBLIC_KEY:-}}"
@@ -44,31 +135,35 @@ fi
 
 mkdir -p /run/sshd
 [ ! -f /etc/ssh/ssh_host_rsa_key ] && ssh-keygen -A 2>/dev/null || true
-# 清除云平台注入的 SSH Banner (vast.ai / RunPod)
 : > /etc/banner 2>/dev/null || true
 /usr/sbin/sshd -E "$WORKSPACE_DIR/sshd.log" 2>/dev/null || true
 
-# ── 环境变量持久化 (SSH session 可见) ──
-env >> /etc/environment 2>/dev/null || true
+# ── 环境变量持久化 (仅保留非平台私密的用户变量供 SSH 会话使用) ──
+env | grep -Ev '^(AGENT_BOOTSTRAP_TOKEN|AGENT_BINARY_BASE_URL|AGENT_BINARY_SHA256_AMD64|AGENT_BINARY_SHA256_ARM64|MANAGED_BACKUP_TOKEN|MANAGEMENT_API_KEY|MANAGED_TUNNEL_TOKEN|PROVISIONING_TOKEN)=' >> /etc/environment 2>/dev/null || true
 
-AGENT=/opt/comfycarry-management-agent.py
 report_failure() {
     echo "启动失败: $1" >> "$WORKSPACE_DIR/setup.log"
-    python3 "$AGENT" event --stage FAILED --error-code "$1" --log-file "$WORKSPACE_DIR/setup.log" || true
+    mkdir -p "$AGENT_RUNTIME_DIR"
+    if [ -x "$AGENT_BIN" ]; then
+        "$AGENT_BIN" mark-stage --stage FAILED --error-code "$1" --log-file "$WORKSPACE_DIR/setup.log" || true
+    else
+        python3 - "$AGENT_RUNTIME_DIR/boot-status.json" "$1" "$WORKSPACE_DIR/setup.log" <<'PY' 2>/dev/null || true
+import json, os, sys
+from datetime import datetime, timezone
+path, code, log_file = sys.argv[1], sys.argv[2], sys.argv[3]
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump({"stage": "FAILED", "error_code": code, "log_file": log_file, "updated_at": datetime.now(timezone.utc).isoformat()}, f)
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+PY
+    fi
 }
-if python3 "$AGENT" enabled; then
-    python3 "$AGENT" event --stage ENV_INITIALIZING || true
-    pm2 start "$AGENT" --name management-agent --interpreter python3 \
-        --log "$WORKSPACE_DIR/management-agent.log" --merge-logs --restart-delay 5000 -- run
-    pm2 start /opt/comfycarry-usage-collector.py --name usage-collector --interpreter python3 \
-        --log "$WORKSPACE_DIR/usage-collector.log" --merge-logs --restart-delay 5000
-fi
 
 # ── Bootstrap (托管模式用包内脚本; 自托管可通过 -v 覆盖 /tmp/bootstrap.sh) ──
 BOOTSTRAP_ERROR=BOOTSTRAP_UNAVAILABLE
 BOOTSTRAP_SCRIPT=/tmp/bootstrap.sh
 if [ -n "$COMFYCARRY_BUNDLE_DIR" ]; then
-    # 托管开通必须使用同一校验包内的 bootstrap.sh, 不请求 GitHub main/latest。
     BOOTSTRAP_SCRIPT="$COMFYCARRY_BUNDLE_DIR/bootstrap.sh"
     if [ ! -s "$BOOTSTRAP_SCRIPT" ]; then
         report_failure "$BOOTSTRAP_ERROR"

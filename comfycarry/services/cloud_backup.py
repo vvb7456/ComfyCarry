@@ -460,9 +460,9 @@ def get_last_synced_hash() -> str | None:
 def _agent_credentials() -> tuple[str, str] | None:
     values = binding()
     if values:
-        return values["MANAGEMENT_API_URL"].rstrip("/"), values["PROVISIONING_TOKEN"]
+        return values["MANAGEMENT_API_URL"].rstrip("/"), values["MANAGED_BACKUP_TOKEN"]
     api_url = (os.environ.get("MANAGEMENT_API_URL") or "").strip().rstrip("/")
-    token = (os.environ.get("PROVISIONING_TOKEN") or "").strip()
+    token = (os.environ.get("MANAGED_BACKUP_TOKEN") or "").strip()
     if api_url and token:
         return api_url, token
     return None

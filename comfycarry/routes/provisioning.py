@@ -26,7 +26,7 @@ def _instance_id() -> str | None:
 def _reporting_env_complete() -> bool:
     return all(
         (os.environ.get(name) or "").strip()
-        for name in ("PROVISIONING_TOKEN", "MANAGEMENT_API_URL")
+        for name in ("MANAGED_BACKUP_TOKEN", "MANAGEMENT_API_URL")
     )
 
 

@@ -65,7 +65,7 @@ export function isManagedCloudEnvironment(envVars: NodeJS.ProcessEnv = process.e
   }
   return (
     Boolean(envVars.PROVISIONING_INSTANCE_ID?.trim()) &&
-    Boolean(envVars.PROVISIONING_TOKEN?.trim()) &&
+    Boolean(envVars.MANAGED_BACKUP_TOKEN?.trim()) &&
     Boolean(envVars.MANAGEMENT_API_URL?.trim())
   );
 }

@@ -24,7 +24,7 @@ Prefer `sys_inspect` and `sys_logs` first. Direct HTTP responses follow these sc
 | Top-Level Key | Presence | Payload Shape & Semantics |
 | :--- | :--- | :--- |
 | `system` | Always | Hardware stats (`cpu` with `percent`/`cores`/`freq`/`load`, `gpu` array, `memory`, `swap`, `disk`, `network`, `uptime`, `ts`). |
-| `services` | Always | `{"services": [{"name", "status", "pid", "uptime", "restarts", "cpu", "memory", "pm_id"?}, ...]}` — PM2 services (excludes `management-agent` and `usage-collector`) plus synthesized `agent` entry. |
+| `services` | Always | `{"services": [{"name", "status", "pid", "uptime", "restarts", "cpu", "memory", "pm_id"?}, ...]}` — user-facing PM2 services plus synthesized `agent` entry. |
 | `comfyui` | Always | `{"online", "version", "pytorch_version", "python_version", "queue_pending", "queue_running", "current_prompt_id", "progress", "port", "pm2_status"?, "pm2_uptime"?, "pm2_restarts"?, "executing", "exec_start_time"?}`. |
 | `sync` | `runtime != "colab"` | `{"worker_running", "rules_count", "active_rules"?, "watch_rules"?, "last_log_lines"}` — **omitted when `runtime == "colab"`**. |
 | `tunnel` | Always | `{"running", "urls", "configured", "cloudflared", "domain", "subdomain", "effective_status", "tunnel_mode", "status", "pm2_status"?, "public"?}`. |
@@ -34,7 +34,7 @@ Prefer `sys_inspect` and `sys_logs` first. Direct HTTP responses follow these sc
 
 - **`GET /api/activity`**: Lightweight poll returning `{"comfyui": {...}, "downloads": {...}, "sync"?: {...}}` (`sync` omitted on Colab).
 - **`GET /api/system/storage`**: Deduplicated `mounts` + `workspace` usage (`models_by_category`, `output_bytes`, `input_bytes`, `custom_nodes_bytes`, `scan_truncated`; `1.5 s` budget, `30 s` cache, `?refresh=1` forces rescan).
-- **Services & logs**: `POST /api/services/<name>/<start|stop|restart>` controls PM2 services such as `jupyter` and `comfy` (`management-agent` and `usage-collector` are rejected with HTTP `400`; prefer `POST /api/comfyui/restart` for `comfy`; **never pass `dashboard` or `agent`**—passing `agent` is not blocked by HTTP `400` and dispatches an Agent stop/restart that kills your active turn; on unmanaged instances, manage Cloudflare Tunnels via `POST /api/tunnel/{start,stop,restart}` rather than `/api/services/cf-tunnel/*` because blue-green tunnel switching renames the active PM2 daemon to `cf-tunnel-next`). `GET /api/logs/<name>?lines=100&before=<line>` and SSE `/stream` read `$WORKSPACE_ROOT/<name>.log`; tunnel logs use `$WORKSPACE_ROOT/tunnel.log` (`/api/tunnel/logs{/stream}`), alongside `/api/{jupyter,sync,ssh,agent}/logs{/stream}`.
+- **Services & logs**: `POST /api/services/<name>/<start|stop|restart>` controls PM2 services such as `jupyter` and `comfy` (internal platform daemons are rejected with HTTP `400`; prefer `POST /api/comfyui/restart` for `comfy`; **never pass `dashboard` or `agent`**—passing `agent` is not blocked by HTTP `400` and dispatches an Agent stop/restart that kills your active turn; on unmanaged instances, manage Cloudflare Tunnels via `POST /api/tunnel/{start,stop,restart}` rather than `/api/services/cf-tunnel/*` because blue-green tunnel switching renames the active PM2 daemon to `cf-tunnel-next`). `GET /api/logs/<name>?lines=100&before=<line>` and SSE `/stream` read `$WORKSPACE_ROOT/<name>.log`; tunnel logs use `$WORKSPACE_ROOT/tunnel.log` (`/api/tunnel/logs{/stream}`), alongside `/api/{jupyter,sync,ssh,agent}/logs{/stream}`.
 
 ## 3. ComfyUI Startup Parameters Contract
 
