@@ -17,20 +17,20 @@ if [ -n "$COMFYCARRY_BUNDLE_DIR" ]; then
     fi
 fi
 
-# ── 托管平台独立守护进程引导 (先隔离凭证并拉起后台退避守护循环, 随后立刻擦除引导环境变量) ──
-AGENT_STATE_DIR="${AGENT_STATE_DIR:-/var/lib/comfycarry-agent}"
-AGENT_RUNTIME_DIR="${AGENT_RUNTIME_DIR:-/run/comfycarry-agent}"
-AGENT_BIN="$AGENT_STATE_DIR/bin/comfycarry-agent"
+# ── 托管平台独立遥测守护进程引导 (先隔离凭证并拉起后台退避守护循环, 随后立刻擦除引导环境变量) ──
+TELEMETRY_STATE_DIR="${TELEMETRY_STATE_DIR:-/var/lib/comfycarry-telemetry}"
+TELEMETRY_RUNTIME_DIR="${TELEMETRY_RUNTIME_DIR:-/run/comfycarry-telemetry}"
+TELEMETRY_BIN="$TELEMETRY_STATE_DIR/bin/comfycarry-telemetry"
 
-_bootstrap_managed_agent() {
+_bootstrap_managed_telemetry() {
     local instance_id="${PROVISIONING_INSTANCE_ID:-}"
     local api_url="${MANAGEMENT_API_URL:-}"
-    local boot_token="${AGENT_BOOTSTRAP_TOKEN:-}"
-    local base_url="${AGENT_BINARY_BASE_URL:-${api_url%/}/api/v1/agent/binary}"
+    local boot_token="${TELEMETRY_BOOTSTRAP_TOKEN:-}"
+    local base_url="${TELEMETRY_BINARY_BASE_URL:-${api_url%/}/api/v1/telemetry/binary}"
     if [ -z "$instance_id" ] || [ -z "$api_url" ]; then
         return 0
     fi
-    if [ -z "$boot_token" ] && [ ! -f "$AGENT_STATE_DIR/identity.key" ]; then
+    if [ -z "$boot_token" ] && [ ! -f "$TELEMETRY_STATE_DIR/identity.key" ]; then
         return 0
     fi
 
@@ -39,23 +39,23 @@ _bootstrap_managed_agent() {
     case "$(uname -m)" in
         x86_64|amd64)
             arch="amd64"
-            expected_sha="${AGENT_BINARY_SHA256_AMD64:-}"
+            expected_sha="${TELEMETRY_BINARY_SHA256_AMD64:-}"
             ;;
         aarch64|arm64)
             arch="arm64"
-            expected_sha="${AGENT_BINARY_SHA256_ARM64:-}"
+            expected_sha="${TELEMETRY_BINARY_SHA256_ARM64:-}"
             ;;
         *)
-            echo "不支持的代理架构: $(uname -m)" >> "$WORKSPACE_DIR/setup.log"
+            echo "不支持的遥测守护架构: $(uname -m)" >> "$WORKSPACE_DIR/setup.log"
             return 0
             ;;
     esac
 
-    (umask 077 && mkdir -p "$AGENT_STATE_DIR/bin" "$AGENT_RUNTIME_DIR")
-    if [ -n "$boot_token" ] && [ ! -f "$AGENT_STATE_DIR/identity.key" ]; then
-        (umask 077 && printf '%s\n' "$boot_token" > "$AGENT_RUNTIME_DIR/.bootstrap_token")
+    (umask 077 && mkdir -p "$TELEMETRY_STATE_DIR/bin" "$TELEMETRY_RUNTIME_DIR")
+    if [ -n "$boot_token" ] && [ ! -f "$TELEMETRY_STATE_DIR/identity.key" ]; then
+        (umask 077 && printf '%s\n' "$boot_token" > "$TELEMETRY_RUNTIME_DIR/.bootstrap_token")
     else
-        rm -f "$AGENT_RUNTIME_DIR/.bootstrap_token"
+        rm -f "$TELEMETRY_RUNTIME_DIR/.bootstrap_token"
     fi
 
     local bin_url="${base_url%/}/${arch}"
@@ -64,22 +64,22 @@ _bootstrap_managed_agent() {
     fi
 
     (
-        unset AGENT_BOOTSTRAP_TOKEN AGENT_BINARY_BASE_URL AGENT_BINARY_SHA256_AMD64 AGENT_BINARY_SHA256_ARM64 \
+        unset TELEMETRY_BOOTSTRAP_TOKEN TELEMETRY_BINARY_BASE_URL TELEMETRY_BINARY_SHA256_AMD64 TELEMETRY_BINARY_SHA256_ARM64 \
               MANAGED_BACKUP_TOKEN MANAGEMENT_API_KEY MANAGED_TUNNEL_TOKEN
 
-        _ensure_agent_binary() {
-            if [ -x "$AGENT_BIN" ]; then
+        _ensure_telemetry_binary() {
+            if [ -x "$TELEMETRY_BIN" ]; then
                 if [ -z "$expected_sha" ]; then
                     return 0
                 fi
                 local current_sha
-                current_sha="$(sha256sum "$AGENT_BIN" 2>/dev/null | awk '{print $1}')"
+                current_sha="$(sha256sum "$TELEMETRY_BIN" 2>/dev/null | awk '{print $1}')"
                 if [ "$current_sha" = "$expected_sha" ]; then
                     return 0
                 fi
             fi
 
-            local tmp_bin="$AGENT_STATE_DIR/bin/.comfycarry-agent.tmp"
+            local tmp_bin="$TELEMETRY_STATE_DIR/bin/.comfycarry-telemetry.tmp"
             local delay=2
             while true; do
                 rm -f "$tmp_bin"
@@ -88,20 +88,20 @@ _bootstrap_managed_agent() {
                         local dl_sha
                         dl_sha="$(sha256sum "$tmp_bin" 2>/dev/null | awk '{print $1}')"
                         if [ "$dl_sha" != "$expected_sha" ]; then
-                            echo "托管代理二进制摘要校验不匹配，${delay}s 后重试" >> "$WORKSPACE_DIR/setup.log"
+                            echo "托管遥测守护二进制摘要校验不匹配，${delay}s 后重试" >> "$WORKSPACE_DIR/setup.log"
                             rm -f "$tmp_bin"
                             sleep "$delay"
                             delay=$(( delay < 30 ? delay * 2 : 30 ))
                             continue
                         fi
                     fi
-                    if install -m 0700 "$tmp_bin" "$AGENT_BIN"; then
+                    if install -m 0700 "$tmp_bin" "$TELEMETRY_BIN"; then
                         rm -f "$tmp_bin"
                         return 0
                     fi
                 fi
                 rm -f "$tmp_bin"
-                if [ -x "$AGENT_BIN" ] && [ -z "$expected_sha" ]; then
+                if [ -x "$TELEMETRY_BIN" ] && [ -z "$expected_sha" ]; then
                     return 0
                 fi
                 sleep "$delay"
@@ -109,9 +109,9 @@ _bootstrap_managed_agent() {
             done
         }
 
-        _ensure_agent_binary
+        _ensure_telemetry_binary
         while true; do
-            "$AGENT_BIN" run >> "$AGENT_STATE_DIR/agent.log" 2>&1
+            "$TELEMETRY_BIN" run >> "$TELEMETRY_STATE_DIR/telemetry.log" 2>&1
             _rc=$?
             [ "$_rc" -eq 0 ] && break
             sleep 3
@@ -119,9 +119,9 @@ _bootstrap_managed_agent() {
     ) &
 }
 
-_bootstrap_managed_agent
-unset AGENT_BOOTSTRAP_TOKEN AGENT_BINARY_BASE_URL AGENT_BINARY_SHA256_AMD64 AGENT_BINARY_SHA256_ARM64
-unset -f _bootstrap_managed_agent
+_bootstrap_managed_telemetry
+unset TELEMETRY_BOOTSTRAP_TOKEN TELEMETRY_BINARY_BASE_URL TELEMETRY_BINARY_SHA256_AMD64 TELEMETRY_BINARY_SHA256_ARM64
+unset -f _bootstrap_managed_telemetry
 
 # Vast.ai: SSH_PUBLIC_KEY / RunPod: PUBLIC_KEY
 SSH_KEY="${SSH_PUBLIC_KEY:-${PUBLIC_KEY:-}}"
@@ -139,15 +139,15 @@ mkdir -p /run/sshd
 /usr/sbin/sshd -E "$WORKSPACE_DIR/sshd.log" 2>/dev/null || true
 
 # ── 环境变量持久化 (仅保留非平台私密的用户变量供 SSH 会话使用) ──
-env | grep -Ev '^(AGENT_BOOTSTRAP_TOKEN|AGENT_BINARY_BASE_URL|AGENT_BINARY_SHA256_AMD64|AGENT_BINARY_SHA256_ARM64|MANAGED_BACKUP_TOKEN|MANAGEMENT_API_KEY|MANAGED_TUNNEL_TOKEN|PROVISIONING_TOKEN)=' >> /etc/environment 2>/dev/null || true
+env | grep -Ev '^(TELEMETRY_BOOTSTRAP_TOKEN|TELEMETRY_BINARY_BASE_URL|TELEMETRY_BINARY_SHA256_AMD64|TELEMETRY_BINARY_SHA256_ARM64|MANAGED_BACKUP_TOKEN|MANAGEMENT_API_KEY|MANAGED_TUNNEL_TOKEN|PROVISIONING_TOKEN)=' >> /etc/environment 2>/dev/null || true
 
 report_failure() {
     echo "启动失败: $1" >> "$WORKSPACE_DIR/setup.log"
-    mkdir -p "$AGENT_RUNTIME_DIR"
-    if [ -x "$AGENT_BIN" ]; then
-        "$AGENT_BIN" mark-stage --stage FAILED --error-code "$1" --log-file "$WORKSPACE_DIR/setup.log" || true
+    mkdir -p "$TELEMETRY_RUNTIME_DIR"
+    if [ -x "$TELEMETRY_BIN" ]; then
+        "$TELEMETRY_BIN" mark-stage --stage FAILED --error-code "$1" --log-file "$WORKSPACE_DIR/setup.log" || true
     else
-        python3 - "$AGENT_RUNTIME_DIR/boot-status.json" "$1" "$WORKSPACE_DIR/setup.log" <<'PY' 2>/dev/null || true
+        python3 - "$TELEMETRY_RUNTIME_DIR/boot-status.json" "$1" "$WORKSPACE_DIR/setup.log" <<'PY' 2>/dev/null || true
 import json, os, sys
 from datetime import datetime, timezone
 path, code, log_file = sys.argv[1], sys.argv[2], sys.argv[3]

@@ -271,7 +271,7 @@ def api_setup_deploy():
             if is_managed():
                 from ..services.cloud_backup import platform_request
                 threading.Thread(
-                    target=lambda: platform_request("POST", "/backups/recovery/dismiss"),
+                    target=lambda: platform_request("POST", "/config-backups/recovery/dismiss"),
                     daemon=True,
                 ).start()
         except Exception:

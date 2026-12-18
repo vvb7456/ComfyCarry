@@ -230,9 +230,9 @@ if [ "${COMFYCARRY_RUNTIME:-}" = "colab" ]; then
 fi
 
 # CF Tunnel (可选 — 必须在 Dashboard 启动前完成, 避免双重注册)
-_AGENT_BIN="${AGENT_STATE_DIR:-/var/lib/comfycarry-agent}/bin/comfycarry-agent"
-if [ -x "$_AGENT_BIN" ]; then
-    "$_AGENT_BIN" mark-stage --stage SERVICE_STARTING || true
+_TELEMETRY_BIN="${TELEMETRY_STATE_DIR:-/var/lib/comfycarry-telemetry}/bin/comfycarry-telemetry"
+if [ -x "$_TELEMETRY_BIN" ]; then
+    "$_TELEMETRY_BIN" mark-stage --stage SERVICE_STARTING || true
 fi
 _TUNNEL_DASHBOARD_URL=""
 if "$PYTHON_BIN" -c "import sys; sys.path.insert(0, sys.argv[1]); from comfycarry.services.managed_tunnel import is_managed; sys.exit(0 if is_managed() else 1)" "$DASHBOARD_DIR"; then

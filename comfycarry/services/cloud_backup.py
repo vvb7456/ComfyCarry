@@ -457,7 +457,7 @@ def get_last_synced_hash() -> str | None:
         return _last_synced_hash
 
 
-def _agent_credentials() -> tuple[str, str] | None:
+def _backup_credentials() -> tuple[str, str] | None:
     values = binding()
     if values:
         return values["MANAGEMENT_API_URL"].rstrip("/"), values["MANAGED_BACKUP_TOKEN"]
@@ -469,11 +469,11 @@ def _agent_credentials() -> tuple[str, str] | None:
 
 
 def platform_request(method: str, path: str, *, json_body: dict | None = None, timeout: float = 10.0) -> tuple[int, dict]:
-    creds = _agent_credentials()
+    creds = _backup_credentials()
     if not creds:
         return 400, {"error_key": "settings.err.not_managed"}
     base_url, token = creds
-    url = f"{base_url}/api/v1/agent{path}"
+    url = f"{base_url}/api/v1/managed{path}"
     headers = {
         "Authorization": f"Bearer {token}",
         "User-Agent": "ComfyCarry-Client/1.0",
@@ -511,7 +511,7 @@ def sync_once() -> bool:
     payload = {**config_data, "_exported_at": datetime.now().isoformat()}
     status, _ = platform_request(
         "PUT",
-        "/backups/auto",
+        "/config-backups/auto",
         json_body={"gpu_name": short_gpu_name(), "payload": payload},
     )
     if status == 200:

@@ -544,7 +544,7 @@ def api_settings_import_config():
 
         def _dismiss_recovery():
             try:
-                platform_request("POST", "/backups/recovery/dismiss", timeout=8.0)
+                platform_request("POST", "/config-backups/recovery/dismiss", timeout=8.0)
             except Exception:
                 pass
 
@@ -581,7 +581,7 @@ def _upstream_backup_err(status: int, body: dict):
 @bp.route("/api/settings/cloud-backups", methods=["GET"])
 def api_settings_cloud_backups_list():
     from ..services.cloud_backup import platform_request, short_gpu_name
-    status, body = platform_request("GET", "/backups")
+    status, body = platform_request("GET", "/config-backups")
     if status != 200:
         return _upstream_backup_err(status, body)
     return jsonify({
@@ -596,7 +596,7 @@ def api_settings_cloud_backups_list():
 @bp.route("/api/settings/cloud-backups/recovery/dismiss", methods=["POST"])
 def api_settings_cloud_backups_dismiss_recovery():
     from ..services.cloud_backup import platform_request
-    status, body = platform_request("POST", "/backups/recovery/dismiss")
+    status, body = platform_request("POST", "/config-backups/recovery/dismiss")
     if status != 200:
         return _upstream_backup_err(status, body)
     return jsonify({"ok": True})
@@ -605,7 +605,7 @@ def api_settings_cloud_backups_dismiss_recovery():
 @bp.route("/api/settings/cloud-backups/<slot_id>", methods=["GET"])
 def api_settings_cloud_backups_get(slot_id: str):
     from ..services.cloud_backup import platform_request
-    status, body = platform_request("GET", f"/backups/{slot_id}")
+    status, body = platform_request("GET", f"/config-backups/{slot_id}")
     if status != 200:
         return _upstream_backup_err(status, body)
     payload_obj = body.get("payload") or body.get("config_json") or {}
@@ -627,7 +627,7 @@ def api_settings_cloud_backups_save():
     payload = build_export_config_dict(include_timestamp=True)
     status, body = platform_request(
         "POST",
-        "/backups",
+        "/config-backups",
         json_body={
             "slot_id": slot_id,
             "name": name,
@@ -647,7 +647,7 @@ def api_settings_cloud_backups_rename(slot_id: str):
     name = (data.get("name") or "").strip()
     if not name:
         return _err("invalid_config", 400)
-    status, body = platform_request("PATCH", f"/backups/{slot_id}", json_body={"name": name})
+    status, body = platform_request("PATCH", f"/config-backups/{slot_id}", json_body={"name": name})
     if status != 200:
         return _upstream_backup_err(status, body)
     return _ok("cloud_backup_renamed", slot=body)
@@ -656,7 +656,7 @@ def api_settings_cloud_backups_rename(slot_id: str):
 @bp.route("/api/settings/cloud-backups/<slot_id>", methods=["DELETE"])
 def api_settings_cloud_backups_delete(slot_id: str):
     from ..services.cloud_backup import platform_request
-    status, body = platform_request("DELETE", f"/backups/{slot_id}")
+    status, body = platform_request("DELETE", f"/config-backups/{slot_id}")
     if status != 200:
         return _upstream_backup_err(status, body)
     return _ok("cloud_backup_deleted")

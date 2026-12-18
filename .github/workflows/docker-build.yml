@@ -58,8 +58,6 @@ jobs:
             docker/VERSION
             docker/entrypoint.sh
             docker/Dockerfile.dockerignore
-            comfycarry/services/management_agent.py
-            comfycarry/services/usage_collector.py
             comfycarry/services/system_monitor.py
             docker/comfycarry-banner.txt
             .github/workflows/docker-build.yml
