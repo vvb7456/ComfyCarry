@@ -233,6 +233,9 @@ fi
 _TELEMETRY_BIN="${TELEMETRY_STATE_DIR:-/var/lib/comfycarry-telemetry}/bin/comfycarry-telemetry"
 if [ -x "$_TELEMETRY_BIN" ]; then
     "$_TELEMETRY_BIN" mark-stage --stage SERVICE_STARTING || true
+elif [ -f /opt/comfycarry-management-agent.py ]; then
+    # 兼容尚未切换到静态二进制遥测守护的旧镜像
+    python3 /opt/comfycarry-management-agent.py event --stage SERVICE_STARTING || true
 fi
 _TUNNEL_DASHBOARD_URL=""
 if "$PYTHON_BIN" -c "import sys; sys.path.insert(0, sys.argv[1]); from comfycarry.services.managed_tunnel import is_managed; sys.exit(0 if is_managed() else 1)" "$DASHBOARD_DIR"; then
