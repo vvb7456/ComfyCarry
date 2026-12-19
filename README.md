@@ -109,7 +109,7 @@ Built on Ubuntu 24.04 + Python 3.13 + PyTorch 2.11.0 + CUDA 13.0 for `linux/amd6
 |-----|-------------|
 | `latest` / `x86` | Latest x86_64 image |
 | `arm` | Latest ARM64 / GB10 image |
-| `v3.3.0-x86` / `v3.3.0-arm` | Python 3.13 / PyTorch 2.11.0 / CUDA 13.0 |
+| `v3.4.0-x86` / `v3.4.0-arm` | Python 3.13 / PyTorch 2.11.0 / CUDA 13.0 / Node.js 24 |
 | `v3.2.1-x86` / `v3.2.1-arm` | Legacy Python 3.12 / PyTorch 2.9.1 |
 
 - Image versions are maintained in [`docker/VERSION`](docker/VERSION); pushing changes to `main` or running `bash docker/build.sh` triggers multi-arch CI builds.

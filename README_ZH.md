@@ -109,7 +109,7 @@ Colab 额外支持 `DRIVE_MOUNT`、`DRIVE_DIR` 与 `DEV_RELEASE`。
 |------|------|
 | `latest` / `x86` | 最新 x86_64 镜像 |
 | `arm` | 最新 ARM64 / GB10 镜像 |
-| `v3.3.0-x86` / `v3.3.0-arm` | Python 3.13 / PyTorch 2.11.0 / CUDA 13.0 |
+| `v3.4.0-x86` / `v3.4.0-arm` | Python 3.13 / PyTorch 2.11.0 / CUDA 13.0 / Node.js 24 |
 | `v3.2.1-x86` / `v3.2.1-arm` | 历史 Python 3.12 / PyTorch 2.9.1 |
 
 - 镜像版本维护在 [`docker/VERSION`](docker/VERSION)，推送相关改动到 `main` 或执行 `bash docker/build.sh` 触发双架构 CI 构建。
