@@ -67,49 +67,49 @@ _bootstrap_managed_telemetry() {
         unset TELEMETRY_BOOTSTRAP_TOKEN TELEMETRY_BINARY_BASE_URL TELEMETRY_BINARY_SHA256_AMD64 TELEMETRY_BINARY_SHA256_ARM64 \
               MANAGED_BACKUP_TOKEN MANAGEMENT_API_KEY MANAGED_TUNNEL_TOKEN
 
-        _ensure_telemetry_binary() {
-            if [ -x "$TELEMETRY_BIN" ]; then
-                if [ -z "$expected_sha" ]; then
-                    return 0
+        if [ -x "$TELEMETRY_BIN" ]; then
+            if [ -z "$expected_sha" ]; then
+                exit 0
+            fi
+            current_sha="$(sha256sum "$TELEMETRY_BIN" 2>/dev/null | awk '{print $1}')"
+            if [ "$current_sha" = "$expected_sha" ]; then
+                exit 0
+            fi
+        fi
+
+        tmp_bin="$TELEMETRY_STATE_DIR/bin/.comfycarry-telemetry.tmp"
+        delay=2
+        while true; do
+            rm -f "$tmp_bin"
+            if wget -q --timeout=15 --tries=1 -O "$tmp_bin" "$bin_url" 2>> "$WORKSPACE_DIR/setup.log"; then
+                if [ -n "$expected_sha" ]; then
+                    dl_sha="$(sha256sum "$tmp_bin" 2>/dev/null | awk '{print $1}')"
+                    if [ "$dl_sha" != "$expected_sha" ]; then
+                        echo "托管遥测守护二进制摘要校验不匹配，${delay}s 后重试" >> "$WORKSPACE_DIR/setup.log"
+                        rm -f "$tmp_bin"
+                        sleep "$delay"
+                        delay=$(( delay < 30 ? delay * 2 : 30 ))
+                        continue
+                    fi
                 fi
-                local current_sha
-                current_sha="$(sha256sum "$TELEMETRY_BIN" 2>/dev/null | awk '{print $1}')"
-                if [ "$current_sha" = "$expected_sha" ]; then
-                    return 0
+                if install -m 0700 "$tmp_bin" "$TELEMETRY_BIN"; then
+                    rm -f "$tmp_bin"
+                    exit 0
                 fi
             fi
+            rm -f "$tmp_bin"
+            if [ -x "$TELEMETRY_BIN" ] && [ -z "$expected_sha" ]; then
+                exit 0
+            fi
+            sleep "$delay"
+            delay=$(( delay < 30 ? delay * 2 : 30 ))
+        done
+    )
 
-            local tmp_bin="$TELEMETRY_STATE_DIR/bin/.comfycarry-telemetry.tmp"
-            local delay=2
-            while true; do
-                rm -f "$tmp_bin"
-                if wget -q --timeout=15 --tries=1 -O "$tmp_bin" "$bin_url" 2>> "$WORKSPACE_DIR/setup.log"; then
-                    if [ -n "$expected_sha" ]; then
-                        local dl_sha
-                        dl_sha="$(sha256sum "$tmp_bin" 2>/dev/null | awk '{print $1}')"
-                        if [ "$dl_sha" != "$expected_sha" ]; then
-                            echo "托管遥测守护二进制摘要校验不匹配，${delay}s 后重试" >> "$WORKSPACE_DIR/setup.log"
-                            rm -f "$tmp_bin"
-                            sleep "$delay"
-                            delay=$(( delay < 30 ? delay * 2 : 30 ))
-                            continue
-                        fi
-                    fi
-                    if install -m 0700 "$tmp_bin" "$TELEMETRY_BIN"; then
-                        rm -f "$tmp_bin"
-                        return 0
-                    fi
-                fi
-                rm -f "$tmp_bin"
-                if [ -x "$TELEMETRY_BIN" ] && [ -z "$expected_sha" ]; then
-                    return 0
-                fi
-                sleep "$delay"
-                delay=$(( delay < 30 ? delay * 2 : 30 ))
-            done
-        }
+    (
+        unset TELEMETRY_BOOTSTRAP_TOKEN TELEMETRY_BINARY_BASE_URL TELEMETRY_BINARY_SHA256_AMD64 TELEMETRY_BINARY_SHA256_ARM64 \
+              MANAGED_BACKUP_TOKEN MANAGEMENT_API_KEY MANAGED_TUNNEL_TOKEN
 
-        _ensure_telemetry_binary
         while true; do
             "$TELEMETRY_BIN" run >> "$TELEMETRY_STATE_DIR/telemetry.log" 2>&1
             _rc=$?

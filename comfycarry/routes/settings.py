@@ -420,21 +420,25 @@ def api_settings_import_config():
         else:
             errors.append(f"SSH 密码跟随: {err['error_key']}")
 
-    if isinstance(data.get("agent_config"), dict):
-        try:
-            from ..services.agent_config import save_agent_config
+    try:
+        from ..services.agent_config import DEFAULT_AGENT_CONFIG, get_agent_config, save_agent_config
+        if isinstance(data.get("agent_config"), dict):
             save_agent_config(data["agent_config"], notify=True, replace=True)
             applied.append("AI 助手配置")
-        except Exception as e:
-            errors.append(f"AI 助手配置: {e}")
+        elif get_agent_config(mask_secrets=False) != DEFAULT_AGENT_CONFIG:
+            save_agent_config({}, notify=True, replace=True)
+    except Exception as e:
+        errors.append(f"AI 助手配置: {e}")
 
-    if "agent_agents_md" in data:
-        try:
-            from ..services.agent_storage import write_user_agents_md
+    try:
+        from ..services.agent_storage import write_user_agents_md
+        if "agent_agents_md" in data:
             write_user_agents_md(data["agent_agents_md"])
             applied.append("AI 助手持久指令")
-        except Exception as e:
-            errors.append(f"AI 助手持久指令: {e}")
+        else:
+            write_user_agents_md("")
+    except Exception as e:
+        errors.append(f"AI 助手持久指令: {e}")
 
     try:
         state = _load_setup_state()

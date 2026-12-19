@@ -279,21 +279,25 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
     clip_list = result["clips"]
     vae_list = result["vaes"]
     metadata = get_generation_metadata([
-        "checkpoints", "loras", "diffusion_models", "text_encoders", "vae",
+        "checkpoints", "loras", "diffusion_models", "unet", "text_encoders", "clip", "vae",
         "controlnet", "model_patches",
     ])
 
-    def _rows(names: list[str], category: str) -> dict[str, dict]:
-        return {
-            name: row
-            for name in names
-            if (row := metadata.get((category, name))) is not None
-        }
+    def _rows(names: list[str], categories: str | tuple[str, ...]) -> dict[str, dict]:
+        cat_list = (categories,) if isinstance(categories, str) else categories
+        matched: dict[str, dict] = {}
+        for name in names:
+            for category in cat_list:
+                row = metadata.get((category, name))
+                if row is not None:
+                    matched[name] = row
+                    break
+        return matched
 
     checkpoint_rows = _rows(ckpt_list, "checkpoints")
     lora_rows = _rows(lora_list, "loras")
-    unet_rows = _rows(unet_list, "diffusion_models")
-    clip_rows = _rows(clip_list, "text_encoders")
+    unet_rows = _rows(unet_list, ("diffusion_models", "unet"))
+    clip_rows = _rows(clip_list, ("text_encoders", "clip"))
     vae_rows = _rows(vae_list, "vae")
 
     result["checkpoint_previews"] = {

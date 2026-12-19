@@ -1220,7 +1220,7 @@ export function createGenerateNativeTools(ctx: NativeToolContext): ToolDefinitio
                   status: 404,
                   error_code: "file_not_found",
                   error: `Input file '${inputName}' not found in ComfyUI input/`,
-                  hint: "Call gen_media(action='list', dir='input') to verify available input filenames.",
+                  hint: "Call gen_media(action='list', source='input') to verify available input filenames.",
                 },
                 maxOutputChars
               );
