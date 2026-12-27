@@ -25,8 +25,9 @@ def task_resource(task: dict) -> dict | None:
     state = {"queued": "downloading", "active": "downloading", "paused": "paused", "failed": "failed"}.get(task["status"])
     if state is None:
         state = "installed" if file_on_disk(os.path.join(task["save_dir"], task["filename"])) else "absent"
+    active_task_id = task["download_id"] if state in ("downloading", "paused", "failed") else ""
     return {"resource_key": f"{source}:{model_id}:{version_id}", "state": state,
-            "active_task_id": task["download_id"], "last_error": task["error"]}
+            "active_task_id": active_task_id, "last_error": task["error"]}
 
 
 def get_snapshot() -> dict:

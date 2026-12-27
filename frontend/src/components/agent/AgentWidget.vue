@@ -1002,7 +1002,7 @@ onBeforeUnmount(() => {
         'is-dragging': dragging,
         'is-resizing': activeResizeDir !== null,
         'is-morphing': morphing,
-        'is-running': agentStore.hasAnyRunning,
+        'is-running': agentStore.hasAnyRunning || agentStore.hasAnyBackgroundTasks,
       }"
       :style="widgetStyle"
     >
@@ -1138,14 +1138,16 @@ onBeforeUnmount(() => {
         @click="openWidget"
       >
         <span
-          v-if="!agentStore.open && agentStore.hasAnyRunning"
+          v-if="!agentStore.open && (agentStore.hasAnyRunning || agentStore.hasAnyBackgroundTasks)"
           class="launcher-running-ring"
+          :class="{ 'is-bg-only': !agentStore.hasAnyRunning && agentStore.hasAnyBackgroundTasks }"
           aria-hidden="true"
         />
         <BrandIcon name="pi" variant="mono" size="md" />
         <span
-          v-if="!agentStore.open && agentStore.hasAnyRunning"
+          v-if="!agentStore.open && (agentStore.hasAnyRunning || agentStore.hasAnyBackgroundTasks)"
           class="launcher-running-dot"
+          :class="{ 'is-bg-only': !agentStore.hasAnyRunning && agentStore.hasAnyBackgroundTasks }"
           aria-hidden="true"
         />
         <span
@@ -1357,6 +1359,12 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
+.launcher-running-ring.is-bg-only {
+  border-top-color: color-mix(in srgb, var(--t-inv) 52%, transparent);
+  border-right-color: color-mix(in srgb, var(--t-inv) 18%, transparent);
+  animation-duration: 2.8s;
+}
+
 .launcher-running-dot {
   position: absolute;
   bottom: 1px;
@@ -1367,6 +1375,10 @@ onBeforeUnmount(() => {
   background: var(--green);
   border: 2px solid var(--bg2);
   pointer-events: none;
+}
+
+.launcher-running-dot.is-bg-only {
+  background: var(--ac2, var(--ac));
 }
 
 :global([data-theme="light"]) .launcher-running-dot {

@@ -18,6 +18,7 @@ import ImagePreview from '@/components/ui/ImagePreview.vue'
 import TurnDiffSummaryCard from '@/components/agent/diff/TurnDiffSummaryCard.vue'
 import type { DiffItem } from '@/components/agent/diff/types'
 import AgentContextGroup from '@/components/agent/timeline/AgentContextGroup.vue'
+import AgentCompactionRow from '@/components/agent/timeline/AgentCompactionRow.vue'
 import AgentReasoningBlock from '@/components/agent/timeline/AgentReasoningBlock.vue'
 import AgentStatusLane, {
   type StatusLaneNotice,
@@ -42,6 +43,7 @@ interface SessionDisclosureState {
   thoughts: Record<string, boolean | undefined>
   tools: Record<string, boolean | undefined>
   readBatches: Record<string, boolean | undefined>
+  compactions: Record<string, boolean | undefined>
 }
 
 const props = withDefaults(defineProps<{
@@ -85,6 +87,7 @@ function createSessionDisclosure(): SessionDisclosureState {
     thoughts: {},
     tools: {},
     readBatches: {},
+    compactions: {},
   })
 }
 
@@ -536,6 +539,15 @@ defineExpose({
             @update:read-batch-open="(key, val) => (activeDisclosure.readBatches[key] = val)"
             @preview-image="openPreview"
             @image-load="onImageLoad"
+          />
+
+          <AgentCompactionRow
+            v-else-if="row.kind === 'compaction'"
+            :summary="row.summary"
+            :tokens-before="row.tokensBefore"
+            :open="activeDisclosure.compactions[row.disclosureKey]"
+            class="timeline-row timeline-row--compact"
+            @update:open="val => (activeDisclosure.compactions[row.disclosureKey] = val)"
           />
 
           <AgentToolCard

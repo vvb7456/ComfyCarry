@@ -206,6 +206,9 @@ export function normalizeAgentMessages(
             duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : undefined,
             partial_output: typeof t.partial_output === 'string' ? t.partial_output : undefined,
             result: t.result,
+            ...(t.result_summary && typeof t.result_summary === 'object'
+              ? { result_summary: t.result_summary as AgentToolCall['result_summary'] }
+              : {}),
             error: typeof t.error === 'string' ? t.error : undefined,
             images: Array.isArray(t.images) ? (t.images as AgentImageAttachment[]) : undefined,
             ...(fileDiff ? { file_diff: fileDiff } : {}),
@@ -235,13 +238,32 @@ export function normalizeAgentMessages(
 
     const rawThinking = typeof obj.thinking === 'string' ? obj.thinking : undefined
     const thinking = rawThinking && rawThinking.trim() ? rawThinking : undefined
+    const rawThinkingDuration =
+      typeof obj.thinking_duration_ms === 'number'
+      && Number.isFinite(obj.thinking_duration_ms)
+      && obj.thinking_duration_ms > 0
+        ? obj.thinking_duration_ms
+        : undefined
+
+    const rawTokensBefore =
+      typeof obj.tokens_before === 'number'
+      && Number.isFinite(obj.tokens_before)
+      && obj.tokens_before > 0
+        ? Math.round(obj.tokens_before)
+        : undefined
+    const kind =
+      obj.kind === 'task_finish' || obj.kind === 'compaction'
+        ? obj.kind
+        : undefined
 
     return {
       id: String(obj.id ?? obj.entry_id ?? `msg-${idx}`),
       role,
-      ...(obj.kind === 'task_finish' ? { kind: 'task_finish' as const } : {}),
+      ...(kind ? { kind } : {}),
       text,
       thinking,
+      ...(rawThinkingDuration !== undefined ? { thinking_duration_ms: rawThinkingDuration } : {}),
+      ...(rawTokensBefore !== undefined ? { tokens_before: rawTokensBefore } : {}),
       thinking_collapsed: typeof obj.thinking_collapsed === 'boolean' ? obj.thinking_collapsed : true,
       thinking_streaming: false,
       images: Array.isArray(obj.images) ? (obj.images as AgentImageAttachment[]) : undefined,

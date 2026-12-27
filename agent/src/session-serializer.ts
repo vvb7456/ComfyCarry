@@ -7,6 +7,7 @@ import type {
 import { extractFileDiff, type FileDiffInfo } from "./tools/file-diff.js";
 import { getToolLabel } from "./tools/metadata.js";
 import { getToolCategory } from "./tools/registry.js";
+import { extractToolResultSummary } from "./tools/result.js";
 import type {
   RunInputAttachment,
   RunTurnContext,
@@ -310,11 +311,17 @@ export function extractUserMessageContent(content: unknown): {
 
 export const BG_TASK_FINISH_CUSTOM_TYPE = "bg_task_finish";
 export const TOOL_DENIED_CUSTOM_TYPE = "comfycarry_tool_denial";
+export const THINKING_META_CUSTOM_TYPE = "comfycarry_thinking_meta";
 
 export interface ToolDeniedEntryData {
   call_id: string;
   tool?: string;
   reason?: string;
+}
+
+export interface ThinkingMetaEntryData {
+  entry_id: string;
+  duration_ms: number;
 }
 
 export interface BgTaskFinishDetails {
@@ -327,16 +334,34 @@ export interface BgTaskFinishDetails {
   result_text?: string;
 }
 
-export function serializeBranchMessages(entries: SessionEntry[]): SerializedMessage[] {
+export function serializeBranchMessages(
+  entries: SessionEntry[],
+  allEntries?: SessionEntry[]
+): SerializedMessage[] {
   const messages: SerializedMessage[] = [];
   const toolCallLookup = new Map<string, SerializedToolCallWithDiff>();
   const deniedCallIds = new Set<string>();
+  const thinkingDurationByEntryId = new Map<string, number>();
 
   for (const entry of entries) {
     if (entry.type === "custom" && entry.customType === TOOL_DENIED_CUSTOM_TYPE) {
       const data = entry.data as Partial<ToolDeniedEntryData> | undefined;
       if (typeof data?.call_id === "string" && data.call_id) {
         deniedCallIds.add(data.call_id);
+      }
+    }
+  }
+  for (const entry of allEntries ?? entries) {
+    if (entry.type === "custom" && entry.customType === THINKING_META_CUSTOM_TYPE) {
+      const data = entry.data as Partial<ThinkingMetaEntryData> | undefined;
+      if (
+        typeof data?.entry_id === "string" &&
+        data.entry_id &&
+        typeof data.duration_ms === "number" &&
+        Number.isFinite(data.duration_ms) &&
+        data.duration_ms > 0
+      ) {
+        thinkingDurationByEntryId.set(data.entry_id, Math.round(data.duration_ms));
       }
     }
   }
@@ -366,6 +391,7 @@ export function serializeBranchMessages(entries: SessionEntry[]): SerializedMess
           id: entry.id,
           parent_id: entry.parentId ?? null,
           role: "assistant",
+          kind: "task_finish",
           timestamp: Date.parse(entry.timestamp) || Date.now(),
           text: "",
           tool_calls: [
@@ -376,12 +402,32 @@ export function serializeBranchMessages(entries: SessionEntry[]): SerializedMess
               arguments: {},
               category: "native",
               status: status === "done" ? "done" : "error",
+              is_async_finish: true,
               ...(resultText ? { result: resultText } : {}),
               ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
             },
           ],
         });
       }
+      continue;
+    }
+    if (entry.type === "compaction") {
+      const compRec = entry as unknown as Record<string, unknown>;
+      const summary = typeof compRec.summary === "string" ? compRec.summary : "";
+      const rawTokensBefore = compRec.tokensBefore;
+      const tokensBefore =
+        typeof rawTokensBefore === "number" && Number.isFinite(rawTokensBefore) && rawTokensBefore > 0
+          ? Math.round(rawTokensBefore)
+          : undefined;
+      messages.push({
+        id: entry.id,
+        parent_id: entry.parentId ?? null,
+        role: "system",
+        kind: "compaction",
+        timestamp: Date.parse(entry.timestamp) || Date.now(),
+        text: summary,
+        ...(tokensBefore !== undefined ? { tokens_before: tokensBefore } : {}),
+      });
       continue;
     }
     if (entry.type !== "message") continue;
@@ -408,6 +454,7 @@ export function serializeBranchMessages(entries: SessionEntry[]): SerializedMess
       }
       const stopReason = typeof msg.stopReason === "string" ? msg.stopReason : "";
       const errorMessage = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
+      const thinkingDurationMs = thinkingDurationByEntryId.get(entry.id);
       messages.push({
         id: entry.id,
         parent_id: entry.parentId ?? null,
@@ -415,6 +462,7 @@ export function serializeBranchMessages(entries: SessionEntry[]): SerializedMess
         timestamp,
         text: text || (stopReason === "error" && errorMessage ? `[Error] ${errorMessage}` : ""),
         ...(thinking ? { thinking } : {}),
+        ...(thinking && thinkingDurationMs !== undefined ? { thinking_duration_ms: thinkingDurationMs } : {}),
         ...(images.length > 0 ? { images } : {}),
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
         ...(stopReason === "aborted" ? { aborted: true } : {}),
@@ -439,6 +487,15 @@ export function serializeBranchMessages(entries: SessionEntry[]): SerializedMess
         });
         if (fileDiff) {
           matched.file_diff = fileDiff;
+        }
+        const resultSummary = extractToolResultSummary(
+          toolName || matched.name,
+          matched.arguments,
+          msg.details,
+          isError
+        );
+        if (resultSummary) {
+          matched.result_summary = resultSummary;
         }
         matched.is_error = isError;
         matched.status = isError
@@ -545,5 +602,6 @@ export function buildTreeResponse(sm: SessionManager): {
     };
   });
 
-  return { leaf_id: leafId, nodes };
+  const visibleLeafId = leafId ? resolveKeptParent(leafId) : null;
+  return { leaf_id: visibleLeafId, nodes };
 }

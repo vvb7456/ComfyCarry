@@ -16,6 +16,9 @@ export function createManagedBashTool(
       "Execute a bash command in the workspace. Returns combined stdout and stderr; large output is tail-truncated and saved to a temp file for inspection with read.",
     parameters: Type.Object({
       command: Type.String({ description: "Shell command to execute" }),
+      intent: Type.Optional(
+        Type.String({ description: "Short action-object phrase in the user's language explaining the purpose (6-15 chars/words, no tool name)" })
+      ),
       wait_seconds: Type.Optional(
         Type.Number({ description: "Sync wait in seconds before backgrounding (0-60, default: 15)" })
       ),
@@ -31,6 +34,7 @@ export function createManagedBashTool(
         sessionId,
         callId: toolCallId,
         command: params.command,
+        label: params.intent?.trim() || undefined,
         waitSeconds: params.wait_seconds,
         hardTimeoutSeconds: params.timeout,
         maxOutputBytes,

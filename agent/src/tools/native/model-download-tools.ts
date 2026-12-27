@@ -8,7 +8,7 @@ import {
   findOfficialModelVersionsBySha256,
   searchOfficialModels,
 } from "../official-models.js";
-import { formatFlaskError, toolError, toolOk } from "../result.js";
+import { extractFlaskErrorInfo, formatFlaskError, toolError, toolOk } from "../result.js";
 import {
   encodePathSegments,
   runAndTrackAsyncJob,
@@ -499,7 +499,7 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
   const modelLocal = defineTool({
     name: "model_local",
     label: "管理本地已安装模型",
-    description: "Manage locally installed models (list, detail, enrich from CivitAI, or delete).",
+    description: "Manage locally installed models (list, detail, enrich from CivitAI, or delete; delete and enrich support batch local_model_ids).",
     parameters: Type.Object({
       action: Type.Optional(
         Type.Union([
@@ -512,7 +512,8 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
       category: Type.Optional(Type.String({ description: "list category (default: all, excludes auxiliary; e.g. checkpoints, loras, vae, or 'auxiliary' for tagger/preprocessor weights)" })),
       search: Type.Optional(Type.String({ description: "list substring filter" })),
       limit: Type.Optional(Type.Number({ description: "list limit (1-150, default: 60)" })),
-      local_model_id: Type.Optional(Type.Number({ description: "Required for detail, enrich, delete" })),
+      local_model_id: Type.Optional(Type.Number({ description: "Required for detail; single target for enrich/delete" })),
+      local_model_ids: Type.Optional(Type.Array(Type.Number(), { description: "Batch target IDs for delete or enrich (1-50)" })),
     }),
     async execute(_id, params, signal) {
       const action = params.action || (params.local_model_id !== undefined ? "detail" : "list");
@@ -566,49 +567,130 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
         return toolOk({ total: models.length, returned: trimmed.length, models: trimmed }, maxOutputChars);
       }
 
+      if (action === "delete" || action === "enrich") {
+        const rawIds: number[] = [];
+        if (params.local_model_id !== undefined) rawIds.push(params.local_model_id);
+        if (Array.isArray(params.local_model_ids)) rawIds.push(...params.local_model_ids);
+        const ids = Array.from(new Set(rawIds.filter((n) => Number.isFinite(n))));
+        if (ids.length === 0) {
+          return toolError(
+            {
+              error: `local_model_id or local_model_ids is required for ${action}`,
+              hint: "Call model_local(action='list') first to get model IDs.",
+            },
+            maxOutputChars
+          );
+        }
+        if (ids.length > 50) {
+          return toolError({ error: "local_model_ids supports at most 50 IDs per call" }, maxOutputChars);
+        }
+        if (ids.length === 1 && !Array.isArray(params.local_model_ids)) {
+          const id = ids[0]!;
+          if (action === "delete") {
+            const resp = await flask.requestJson("DELETE", `/api/local-models/${id}`, { signal });
+            return resp.ok
+              ? toolOk({ ok: true, action: "delete", local_model_id: id, data: resp.data }, maxOutputChars)
+              : formatFlaskError(resp, maxOutputChars);
+          }
+          const resp = await flask.requestJson<Record<string, unknown>>(
+            "POST",
+            `/api/local-models/${id}/enrich`,
+            { timeoutMs: 60_000, signal }
+          );
+          if (!resp.ok) {
+            const errKey =
+              resp.data && typeof resp.data === "object" && typeof resp.data.error_key === "string"
+                ? resp.data.error_key
+                : "";
+            const localNotFoundHint = errKey.endsWith("civitai_not_found")
+              ? "Local model file exists, but its SHA256 is not indexed on CivitAI (e.g. official base weights or private models); do not retry."
+              : undefined;
+            return formatFlaskError(resp, maxOutputChars, localNotFoundHint);
+          }
+          const raw = resp.data && typeof resp.data === "object" ? { ...resp.data } : resp.data;
+          if (raw && typeof raw === "object") {
+            const rec = raw as Record<string, unknown>;
+            if (rec.model && typeof rec.model === "object") {
+              rec.model = compactDownloadTaskPayload(rec.model);
+            }
+            return toolOk({ ok: true, status: resp.status, data: compactDownloadTaskPayload(rec) }, maxOutputChars);
+          }
+          return toolOk({ ok: true, status: resp.status, data: raw }, maxOutputChars);
+        }
+
+        const succeeded: Array<Record<string, unknown>> = [];
+        const failed: Array<Record<string, unknown>> = [];
+        for (const id of ids) {
+          if (action === "delete") {
+            const resp = await flask.requestJson("DELETE", `/api/local-models/${id}`, { signal });
+            if (resp.ok) {
+              succeeded.push({ local_model_id: id, data: resp.data });
+            } else {
+              const info = extractFlaskErrorInfo({ status: resp.status, data: resp.data });
+              failed.push({ local_model_id: id, status: resp.status, ...info });
+            }
+          } else {
+            const resp = await flask.requestJson<Record<string, unknown>>(
+              "POST",
+              `/api/local-models/${id}/enrich`,
+              { timeoutMs: 60_000, signal }
+            );
+            if (resp.ok) {
+              const raw = resp.data && typeof resp.data === "object" ? { ...resp.data } : resp.data;
+              if (raw && typeof raw === "object") {
+                const rec = raw as Record<string, unknown>;
+                if (rec.model && typeof rec.model === "object") {
+                  rec.model = compactDownloadTaskPayload(rec.model);
+                }
+                succeeded.push({ local_model_id: id, data: compactDownloadTaskPayload(rec) });
+              } else {
+                succeeded.push({ local_model_id: id, data: raw });
+              }
+            } else {
+              const errKey =
+                resp.data && typeof resp.data === "object" && typeof resp.data.error_key === "string"
+                  ? resp.data.error_key
+                  : "";
+              const localNotFoundHint = errKey.endsWith("civitai_not_found")
+                ? "Local model file exists, but its SHA256 is not indexed on CivitAI; do not retry."
+                : undefined;
+              const info = extractFlaskErrorInfo({
+                status: resp.status,
+                data: resp.data,
+                hint: localNotFoundHint,
+              });
+              failed.push({ local_model_id: id, status: resp.status, ...info });
+            }
+          }
+        }
+        const batchPayload: Record<string, unknown> = {
+          action,
+          total: ids.length,
+          succeeded_count: succeeded.length,
+          failed_count: failed.length,
+          ...(succeeded.length > 0 ? { succeeded } : {}),
+          ...(failed.length > 0 ? { failed } : {}),
+        };
+        if (failed.length > 0) {
+          return toolError(
+            {
+              error:
+                succeeded.length > 0
+                  ? `${action} partially failed: ${succeeded.length}/${ids.length} succeeded, ${failed.length} failed`
+                  : `All ${ids.length} ${action} operations failed`,
+              extra: { ...batchPayload, status: succeeded.length > 0 ? "partial" : "error" },
+            },
+            maxOutputChars
+          );
+        }
+        return toolOk({ ok: true, ...batchPayload }, maxOutputChars);
+      }
+
       if (params.local_model_id === undefined) {
         return toolError(
           { error: `local_model_id is required for ${action}`, hint: "Call model_local(action='list') first to get model IDs." },
           maxOutputChars
         );
-      }
-
-      if (action === "delete") {
-        const resp = await flask.requestJson(
-          "DELETE",
-          `/api/local-models/${params.local_model_id}`,
-          { signal }
-        );
-        return resp.ok
-          ? toolOk({ ok: true, action: "delete", local_model_id: params.local_model_id, data: resp.data }, maxOutputChars)
-          : formatFlaskError(resp, maxOutputChars);
-      }
-
-      if (action === "enrich") {
-        const resp = await flask.requestJson<Record<string, unknown>>(
-          "POST",
-          `/api/local-models/${params.local_model_id}/enrich`,
-          { timeoutMs: 60_000, signal }
-        );
-        if (!resp.ok) {
-          const errKey =
-            resp.data && typeof resp.data === "object" && typeof resp.data.error_key === "string"
-              ? resp.data.error_key
-              : "";
-          const localNotFoundHint = errKey.endsWith("civitai_not_found")
-            ? "Local model file exists, but its SHA256 is not indexed on CivitAI (e.g. official base weights or private models); do not retry."
-            : undefined;
-          return formatFlaskError(resp, maxOutputChars, localNotFoundHint);
-        }
-        const raw = resp.data && typeof resp.data === "object" ? { ...resp.data } : resp.data;
-        if (raw && typeof raw === "object") {
-          const rec = raw as Record<string, unknown>;
-          if (rec.model && typeof rec.model === "object") {
-            rec.model = compactDownloadTaskPayload(rec.model);
-          }
-          return toolOk({ ok: true, status: resp.status, data: compactDownloadTaskPayload(rec) }, maxOutputChars);
-        }
-        return toolOk({ ok: true, status: resp.status, data: raw }, maxOutputChars);
       }
 
       const resp = await flask.requestJson<Record<string, unknown>>(
@@ -688,7 +770,7 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
     name: "download_tasks",
     label: "查询与控制下载任务",
     description:
-      "Query or control downloads: snapshot, check (searches subdirs with model_type+filename), pause/resume/cancel, retry (failed tasks only; returns a new download_id), or clear (completed/failed/cancelled).",
+      "Query or control downloads: snapshot, check (searches subdirs with model_type+filename), pause/resume/cancel, retry (failed tasks only; returns a new download_id), or clear (completed/failed/cancelled). pause/resume/cancel/retry support batch download_ids.",
     parameters: Type.Object({
       action: Type.Optional(
         Type.Union([
@@ -701,7 +783,8 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
           Type.Literal("clear"),
         ], { description: "Default: check if file params set, else snapshot" })
       ),
-      download_id: Type.Optional(Type.String({ description: "Filter for snapshot, or target for pause/resume/cancel/retry" })),
+      download_id: Type.Optional(Type.String({ description: "Filter for snapshot, or single target for pause/resume/cancel/retry" })),
+      download_ids: Type.Optional(Type.Array(Type.String(), { description: "Batch target download IDs for pause/resume/cancel/retry (1-50)" })),
       include_resources: Type.Optional(Type.Boolean({ description: "snapshot: include full installed-resource history (default: false)" })),
       path: Type.Optional(Type.String({ description: "check: path like checkpoints/sdxl.safetensors or {ComfyUI}/models/..." })),
       model_type: Type.Optional(Type.String({ description: "check: ComfyUI dir key paired with filename" })),
@@ -747,12 +830,21 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
           : snap.resources && typeof snap.resources === "object"
             ? Object.values(snap.resources as Record<string, unknown>)
             : [];
+        const installedResourcesCount = rawResources.filter(
+          (r) => r && typeof r === "object" && (r as Record<string, unknown>).state === "installed"
+        ).length;
         const out: Record<string, unknown> = {
           summary,
           tasks,
           ...(params.include_resources
-            ? { resources: rawResources.map((r) => compactDownloadTaskPayload(r)) }
-            : { resources_count: rawResources.length }),
+            ? {
+                resources: rawResources.map((r) => compactDownloadTaskPayload(r)),
+                installed_resources_count: installedResourcesCount,
+              }
+            : {
+                resources_count: rawResources.length,
+                installed_resources_count: installedResourcesCount,
+              }),
         };
         return toolOk(out, maxOutputChars);
       }
@@ -772,33 +864,294 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
           : formatFlaskError(resp, maxOutputChars);
       }
 
-      if (!params.download_id) {
+      const rawIds: string[] = [];
+      if (typeof params.download_id === "string" && params.download_id.trim()) {
+        rawIds.push(params.download_id.trim());
+      }
+      if (Array.isArray(params.download_ids)) {
+        for (const id of params.download_ids) {
+          if (typeof id === "string" && id.trim()) rawIds.push(id.trim());
+        }
+      }
+      const ids = Array.from(new Set(rawIds));
+      if (ids.length === 0) {
         return toolError(
           {
-            error: `download_id is required for ${action}`,
+            error: `download_id or download_ids is required for ${action}`,
             hint: "Call download_tasks(action='snapshot') first to get download_id.",
           },
           maxOutputChars
         );
       }
-      const resp = await flask.requestJson(
-        "POST",
-        `/api/downloads/${encodeURIComponent(params.download_id)}/${action}`,
-        { signal }
-      );
-      if (!resp.ok) {
-        return formatFlaskError(resp, maxOutputChars);
+      if (ids.length > 50) {
+        return toolError({ error: "download_ids supports at most 50 IDs per call" }, maxOutputChars);
       }
-      return toolOk({ ok: true, status: resp.status, data: resp.data }, maxOutputChars);
+      if (ids.length === 1 && !Array.isArray(params.download_ids)) {
+        const resp = await flask.requestJson(
+          "POST",
+          `/api/downloads/${encodeURIComponent(ids[0]!)}/${action}`,
+          { signal }
+        );
+        if (!resp.ok) {
+          return formatFlaskError(resp, maxOutputChars);
+        }
+        return toolOk({ ok: true, status: resp.status, data: resp.data }, maxOutputChars);
+      }
+
+      const succeeded: Array<Record<string, unknown>> = [];
+      const failed: Array<Record<string, unknown>> = [];
+      for (const id of ids) {
+        const resp = await flask.requestJson(
+          "POST",
+          `/api/downloads/${encodeURIComponent(id)}/${action}`,
+          { signal }
+        );
+        if (resp.ok) {
+          succeeded.push({ download_id: id, data: resp.data });
+        } else {
+          const info = extractFlaskErrorInfo({ status: resp.status, data: resp.data });
+          failed.push({ download_id: id, status: resp.status, ...info });
+        }
+      }
+      const batchPayload: Record<string, unknown> = {
+        action,
+        total: ids.length,
+        succeeded_count: succeeded.length,
+        failed_count: failed.length,
+        ...(succeeded.length > 0 ? { succeeded } : {}),
+        ...(failed.length > 0 ? { failed } : {}),
+      };
+      if (failed.length > 0) {
+        return toolError(
+          {
+            error:
+              succeeded.length > 0
+                ? `${action} partially failed: ${succeeded.length}/${ids.length} succeeded, ${failed.length} failed`
+                : `All ${ids.length} ${action} operations failed`,
+            extra: { ...batchPayload, status: succeeded.length > 0 ? "partial" : "error" },
+          },
+          maxOutputChars
+        );
+      }
+      return toolOk({ ok: true, ...batchPayload }, maxOutputChars);
     },
   });
+
+  const DownloadItemSchema = Type.Object({
+    source: Type.Optional(Type.Union([Type.Literal("civitai"), Type.Literal("whitelist"), Type.Literal("url")], { description: "Optional override; auto-inferred if omitted" })),
+    model_id: Type.Optional(Type.Number({ description: "CivitAI model ID" })),
+    version_id: Type.Optional(Type.Number({ description: "CivitAI version ID" })),
+    url: Type.Optional(Type.String({ description: "Direct URL (auto-resolved for official sha256)" })),
+    filename: Type.Optional(Type.String({ description: "Target basename without '/'" })),
+    model_type: Type.Optional(Type.String({ description: "ComfyUI model dir key (e.g. checkpoints, loras, vae)" })),
+    target_path: Type.Optional(Type.String({ description: "Override save dir or full path for whitelist/url downloads (must be inside {workspace} or {ComfyUI}); ignored for CivitAI (auto-classifies and returns 409 dir_options when ambiguous)" })),
+    dir_keys: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "409 needs_classification map: {filename: dir_key}" })),
+    sha256: Type.Optional(Type.String({ description: "Official catalog SHA256" })),
+    headers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Custom HTTP headers (whitelist/url only)" })),
+  });
+
+  type DownloadItemParams = {
+    source?: "civitai" | "whitelist" | "url";
+    model_id?: number;
+    version_id?: number;
+    url?: string;
+    filename?: string;
+    model_type?: string;
+    target_path?: string;
+    dir_keys?: Record<string, string>;
+    sha256?: string;
+    headers?: Record<string, string>;
+  };
+
+  type SingleDownloadOutcome =
+    | { outcome: "already_complete"; data: Record<string, unknown>; existed: boolean; label: string }
+    | { outcome: "submitted"; download_id: string; data: Record<string, unknown>; label: string }
+    | { outcome: "needs_classification"; detail: unknown; label: string }
+    | {
+        outcome: "error";
+        label: string;
+        status?: number;
+        error?: string;
+        error_code?: string;
+        hint?: string;
+        data?: unknown;
+        extra?: Record<string, unknown>;
+      };
+
+  async function submitSingleDownloadItem(
+    item: DownloadItemParams,
+    signal?: AbortSignal
+  ): Promise<SingleDownloadOutcome> {
+    const inferredSource: "civitai" | "whitelist" | "url" =
+      item.source ||
+      (item.model_id !== undefined ? "civitai" : item.sha256 ? "whitelist" : "url");
+
+    const rawTargetPath = item.target_path?.trim() || "";
+    const rawFilename = item.filename?.trim() || "";
+    let resolvedFilename = rawFilename;
+    const fallbackLabel =
+      rawFilename ||
+      (item.model_id !== undefined ? `CivitAI #${item.model_id}` : item.sha256?.slice(0, 12) || item.url || "download");
+
+    const body: Record<string, unknown> = { source: inferredSource };
+    if (inferredSource === "civitai") {
+      if (item.model_id === undefined) {
+        return { outcome: "error", label: fallbackLabel, error: "model_id is required for CivitAI downloads" };
+      }
+      const rawModelType = item.model_type?.trim() || "";
+      const liftedModelType =
+        !rawModelType && rawTargetPath && !rawTargetPath.includes("/") && isKnownModelDirKey(rawTargetPath)
+          ? rawTargetPath
+          : rawModelType;
+      resolvedFilename = rawFilename;
+      body.model_id = item.model_id;
+      if (item.version_id !== undefined) body.version_id = item.version_id;
+      if (liftedModelType) body.model_type = liftedModelType;
+      if (rawFilename) body.custom_filename = rawFilename;
+      if (item.dir_keys) body.dir_keys = item.dir_keys;
+    } else if (inferredSource === "whitelist") {
+      const shaCandidates = item.sha256 ? findOfficialModelVersionsBySha256(item.sha256) : [];
+      const officialHit = findOfficialModelVersion({
+        sha256: item.sha256,
+        url: item.url,
+        filename: rawFilename,
+        target_path: rawTargetPath,
+        strict: true,
+      });
+      if (item.sha256 && !officialHit && !item.url && shaCandidates.length > 1) {
+        return {
+          outcome: "error",
+          label: fallbackLabel,
+          status: 409,
+          error_code: "ambiguous_sha256",
+          error: `SHA256 '${item.sha256}' matches multiple official catalog files`,
+          hint: "Pass filename or target_path to select the target file.",
+          extra: {
+            candidates: shaCandidates.map((m) => ({
+              filename: m.version.filename,
+              target_path: m.version.target_path,
+            })),
+          },
+        };
+      }
+      const resolvedUrl = (item.url || officialHit?.version.url || "").trim();
+      if (item.sha256 && !resolvedUrl) {
+        return {
+          outcome: "error",
+          label: fallbackLabel,
+          status: 404,
+          error_code: "sha256_not_found",
+          error: `SHA256 '${item.sha256}' was not found in the official model catalog`,
+          hint: "Use model_search(source='official') for catalog entries, model_get_remote(sha256=...) for CivitAI models, or provide a direct url.",
+        };
+      }
+      const target = resolveDownloadTarget({
+        targetPath: item.target_path,
+        filename: item.filename,
+        modelType: item.model_type,
+        fallbackFilename: officialHit?.version.filename,
+        fallbackTargetPath: officialHit?.version.target_path,
+        fallbackModelType: officialHit?.version.model_type,
+      });
+      resolvedFilename = target.filename;
+      body.url = resolvedUrl;
+      body.filename = target.filename;
+      if (target.modelType) body.model_type = target.modelType;
+      if (target.targetPath) body.target_path = target.targetPath;
+      if (item.headers) body.headers = item.headers;
+      const meta: Record<string, unknown> = {};
+      const resolvedSha = (item.sha256 || officialHit?.version.sha256 || "").trim();
+      if (resolvedSha) meta.sha256 = resolvedSha;
+      if (target.modelType) meta.category = target.modelType;
+      if (officialHit) {
+        const { entry, version } = officialHit;
+        meta.model_id = String(entry.id);
+        meta.version_id = String(version.id);
+        meta.model_name = entry.name;
+        if (version.name) meta.version_name = version.name;
+        if (entry.type) meta.model_type = entry.type;
+        if (version.provider) meta.provider = version.provider;
+        if (version.base_model) meta.base_model = version.base_model;
+        if (version.architecture) meta.architecture = version.architecture;
+        if (typeof version.is_model === "boolean") meta.is_model = version.is_model;
+        if (version.size_bytes > 0) meta.size_bytes = version.size_bytes;
+        if (version.trained_words.length > 0) meta.trained_words = version.trained_words;
+        const coverUrl = version.image_url || entry.image_url || "";
+        if (coverUrl) meta.image_url = coverUrl;
+        if (Array.isArray(version.images) && version.images.length > 0) meta.images = version.images;
+        if (entry.author) meta.author = entry.author;
+        if (entry.source_url) meta.source_url = entry.source_url;
+      }
+      if (Object.keys(meta).length > 0) body.meta = meta;
+    } else {
+      const target = resolveDownloadTarget({
+        targetPath: item.target_path,
+        filename: item.filename,
+        modelType: item.model_type,
+      });
+      resolvedFilename = target.filename;
+      body.url = item.url || "";
+      body.filename = target.filename;
+      if (target.modelType) body.model_type = target.modelType;
+      if (target.saveDir) body.save_dir = target.saveDir;
+      if (item.headers) body.headers = item.headers;
+    }
+
+    const resp = await flask.requestJson<Record<string, unknown>>("POST", "/api/downloads", {
+      body,
+      timeoutMs: 40_000,
+      signal,
+    });
+    if (resp.status === 409) {
+      return {
+        outcome: "needs_classification",
+        label: resolvedFilename || fallbackLabel,
+        detail: resp.data,
+      };
+    }
+    if (!resp.ok) {
+      return {
+        outcome: "error",
+        label: resolvedFilename || fallbackLabel,
+        status: resp.status,
+        data: resp.data,
+      };
+    }
+    const dlData = compactDownloadTaskPayload(
+      resp.data && typeof resp.data === "object" ? { ...resp.data } : {}
+    ) as Record<string, unknown>;
+    const dlId =
+      typeof dlData.download_id === "string"
+        ? dlData.download_id
+        : typeof dlData.id === "string"
+          ? dlData.id
+          : "";
+    const dlStatus = String(dlData.status || "").toLowerCase();
+    const dlMeta =
+      dlData.meta && typeof dlData.meta === "object" ? (dlData.meta as Record<string, unknown>) : null;
+    const existed = dlData.existed === true || dlMeta?.existed === true;
+    const alreadyComplete = existed || dlStatus === "complete" || dlStatus === "completed";
+    const labelName = String(resolvedFilename || dlData.filename || dlId || fallbackLabel);
+    if (alreadyComplete) {
+      return { outcome: "already_complete", data: dlData, existed, label: labelName };
+    }
+    return { outcome: "submitted", download_id: dlId, data: dlData, label: labelName };
+  }
 
   const downloadSubmit = defineTool({
     name: "download_submit",
     label: "提交模型或文件下载",
     description:
-      "Submit a model/file download into the workspace. Source infers: model_id -> civitai, sha256 -> whitelist (auto-fills official catalog fields & registers metadata), else url.",
+      "Submit one or multiple (via items[]) model/file downloads into the workspace. Multiple items are tracked as a single background batch with one completion notification. Source infers: model_id -> civitai, sha256 -> whitelist (auto-fills official catalog fields & registers metadata), else url.",
     parameters: Type.Object({
+      items: Type.Optional(
+        Type.Array(DownloadItemSchema, {
+          description: "Batch download list (1-20 items); tracked together as one background task with one completion notification",
+        })
+      ),
+      intent: Type.Optional(
+        Type.String({ description: "Short action-object phrase in the user's language explaining what is being downloaded (6-15 chars/words, no tool name)" })
+      ),
       source: Type.Optional(Type.Union([Type.Literal("civitai"), Type.Literal("whitelist"), Type.Literal("url")], { description: "Optional override; auto-inferred if omitted" })),
       model_id: Type.Optional(Type.Number({ description: "CivitAI model ID" })),
       version_id: Type.Optional(Type.Number({ description: "CivitAI version ID" })),
@@ -812,126 +1165,184 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
       wait_seconds: Type.Optional(Type.Number({ description: "Sync wait in seconds (0-60, default: 0)" })),
     }),
     async execute(toolCallId, params, signal) {
-      const inferredSource: "civitai" | "whitelist" | "url" =
-        params.source ||
-        (params.model_id !== undefined ? "civitai" : params.sha256 ? "whitelist" : "url");
-
-      const rawTargetPath = params.target_path?.trim() || "";
-      const rawFilename = params.filename?.trim() || "";
-      let resolvedFilename = rawFilename;
-
-      const body: Record<string, unknown> = { source: inferredSource };
-      if (inferredSource === "civitai") {
-        if (params.model_id === undefined) {
-          return toolError({ error: "model_id is required for CivitAI downloads" }, maxOutputChars);
+      if (params.items !== undefined) {
+        if (!Array.isArray(params.items) || params.items.length === 0) {
+          return toolError({ error: "items must be a non-empty array (1-20 items)" }, maxOutputChars);
         }
-        const rawModelType = params.model_type?.trim() || "";
-        const liftedModelType =
-          !rawModelType && rawTargetPath && !rawTargetPath.includes("/") && isKnownModelDirKey(rawTargetPath)
-            ? rawTargetPath
-            : rawModelType;
-        resolvedFilename = rawFilename;
-        body.model_id = params.model_id;
-        if (params.version_id !== undefined) body.version_id = params.version_id;
-        if (liftedModelType) body.model_type = liftedModelType;
-        if (rawFilename) body.custom_filename = rawFilename;
-        if (params.dir_keys) body.dir_keys = params.dir_keys;
-      } else if (inferredSource === "whitelist") {
-        const shaCandidates = params.sha256 ? findOfficialModelVersionsBySha256(params.sha256) : [];
-        const officialHit = findOfficialModelVersion({
-          sha256: params.sha256,
-          url: params.url,
-          filename: rawFilename,
-          target_path: rawTargetPath,
-          strict: true,
-        });
-        if (params.sha256 && !officialHit && !params.url && shaCandidates.length > 1) {
-          return toolError(
-            {
-              status: 409,
-              error_code: "ambiguous_sha256",
-              error: `SHA256 '${params.sha256}' matches multiple official catalog files`,
-              hint: "Pass filename or target_path to select the target file.",
-              extra: {
-                candidates: shaCandidates.map((m) => ({
-                  filename: m.version.filename,
-                  target_path: m.version.target_path,
+        if (params.items.length > 20) {
+          return toolError({ error: "items supports at most 20 files per call" }, maxOutputChars);
+        }
+        const alreadyComplete: Array<{ index: number; filename: string; status: string; data: Record<string, unknown> }> = [];
+        const submitted: Array<{ index: number; download_id: string; filename: string; data: Record<string, unknown> }> = [];
+        const seenDownloadIds = new Set<string>();
+        const needsClassification: Array<{ index: number; label: string; detail: unknown }> = [];
+        const failed: Array<{
+          index: number;
+          label: string;
+          status?: number;
+          error?: string;
+          error_code?: string;
+          detail?: string;
+          hint?: string;
+        }> = [];
+
+        for (let i = 0; i < params.items.length; i += 1) {
+          const res = await submitSingleDownloadItem(params.items[i]!, signal);
+          if (res.outcome === "already_complete") {
+            alreadyComplete.push({
+              index: i,
+              filename: res.label,
+              status: res.existed ? "already_exists" : "done",
+              data: res.data,
+            });
+          } else if (res.outcome === "submitted") {
+            if (!res.download_id || !seenDownloadIds.has(res.download_id)) {
+              if (res.download_id) seenDownloadIds.add(res.download_id);
+              submitted.push({
+                index: i,
+                download_id: res.download_id,
+                filename: res.label,
+                data: res.data,
+              });
+            }
+          } else if (res.outcome === "needs_classification") {
+            needsClassification.push({ index: i, label: res.label, detail: res.detail });
+          } else {
+            const parsedErr = extractFlaskErrorInfo({
+              status: res.status,
+              error: res.error,
+              error_code: res.error_code,
+              hint: res.hint,
+              data: res.data,
+            });
+            failed.push({
+              index: i,
+              label: res.label,
+              ...(res.status !== undefined ? { status: res.status } : {}),
+              ...parsedErr,
+              ...(res.extra || {}),
+            });
+          }
+        }
+
+        const total = params.items.length;
+        const batchExtras: Record<string, unknown> = {
+          total,
+          submitted: submitted.length,
+          ...(alreadyComplete.length > 0
+            ? {
+                already_complete: alreadyComplete.map((a) => ({
+                  index: a.index,
+                  filename: a.filename,
+                  status: a.status,
                 })),
+              }
+            : {}),
+          ...(needsClassification.length > 0 ? { needs_classification: needsClassification } : {}),
+          ...(failed.length > 0 ? { failed } : {}),
+        };
+
+        if (submitted.length === 0) {
+          if (alreadyComplete.length === 0) {
+            return toolError(
+              {
+                error:
+                  needsClassification.length > 0 && failed.length === 0
+                    ? "Target directory classification required for batch items"
+                    : "All batch download submissions failed",
+                hint:
+                  needsClassification.length > 0
+                    ? "Re-submit items requiring classification with dir_keys based on detail.dir_options."
+                    : "Inspect failed[].error for root causes.",
+                extra: {
+                  ...batchExtras,
+                  ...(needsClassification.length > 0 ? { status: "needs_classification" } : {}),
+                },
               },
-            },
-            maxOutputChars
-          );
-        }
-        const resolvedUrl = (params.url || officialHit?.version.url || "").trim();
-        if (params.sha256 && !resolvedUrl) {
-          return toolError(
+              maxOutputChars
+            );
+          }
+          const hasErrors = failed.length > 0 || needsClassification.length > 0;
+          if (hasErrors) {
+            return toolError(
+              {
+                error: `${alreadyComplete.length}/${total} already installed; ${failed.length + needsClassification.length} need attention`,
+                hint:
+                  needsClassification.length > 0 && failed.length === 0
+                    ? "Re-submit items requiring classification with dir_keys based on detail.dir_options."
+                    : "Inspect failed[].error for root causes.",
+                extra: {
+                  ...batchExtras,
+                  background: false,
+                  status: "partial",
+                  summary: `${alreadyComplete.length}/${total} already installed; ${failed.length + needsClassification.length} need attention`,
+                },
+              },
+              maxOutputChars
+            );
+          }
+          return toolOk(
             {
-              status: 404,
-              error_code: "sha256_not_found",
-              error: `SHA256 '${params.sha256}' was not found in the official model catalog`,
-              hint: "Use model_search(source='official') for catalog entries, model_get_remote(sha256=...) for CivitAI models, or provide a direct url.",
+              ok: true,
+              ...batchExtras,
+              background: false,
+              status: "done",
+              summary: `All ${alreadyComplete.length} file(s) already installed`,
             },
             maxOutputChars
           );
         }
-        const target = resolveDownloadTarget({
-          targetPath: params.target_path,
-          filename: params.filename,
-          modelType: params.model_type,
-          fallbackFilename: officialHit?.version.filename,
-          fallbackTargetPath: officialHit?.version.target_path,
-          fallbackModelType: officialHit?.version.model_type,
-        });
-        resolvedFilename = target.filename;
-        body.url = resolvedUrl;
-        body.filename = target.filename;
-        if (target.modelType) body.model_type = target.modelType;
-        if (target.targetPath) body.target_path = target.targetPath;
-        if (params.headers) body.headers = params.headers;
-        const meta: Record<string, unknown> = {};
-        const resolvedSha = (params.sha256 || officialHit?.version.sha256 || "").trim();
-        if (resolvedSha) meta.sha256 = resolvedSha;
-        if (target.modelType) meta.category = target.modelType;
-        if (officialHit) {
-          const { entry, version } = officialHit;
-          meta.model_id = String(entry.id);
-          meta.version_id = String(version.id);
-          meta.model_name = entry.name;
-          if (version.name) meta.version_name = version.name;
-          if (entry.type) meta.model_type = entry.type;
-          if (version.provider) meta.provider = version.provider;
-          if (version.base_model) meta.base_model = version.base_model;
-          if (version.architecture) meta.architecture = version.architecture;
-          if (typeof version.is_model === "boolean") meta.is_model = version.is_model;
-          if (version.size_bytes > 0) meta.size_bytes = version.size_bytes;
-          if (version.trained_words.length > 0) meta.trained_words = version.trained_words;
-          const coverUrl = version.image_url || entry.image_url || "";
-          if (coverUrl) meta.image_url = coverUrl;
-          if (Array.isArray(version.images) && version.images.length > 0) meta.images = version.images;
-          if (entry.author) meta.author = entry.author;
-          if (entry.source_url) meta.source_url = entry.source_url;
+
+        const trackedIds = submitted.map((s) => s.download_id).filter(Boolean);
+        const downloadLabels: Record<string, string> = {};
+        for (const s of submitted) {
+          if (s.download_id) downloadLabels[s.download_id] = s.filename;
         }
-        if (Object.keys(meta).length > 0) body.meta = meta;
-      } else {
-        const target = resolveDownloadTarget({
-          targetPath: params.target_path,
-          filename: params.filename,
-          modelType: params.model_type,
-        });
-        resolvedFilename = target.filename;
-        body.url = params.url || "";
-        body.filename = target.filename;
-        if (target.modelType) body.model_type = target.modelType;
-        if (target.saveDir) body.save_dir = target.saveDir;
-        if (params.headers) body.headers = params.headers;
+        const batchTasksSummary = submitted.map((s) => ({
+          index: s.index,
+          download_id: s.download_id,
+          filename: s.filename,
+        }));
+
+        if (taskCtx && trackedIds.length > 0) {
+          const isMulti = trackedIds.length > 1;
+          const intentLabel = params.intent?.trim();
+          const taskLabel =
+            intentLabel ||
+            (isMulti ? `Batch download (${trackedIds.length} files)` : `Download ${submitted[0]!.filename}`);
+          return runAndTrackAsyncJob(
+            taskCtx,
+            {
+              callId: toolCallId,
+              toolName: "download_submit",
+              label: taskLabel,
+              kind: "download",
+              ...(isMulti ? { targetIds: trackedIds, extra: { download_labels: downloadLabels } } : { targetId: trackedIds[0] }),
+              waitSeconds: params.wait_seconds ?? 0,
+              signal,
+            },
+            maxOutputChars,
+            {
+              buildExtra: (tracked) => {
+                const trackedObj =
+                  !tracked.background && tracked.result && typeof tracked.result === "object"
+                    ? (tracked.result as Record<string, unknown>)
+                    : null;
+                return {
+                  ...batchExtras,
+                  tasks: batchTasksSummary,
+                  ...(trackedObj ? { data: trackedObj } : {}),
+                };
+              },
+            }
+          );
+        }
+
+        return toolOk({ ok: true, ...batchExtras, tasks: batchTasksSummary }, maxOutputChars);
       }
 
-      const resp = await flask.requestJson<Record<string, unknown>>("POST", "/api/downloads", {
-        body,
-        timeoutMs: 40_000,
-        signal,
-      });
-      if (resp.status === 409) {
+      const single = await submitSingleDownloadItem(params, signal);
+      if (single.outcome === "needs_classification") {
         return toolError(
           {
             error: "Target directory classification required",
@@ -939,52 +1350,54 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
             extra: {
               status: "needs_classification",
               needs_classification: true,
-              detail: resp.data,
+              detail: single.detail,
             },
           },
           maxOutputChars
         );
       }
-      if (!resp.ok) {
-        return formatFlaskError(resp, maxOutputChars);
-      }
-      const dlData = compactDownloadTaskPayload(
-        resp.data && typeof resp.data === "object" ? { ...resp.data } : {}
-      );
-      const dlId =
-        typeof dlData.download_id === "string"
-          ? dlData.download_id
-          : typeof dlData.id === "string"
-            ? dlData.id
-            : "";
-      const dlStatus = String(dlData.status || "").toLowerCase();
-      const dlMeta = dlData.meta && typeof dlData.meta === "object" ? (dlData.meta as Record<string, unknown>) : null;
-      const existed = dlData.existed === true || dlMeta?.existed === true;
-      const alreadyComplete = existed || dlStatus === "complete" || dlStatus === "completed";
-      const labelName = String(resolvedFilename || dlData.filename || dlId);
-      if (alreadyComplete) {
-        return toolOk(
+      if (single.outcome === "error") {
+        if (single.data !== undefined && !single.error) {
+          return formatFlaskError(
+            { ok: false, status: single.status ?? 500, data: single.data },
+            maxOutputChars
+          );
+        }
+        return toolError(
           {
-            ok: true,
-            data: dlData,
-            background: false,
-            status: existed ? "already_exists" : "done",
-            summary: existed
-              ? `File already exists: ${labelName}`
-              : `Download completed: ${labelName}`,
+            ...(single.status !== undefined ? { status: single.status } : {}),
+            ...(single.error ? { error: single.error } : {}),
+            ...(single.error_code ? { error_code: single.error_code } : {}),
+            ...(single.hint ? { hint: single.hint } : {}),
+            ...(single.extra ? { extra: single.extra } : {}),
           },
           maxOutputChars
         );
       }
-      if (taskCtx && dlId) {
+      if (single.outcome === "already_complete") {
+        return toolOk(
+          {
+            ok: true,
+            data: single.data,
+            background: false,
+            status: single.existed ? "already_exists" : "done",
+            summary: single.existed
+              ? `File already exists: ${single.label}`
+              : `Download completed: ${single.label}`,
+          },
+          maxOutputChars
+        );
+      }
+      if (taskCtx && single.download_id) {
+        const intentLabel = params.intent?.trim();
         return runAndTrackAsyncJob(
           taskCtx,
           {
             callId: toolCallId,
             toolName: "download_submit",
-            label: `Download ${labelName}`,
+            label: intentLabel || `Download ${single.label}`,
             kind: "download",
-            targetId: dlId,
+            targetId: single.download_id,
             waitSeconds: params.wait_seconds ?? 0,
             signal,
           },
@@ -995,13 +1408,13 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
                 !tracked.background && tracked.result && typeof tracked.result === "object"
                   ? (tracked.result as Record<string, unknown>)
                   : null;
-              const finalData = trackedObj && trackedObj.found !== false ? trackedObj : dlData;
+              const finalData = trackedObj && trackedObj.found !== false ? trackedObj : single.data;
               return { data: finalData };
             },
           }
         );
       }
-      return toolOk({ ok: true, data: dlData }, maxOutputChars);
+      return toolOk({ ok: true, data: single.data }, maxOutputChars);
     },
   });
 

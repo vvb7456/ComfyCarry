@@ -371,8 +371,8 @@ function applyTaskAndModelType(args: Record<string, unknown>, gen: GenerateStore
   if (task === 'image' || task === 'video') {
     if (!modelType) {
       gen.activeTask = task
-      updated.push('task')
     }
+    updated.push('task')
   } else if (task === 'txt2img' || task === 't2i') {
     if (!modelType) gen.activeTask = 'image'
     if (gen.activeTask === 'image') {

@@ -240,6 +240,9 @@ export const useAgentStore = defineStore('agent', () => {
       label: typeof obj.label === 'string' && obj.label ? obj.label : id,
       kind: normalizeBackgroundTaskKind(obj.kind),
       ...(typeof obj.target_id === 'string' && obj.target_id ? { target_id: obj.target_id } : {}),
+      ...(Array.isArray(obj.target_ids)
+        ? { target_ids: obj.target_ids.map(String).filter(Boolean) }
+        : {}),
       ...(typeof obj.command === 'string' && obj.command ? { command: obj.command } : {}),
       status: normalizeBackgroundTaskStatus(obj.status),
       started_at: startedAt,
@@ -443,7 +446,25 @@ export const useAgentStore = defineStore('agent', () => {
     })
   }
 
+  function hasSessionRunningBackgroundTasks(sessionId: string): boolean {
+    const tasks = backgroundTasksBySession.value[sessionId]
+    if (tasks?.some(t => t.status === 'running')) return true
+    const list = messagesBySession.value[sessionId]
+    if (!list?.length) return false
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const m = list[i]!
+      if (m.role === 'user') break
+      if (m.tool_calls?.some(tc => tc.status === 'running' && Boolean(tc.task_id) && !tc.is_async_finish)) {
+        return true
+      }
+    }
+    return false
+  }
+
   function notifyPendingConfirm(sessionId: string, callId: string, label: string, summary?: string) {
+    if (config.value.ui?.sound_enabled) {
+      playAgentSound('attention')
+    }
     if (!shouldSendDesktopNotification()) return
     const rawBody = summary?.trim() || i18n.global.t('agent.notify.confirm_body', { tool: label })
     const body = rawBody.length > 140 ? `${rawBody.slice(0, 140)}…` : rawBody
@@ -451,6 +472,21 @@ export const useAgentStore = defineStore('agent', () => {
       title: i18n.global.t('agent.notify.confirm_title'),
       body,
       tag: `agent-confirm-${callId}`,
+      onClick: () => focusSessionFromNotification(sessionId),
+    })
+  }
+
+  function notifyPendingQuestion(sessionId: string, callId: string, question: string) {
+    if (config.value.ui?.sound_enabled) {
+      playAgentSound('attention')
+    }
+    if (!shouldSendDesktopNotification()) return
+    const rawBody = i18n.global.t('agent.notify.question_body', { question: question.trim() })
+    const body = rawBody.length > 140 ? `${rawBody.slice(0, 140)}…` : rawBody
+    sendAgentNotification({
+      title: i18n.global.t('agent.notify.question_title'),
+      body,
+      tag: `agent-question-${callId}`,
       onClick: () => focusSessionFromNotification(sessionId),
     })
   }
@@ -501,6 +537,10 @@ export const useAgentStore = defineStore('agent', () => {
   }
 
   const hasAnyRunning = computed(() => runningSessionIds.value.size > 0)
+
+  const hasAnyBackgroundTasks = computed(() =>
+    Object.values(backgroundTasksBySession.value).some(list => list.some(t => t.status === 'running')),
+  )
 
   // Cross-session takeover: active whenever ANY session is running a UI takeover tool.
   const takeover = computed<AgentTakeoverState>(() => {
@@ -642,6 +682,7 @@ export const useAgentStore = defineStore('agent', () => {
       statusNotice: activeStatusNotice.value,
       hasPendingConfirm: activeConfirmations.value.length > 0,
       hasPendingQuestion: activeQuestions.value.length > 0,
+      hasRunningBackgroundTasks: activeBackgroundTasks.value.length > 0,
       pendingConfirmCallIds,
       activeAssistantMsgId: activeAssistantMsgIdBySession.value[sid] ?? null,
       previousRows: previousTimelineRowsBySession.get(sid),
@@ -1467,6 +1508,16 @@ export const useAgentStore = defineStore('agent', () => {
     if (!msg && opts?.createIfMissing) {
       msg = ensureStreamingAssistantMessage(sessionId)
     }
+    if (!msg && opts?.aborted) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const candidate = list[i]
+        if (!candidate || candidate.role === 'user') break
+        if (candidate.role === 'assistant' && candidate.kind !== 'task_finish' && candidate.kind !== 'compaction') {
+          msg = candidate
+          break
+        }
+      }
+    }
     if (msg) {
       msg.streaming = false
       if (opts?.aborted) msg.aborted = true
@@ -1926,17 +1977,6 @@ export const useAgentStore = defineStore('agent', () => {
     return ok
   }
 
-  async function refreshSessionSnapshot(sessionId: string): Promise<void> {
-    if (runningSessionIds.value.has(sessionId) || compactingSessionIds.value.has(sessionId)) return
-    const res = await getResult<AgentSessionDetail>(
-      `/api/agent/sessions/${encodeURIComponent(sessionId)}`,
-      { silent: true },
-    )
-    if (!res.ok || !res.data) return
-    if (runningSessionIds.value.has(sessionId) || compactingSessionIds.value.has(sessionId)) return
-    applySessionDetail(sessionId, res.data)
-  }
-
   async function renameSession(sessionId: string, title: string): Promise<boolean> {
     return updateSessionSettings(sessionId, { title })
   }
@@ -2314,12 +2354,18 @@ export const useAgentStore = defineStore('agent', () => {
             tc.status = 'running'
             tc.task_id = data.task_id as string
             if (data.result !== undefined) tc.result = data.result
+            if (data.result_summary && typeof data.result_summary === 'object') {
+              tc.result_summary = data.result_summary as AgentToolCall['result_summary']
+            }
           } else {
             const ok = data.ok !== false && !data.is_error
             tc.status = data.denied ? 'denied' : (ok ? 'done' : 'error')
             tc.ended_at = now
             tc.duration_ms = typeof data.duration_ms === 'number' ? data.duration_ms : (now - tc.started_at)
             if (data.result !== undefined) tc.result = data.result
+            if (data.result_summary && typeof data.result_summary === 'object') {
+              tc.result_summary = data.result_summary as AgentToolCall['result_summary']
+            }
             if (typeof data.error === 'string') tc.error = data.error
             if (Array.isArray(data.images)) tc.images = data.images as AgentImageAttachment[]
             if (fileDiff) tc.file_diff = fileDiff
@@ -2458,6 +2504,7 @@ export const useAgentStore = defineStore('agent', () => {
               created_at: Date.now(),
             },
           ]
+          notifyPendingQuestion(sessionId, callId, question)
         }
         break
       }
@@ -2487,14 +2534,21 @@ export const useAgentStore = defineStore('agent', () => {
           splitIfPending: hasText || hasThinking || hasImages,
         })
         const isToolUseTurn = data.stop_reason === 'toolUse'
+        const isAbortedTurn = data.stop_reason === 'aborted'
         if (hasText) {
           msg.text = data.text as string
         }
         if (hasThinking) {
           msg.thinking = data.thinking as string
         }
+        if (typeof data.thinking_duration_ms === 'number' && Number.isFinite(data.thinking_duration_ms) && data.thinking_duration_ms > 0) {
+          msg.thinking_duration_ms = data.thinking_duration_ms
+        }
         if (typeof data.entry_id === 'string') {
           msg.entry_id = data.entry_id
+        }
+        if (isAbortedTurn) {
+          msg.aborted = true
         }
         closeThinkingOnMessage(msg)
         if (hasImages) {
@@ -2512,7 +2566,7 @@ export const useAgentStore = defineStore('agent', () => {
             const list = getSessionMessages(sessionId)
             const idx = list.indexOf(msg)
             if (idx >= 0) list.splice(idx, 1)
-          } else if (!open.value && data.stop_reason !== 'aborted') {
+          } else if (!open.value && data.stop_reason !== 'aborted' && !hasSessionRunningBackgroundTasks(sessionId)) {
             unreadCount.value += 1
           }
         }
@@ -2548,15 +2602,32 @@ export const useAgentStore = defineStore('agent', () => {
             contextUsageBySession.value[sessionId] = parsedUsage
           }
         }
+        const errMsg = typeof data.error_message === 'string' ? data.error_message : ''
+        if (!data.aborted && !errMsg) {
+          const summary = typeof data.summary === 'string' ? data.summary : ''
+          const tokensBefore =
+            typeof data.tokens_before === 'number' && Number.isFinite(data.tokens_before) && data.tokens_before > 0
+              ? Math.round(data.tokens_before)
+              : undefined
+          const list = getSessionMessages(sessionId)
+          list.push({
+            id: makeLocalId('cmp'),
+            role: 'system',
+            kind: 'compaction',
+            text: summary,
+            ...(tokensBefore !== undefined ? { tokens_before: tokensBefore } : {}),
+            timestamp: Date.now(),
+            streaming: false,
+          })
+        }
         if (data.reason === 'manual') {
-          const errMsg = typeof data.error_message === 'string' ? data.error_message : ''
           if (errMsg && !data.aborted) {
             lastError.value = errMsg
             toast(i18n.global.t('agent.context.compact_failed', { error: errMsg }), 'error')
           } else if (!data.aborted) {
             toast(i18n.global.t('agent.context.compact_done'), 'info')
             if (activeSessionId.value === sessionId) {
-              void refreshSessionSnapshot(sessionId)
+              void loadTree(sessionId)
             }
           }
         }
@@ -2710,12 +2781,12 @@ export const useAgentStore = defineStore('agent', () => {
         finalizeStreamingMessage(sessionId, { aborted: Boolean(data.aborted), cleanEnd: true })
         resetSessionRunTransientState(sessionId)
         clearSessionLock(sessionId)
-        if (!data.aborted && !hadError) {
+        if (!data.aborted && !hadError && !hasSessionRunningBackgroundTasks(sessionId)) {
           notifyRunOutcome(sessionId, 'done')
         }
         void loadSessions()
         if (activeSessionId.value === sessionId) {
-          void refreshSessionSnapshot(sessionId)
+          void loadTree(sessionId)
         }
         break
       }
@@ -3368,6 +3439,7 @@ export const useAgentStore = defineStore('agent', () => {
     activeStatusNotice,
     currentSessionLock,
     hasAnyRunning,
+    hasAnyBackgroundTasks,
     isTakeoverActive,
     configuredModels,
     activeProviderId,

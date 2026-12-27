@@ -83,7 +83,20 @@ export async function buildGenerateStateSummary(
     loras: state.loras.map(l => ({ ...l })),
     i2i: state.i2i.enabled || state.i2i.image ? { ...state.i2i } : { enabled: false },
     control_nets: activeCns,
-    hires: state.hires.enabled ? { ...state.hires } : { enabled: false },
+    hires: state.hires.enabled
+      ? {
+          enabled: true,
+          scale: state.hires.scale,
+          upscale_method: state.hires.upscaleMethod,
+          denoise: state.hires.denoise,
+          steps: state.hires.steps,
+          cfg: state.hires.cfg,
+          sampler: state.hires.sampler,
+          scheduler: state.hires.scheduler,
+          seed_mode: state.hires.seedMode,
+          seed_value: state.hires.seedValue,
+        }
+      : { enabled: false },
     upscale: state.upscale.enabled ? { ...state.upscale } : { enabled: false },
     face_detailer: state.faceDetailer.enabled ? { ...state.faceDetailer } : { enabled: false },
     refs: state.refs,

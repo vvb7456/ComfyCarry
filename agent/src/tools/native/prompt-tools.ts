@@ -1,6 +1,6 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { formatFlaskError, toolError, toolOk } from "../result.js";
+import { extractFlaskErrorInfo, formatFlaskError, toolError, toolOk } from "../result.js";
 import { encodePathSegments, type NativeToolContext } from "./shared.js";
 
 function normalizeWildcardName(raw: string): string {
@@ -174,7 +174,7 @@ export function createPromptNativeTools(ctx: NativeToolContext): ToolDefinition[
     name: "wildcard",
     label: "管理通配符",
     description:
-      "Manage ComfyUI wildcards (list, read, save, rename, create_folder, delete_folder, delete). save overwrites <name>.txt; delete_folder requires an empty folder; use __name__ in prompts.",
+      "Manage ComfyUI wildcards (list, read, save, rename, create_folder, delete_folder, delete). save overwrites <name>.txt; delete and delete_folder support batch names[]; delete_folder requires an empty folder; use __name__ in prompts.",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("list"),
@@ -186,6 +186,7 @@ export function createPromptNativeTools(ctx: NativeToolContext): ToolDefinition[
         Type.Literal("delete"),
       ]),
       name: Type.Optional(Type.String({ description: "Wildcard or folder path (e.g. styles/lighting); omit for list" })),
+      names: Type.Optional(Type.Array(Type.String(), { description: "Batch wildcard or folder paths for delete or delete_folder (1-50)" })),
       content: Type.Optional(Type.String({ description: "Full text for save (one entry per line)" })),
       new_name: Type.Optional(Type.String({ description: "New path for rename" })),
     }),
@@ -193,6 +194,67 @@ export function createPromptNativeTools(ctx: NativeToolContext): ToolDefinition[
       if (params.action === "list") {
         const resp = await flask.requestJson("GET", "/api/generate/wildcards", { signal });
         return resp.ok ? toolOk(resp.data, maxOutputChars) : formatFlaskError(resp, maxOutputChars);
+      }
+      if (params.action === "delete" || params.action === "delete_folder") {
+        const rawNames: string[] = [];
+        if (typeof params.name === "string" && params.name.trim()) rawNames.push(params.name);
+        if (Array.isArray(params.names)) rawNames.push(...params.names);
+        const cleaned = Array.from(new Set(rawNames.map(normalizeWildcardName).filter(Boolean)));
+        if (cleaned.length === 0) {
+          return toolError({ error: `name or names is required for ${params.action}` }, maxOutputChars);
+        }
+        if (cleaned.length > 50) {
+          return toolError({ error: "names supports at most 50 entries per call" }, maxOutputChars);
+        }
+        const endpointBase =
+          params.action === "delete_folder" ? "/api/generate/wildcard-folders" : "/api/generate/wildcards";
+        if (cleaned.length === 1 && !Array.isArray(params.names)) {
+          const singleName = cleaned[0]!;
+          const resp = await flask.requestJson(
+            "DELETE",
+            `${endpointBase}/${encodePathSegments(singleName)}`,
+            { signal }
+          );
+          return resp.ok
+            ? toolOk({ ok: true, action: params.action, name: singleName, data: resp.data }, maxOutputChars)
+            : formatFlaskError(resp, maxOutputChars);
+        }
+        const succeeded: Array<Record<string, unknown>> = [];
+        const failed: Array<Record<string, unknown>> = [];
+        for (const targetName of cleaned) {
+          const resp = await flask.requestJson(
+            "DELETE",
+            `${endpointBase}/${encodePathSegments(targetName)}`,
+            { signal }
+          );
+          if (resp.ok) {
+            succeeded.push({ name: targetName, data: resp.data });
+          } else {
+            const info = extractFlaskErrorInfo({ status: resp.status, data: resp.data });
+            failed.push({ name: targetName, status: resp.status, ...info });
+          }
+        }
+        const batchPayload: Record<string, unknown> = {
+          action: params.action,
+          total: cleaned.length,
+          succeeded_count: succeeded.length,
+          failed_count: failed.length,
+          ...(succeeded.length > 0 ? { succeeded } : {}),
+          ...(failed.length > 0 ? { failed } : {}),
+        };
+        if (failed.length > 0) {
+          return toolError(
+            {
+              error:
+                succeeded.length > 0
+                  ? `${params.action} partially failed: ${succeeded.length}/${cleaned.length} succeeded, ${failed.length} failed`
+                  : `All ${cleaned.length} ${params.action} operations failed`,
+              extra: { ...batchPayload, status: succeeded.length > 0 ? "partial" : "error" },
+            },
+            maxOutputChars
+          );
+        }
+        return toolOk({ ok: true, ...batchPayload }, maxOutputChars);
       }
       const cleanName = normalizeWildcardName(params.name || "");
       if (!cleanName) {
@@ -216,16 +278,6 @@ export function createPromptNativeTools(ctx: NativeToolContext): ToolDefinition[
           ? toolOk({ ok: true, action: "create_folder", name: cleanName, data: resp.data }, maxOutputChars)
           : formatFlaskError(resp, maxOutputChars);
       }
-      if (params.action === "delete_folder") {
-        const resp = await flask.requestJson(
-          "DELETE",
-          `/api/generate/wildcard-folders/${encodePathSegments(cleanName)}`,
-          { signal }
-        );
-        return resp.ok
-          ? toolOk({ ok: true, action: "delete_folder", name: cleanName, data: resp.data }, maxOutputChars)
-          : formatFlaskError(resp, maxOutputChars);
-      }
       if (params.action === "rename") {
         const cleanNew = normalizeWildcardName(params.new_name || "");
         if (!cleanNew) {
@@ -238,16 +290,6 @@ export function createPromptNativeTools(ctx: NativeToolContext): ToolDefinition[
         );
         return resp.ok
           ? toolOk({ ok: true, action: "rename", name: cleanName, new_name: cleanNew, data: resp.data }, maxOutputChars)
-          : formatFlaskError(resp, maxOutputChars);
-      }
-      if (params.action === "delete") {
-        const resp = await flask.requestJson(
-          "DELETE",
-          `/api/generate/wildcards/${encodePathSegments(cleanName)}`,
-          { signal }
-        );
-        return resp.ok
-          ? toolOk({ ok: true, action: "delete", name: cleanName, data: resp.data }, maxOutputChars)
           : formatFlaskError(resp, maxOutputChars);
       }
       const resp = await flask.requestJson(

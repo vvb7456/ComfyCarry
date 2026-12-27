@@ -199,32 +199,106 @@ const detailShellTail = computed(() => {
   return tailLines(live.output_tail || '', 14)
 })
 
+function formatSpeedValue(raw: unknown): string {
+  if (typeof raw === 'string' && raw.trim()) return raw.trim()
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    if (raw >= 1024 * 1024) return `${(raw / (1024 * 1024)).toFixed(1)} MB/s`
+    if (raw >= 1024) return `${(raw / 1024).toFixed(0)} KB/s`
+    return `${Math.round(raw)} B/s`
+  }
+  return ''
+}
+
+interface BatchDownloadRow {
+  id: string
+  filename: string
+  status: string
+  tone: 'active' | 'done' | 'error' | 'muted'
+  progress: number
+  speed: string
+  error: string
+}
+
+const detailDownloadItems = computed<BatchDownloadRow[]>(() => {
+  const live = panel.liveStatus.value
+  if (!live || live.kind !== 'download') return []
+  const sourceObj = (live.live && typeof live.live === 'object' ? live.live : live.result) as Record<string, unknown> | undefined
+  if (!sourceObj || !Array.isArray(sourceObj.items) || sourceObj.items.length === 0) return []
+  return sourceObj.items
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((entry, idx) => {
+      const rawStatus = String(entry.status || 'queued').toLowerCase()
+      const status = rawStatus === 'completed' ? 'complete' : rawStatus === 'error' ? 'failed' : rawStatus
+      const tone: BatchDownloadRow['tone'] =
+        status === 'complete' || status === 'cleared'
+          ? 'done'
+          : status === 'failed'
+            ? 'error'
+            : status === 'active'
+              ? 'active'
+              : 'muted'
+      const rawPct = typeof entry.progress === 'number' && Number.isFinite(entry.progress)
+        ? Math.min(100, Math.max(0, Math.round(entry.progress)))
+        : (tone === 'done' ? 100 : 0)
+      return {
+        id: String(entry.download_id || entry.id || idx),
+        filename: String(entry.filename || entry.download_id || `#${idx + 1}`),
+        status,
+        tone,
+        progress: rawPct,
+        speed: formatSpeedValue(entry.speed),
+        error: typeof entry.error === 'string' ? entry.error.trim() : '',
+      }
+    })
+})
+
+function downloadItemStatusText(item: BatchDownloadRow): string {
+  if (item.status === 'active') {
+    return item.speed ? `${item.progress}% · ${item.speed}` : `${item.progress}%`
+  }
+  const key = `agent.tasks.dl_status.${item.status}`
+  const translated = t(key)
+  return translated === key ? item.status : translated
+}
+
 const detailProgressRows = computed<Array<{ label: string; value: string }>>(() => {
   const live = panel.liveStatus.value
   if (!live || live.kind === 'shell') return []
   const rows: Array<{ label: string; value: string }> = []
-  if (live.summary) {
+  const extra = (live.live && typeof live.live === 'object' ? live.live : undefined) as Record<string, unknown> | undefined
+  const isBatchDownload = live.kind === 'download' && Boolean(extra?.batch || detailDownloadItems.value.length > 0)
+
+  if (!isBatchDownload && live.summary) {
     rows.push({ label: t('agent.tasks.field.status'), value: live.summary })
   }
-  const extra = live.live
-  if (extra && typeof extra === 'object') {
-    const obj = extra as Record<string, unknown>
-    if (typeof obj.progress === 'number') {
-      rows.push({ label: t('agent.tasks.field.progress'), value: `${Math.round(obj.progress)}%` })
-    } else if (obj.progress && typeof obj.progress === 'object') {
-      const p = obj.progress as Record<string, unknown>
+  if (extra) {
+    if (isBatchDownload) {
+      const total = typeof extra.total === 'number' ? extra.total : detailDownloadItems.value.length
+      const done = typeof extra.done_count === 'number'
+        ? extra.done_count
+        : detailDownloadItems.value.filter(i => i.tone === 'done').length
+      const pct = typeof extra.progress === 'number' ? Math.round(extra.progress) : undefined
+      rows.push({
+        label: t('agent.tasks.field.files'),
+        value: pct !== undefined ? `${done} / ${total} (${pct}%)` : `${done} / ${total}`,
+      })
+    } else if (typeof extra.progress === 'number') {
+      rows.push({ label: t('agent.tasks.field.progress'), value: `${Math.round(extra.progress)}%` })
+    } else if (extra.progress && typeof extra.progress === 'object') {
+      const p = extra.progress as Record<string, unknown>
       if (typeof p.percent === 'number') {
         rows.push({ label: t('agent.tasks.field.progress'), value: `${Math.round(p.percent)}%` })
       }
     }
-    if (typeof obj.speed === 'string' && obj.speed) {
-      rows.push({ label: t('agent.tasks.field.speed'), value: obj.speed })
+    const speedVal = formatSpeedValue(extra.speed)
+    if (speedVal) {
+      rows.push({ label: t('agent.tasks.field.speed'), value: speedVal })
     }
-    if (typeof obj.done_count === 'number' && typeof obj.total_count === 'number') {
-      rows.push({ label: t('agent.tasks.field.queue'), value: `${obj.done_count} / ${obj.total_count}` })
+    if (!isBatchDownload && typeof extra.done_count === 'number' && typeof extra.total_count === 'number') {
+      rows.push({ label: t('agent.tasks.field.queue'), value: `${extra.done_count} / ${extra.total_count}` })
     }
-    if (typeof obj.class_type === 'string' && obj.class_type) {
-      rows.push({ label: t('agent.tasks.field.node'), value: obj.class_type })
+    if (typeof extra.class_type === 'string' && extra.class_type) {
+      rows.push({ label: t('agent.tasks.field.node'), value: extra.class_type })
     }
   }
   return rows
@@ -409,7 +483,7 @@ async function onStopClick(taskId: string, event?: Event) {
           </div>
 
           <div v-else class="bg-task-detail__info" data-scrollable>
-            <div v-if="detailProgressRows.length === 0" class="bg-task-detail__empty">
+            <div v-if="detailProgressRows.length === 0 && detailDownloadItems.length === 0" class="bg-task-detail__empty">
               {{ detailTask.summary || t('agent.tasks.running_bg') }}
             </div>
             <div
@@ -419,6 +493,23 @@ async function onStopClick(taskId: string, event?: Event) {
             >
               <span class="bg-task-detail__k">{{ item.label }}</span>
               <span class="bg-task-detail__v">{{ item.value }}</span>
+            </div>
+            <div v-if="detailDownloadItems.length > 0" class="bg-dl-items">
+              <div
+                v-for="item in detailDownloadItems"
+                :key="item.id"
+                class="bg-dl-item"
+              >
+                <div class="bg-dl-item__row">
+                  <span class="bg-dl-item__dot" :class="`is-${item.tone}`" aria-hidden="true" />
+                  <span class="bg-dl-item__name" :title="item.filename">{{ item.filename }}</span>
+                  <span class="bg-dl-item__meta" :class="`is-${item.tone}`">{{ downloadItemStatusText(item) }}</span>
+                </div>
+                <div v-if="item.tone === 'active' || (item.tone === 'muted' && item.progress > 0)" class="bg-dl-item__bar">
+                  <span class="bg-dl-item__fill" :style="{ width: `${item.progress}%` }" />
+                </div>
+                <div v-if="item.error" class="bg-dl-item__err">{{ item.error }}</div>
+              </div>
             </div>
           </div>
         </div>
@@ -892,6 +983,100 @@ async function onStopClick(taskId: string, event?: Event) {
   color: var(--t1);
   word-break: break-word;
   line-height: 1.45;
+}
+
+.bg-dl-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
+}
+
+.bg-dl-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bg-dl-item__row {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 7px;
+}
+
+.bg-dl-item__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--t3);
+}
+
+.bg-dl-item__dot.is-active {
+  background: var(--ac2, var(--ac));
+}
+
+.bg-dl-item__dot.is-done {
+  background: var(--green);
+}
+
+.bg-dl-item__dot.is-error {
+  background: var(--red);
+}
+
+.bg-dl-item__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--t1);
+  font-size: 12px;
+}
+
+.bg-dl-item__meta {
+  font-family: var(--font-tabular);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--t3);
+  white-space: nowrap;
+}
+
+.bg-dl-item__meta.is-active {
+  color: var(--t2);
+}
+
+.bg-dl-item__meta.is-done {
+  color: var(--green);
+}
+
+.bg-dl-item__meta.is-error {
+  color: var(--red);
+}
+
+.bg-dl-item__bar {
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bd) 65%, transparent);
+  overflow: hidden;
+  margin-left: 13px;
+}
+
+.bg-dl-item__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ac2, var(--ac));
+  transition: width 0.25s ease;
+}
+
+.bg-dl-item__err {
+  margin-left: 13px;
+  color: var(--red);
+  font-size: 11px;
+  line-height: 1.35;
+  word-break: break-word;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -172,6 +172,9 @@ export function createUiTools(
     label: "修改生图画布参数",
     description: "Patch live Generate canvas parameters (auto-navigates to Generate page; requires ComfyUI online and idle background loop). Pass only fields to change.",
     parameters: Type.Object({
+      intent: Type.Optional(
+        Type.String({ description: "Short action-object phrase in the user's language explaining these canvas changes (6-15 chars/words, no tool name)" })
+      ),
       task: Type.Optional(
         Type.Union([
           Type.Literal("image"),
@@ -374,7 +377,8 @@ export function createUiTools(
       ),
     }),
     async execute(toolCallId, params, signal) {
-      const res = await dispatch(toolCallId, "ui_generate_set_params", params as Record<string, unknown>, signal);
+      const { intent: _intent, ...patchParams } = params as Record<string, unknown>;
+      const res = await dispatch(toolCallId, "ui_generate_set_params", patchParams, signal);
       return formatUiResult(res, maxOutputChars);
     },
   });

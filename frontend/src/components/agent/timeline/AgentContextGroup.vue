@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MsIcon from '@/components/ui/MsIcon.vue'
 import AgentToolCard from '@/components/agent/AgentToolCard.vue'
 import AgentReasoningBlock from '@/components/agent/timeline/AgentReasoningBlock.vue'
 import { splitFilePath } from '@/components/agent/diff/diffUtils'
 import { useDisclosure } from '@/composables/agent/useDisclosure'
+import { formatToolActionPhrase } from '@/composables/agent/useToolRegistry'
 import type { TimelineRow } from '@/composables/agent/timelineProjection'
 import { useFileViewerStore } from '@/stores/fileViewer'
 import type { AgentPendingConfirm } from '@/types/agent'
-import { findScrollParent } from '@/utils/dom'
 
 defineOptions({ name: 'AgentContextGroup' })
 
@@ -33,35 +33,14 @@ const emit = defineEmits<{
   imageLoad: []
 }>()
 
-const { t } = useI18n({ useScope: 'global' })
+const { t, locale } = useI18n({ useScope: 'global' })
 const fileViewerStore = useFileViewerStore()
-
-const rootRef = ref<HTMLElement | null>(null)
-const triggerRef = ref<HTMLElement | null>(null)
-
-function handleOpenChange(nextOpen: boolean) {
-  // Collapsing from a sticky header would strand the viewport below the group; compensate scroll before collapsing.
-  if (!nextOpen && rootRef.value && triggerRef.value) {
-    const marginTop = parseFloat(getComputedStyle(triggerRef.value).marginTop) || 0
-    const stuck =
-      triggerRef.value.getBoundingClientRect().top
-      - rootRef.value.getBoundingClientRect().top
-      - marginTop
-    if (stuck > 0) {
-      findScrollParent(rootRef.value, { includeOverlay: true, requireOverflow: true })?.scrollBy({
-        top: -stuck,
-        behavior: 'instant',
-      })
-    }
-  }
-  emit('update:open', nextOpen)
-}
 
 const disclosure = useDisclosure({
   open: () => props.open,
   defer: true,
   queue: 'deferred',
-  onOpenChange: handleOpenChange,
+  onOpenChange: (nextOpen) => emit('update:open', nextOpen),
 })
 
 interface ActivityHeaderParts {
@@ -79,6 +58,25 @@ interface ActivityHeaderParts {
 const headerParts = computed<ActivityHeaderParts>(() => {
   const s = props.row.summary
   const live = props.row.streaming
+  const isZh = String(locale.value || '').toLowerCase().startsWith('zh')
+
+  if (live) {
+    for (let i = props.row.items.length - 1; i >= 0; i -= 1) {
+      const item = props.row.items[i]
+      if (item?.kind === 'tool' && item.toolCall.status === 'running') {
+        const phrase = formatToolActionPhrase(item.toolCall.name, item.toolCall.args, {
+          running: true,
+          isZh,
+          fallbackLabel: item.toolCall.label,
+        })
+        const secondary = s.totalSteps > 1
+          ? t('agent.timeline.steps_total', { count: s.totalSteps })
+          : ''
+        const fullText = [phrase, secondary ? `· ${secondary}` : ''].filter(Boolean).join(' ')
+        return { verb: phrase, subject: '', secondary, fullText }
+      }
+    }
+  }
 
   let verb = ''
   let subject = ''
@@ -147,12 +145,10 @@ function toggleReadBatch(key: string) {
 
 <template>
   <div
-    ref="rootRef"
     class="context-group"
     :class="{ 'is-open': disclosure.open.value }"
   >
     <button
-      ref="triggerRef"
       type="button"
       class="context-group-trigger"
       :aria-expanded="disclosure.open.value"
@@ -298,14 +294,6 @@ function toggleReadBatch(key: string) {
   cursor: pointer;
   min-width: 0;
   transition: color 0.14s ease;
-}
-
-.context-group.is-open > .context-group-trigger {
-  position: sticky;
-  top: 0;
-  z-index: var(--z-sticky, 20);
-  width: calc(100% + 6px);
-  background: var(--msg-canvas, var(--bg2));
 }
 
 .context-group-trigger:focus-visible {

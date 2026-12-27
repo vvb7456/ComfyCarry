@@ -8,8 +8,11 @@ import { splitFilePath } from '@/components/agent/diff/diffUtils'
 import { useDisclosure } from '@/composables/agent/useDisclosure'
 import {
   extractToolFilePath,
+  extractToolIntent,
   extractToolSubtitle,
-  formatToolShortLabel,
+  formatAsyncFinishLabel,
+  formatToolActionPhrase,
+  formatToolResultBadge,
   getToolMeta,
 } from '@/composables/agent/useToolRegistry'
 import type { IconName } from '@/config/icon-codepoints'
@@ -60,16 +63,30 @@ const isFileTool = computed(() =>
   Boolean(filePath.value && (toolMeta.value.isFileEdit || toolMeta.value.isFileRead || fileDiff.value)),
 )
 
+const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+
+const hasExplicitIntent = computed(() =>
+  Boolean(extractToolIntent(props.pendingConfirm?.args ?? props.toolCall.args)),
+)
+
 const displayLabel = computed(() => {
   if (props.toolCall.is_async_finish && props.toolCall.label) {
-    return props.toolCall.label
+    return formatAsyncFinishLabel(props.toolCall.label, effectiveStatus.value, isZh.value)
   }
-  return formatToolShortLabel(
+  return formatToolActionPhrase(
     props.toolCall.name,
     props.pendingConfirm?.args ?? props.toolCall.args,
-    String(locale.value || '').toLowerCase().startsWith('zh'),
-    props.pendingConfirm?.label || props.toolCall.label,
+    {
+      running: isRunning.value,
+      isZh: isZh.value,
+      fallbackLabel: props.pendingConfirm?.label || props.toolCall.label,
+    },
   )
+})
+
+const resultBadgeText = computed(() => {
+  if (isError.value || effectiveStatus.value === 'denied') return ''
+  return formatToolResultBadge(props.toolCall.result_summary, isZh.value)
 })
 
 const labelTitle = computed(() => {
@@ -79,6 +96,7 @@ const labelTitle = computed(() => {
 
 const fullSubtitle = computed(() => {
   if (filePath.value) return filePath.value
+  if (hasExplicitIntent.value) return ''
   return extractToolSubtitle(
     props.toolCall,
     props.pendingConfirm?.args ?? props.toolCall.args,
@@ -91,6 +109,7 @@ const headerSubtitle = computed(() => {
     const { dir, name } = splitFilePath(filePath.value)
     return dir ? `${dir}${name}` : name
   }
+  if (hasExplicitIntent.value) return ''
   return extractToolSubtitle(
     props.toolCall,
     props.pendingConfirm?.args ?? props.toolCall.args,
@@ -156,7 +175,7 @@ const semanticArgs = computed<{ command: string; extra: string }>(() => {
     : (typeof args.cmd === 'string' ? args.cmd.trim() : '')
 
   const restEntries = keys
-    .filter(k => !(cmdVal && (k === 'command' || k === 'cmd')))
+    .filter(k => k !== 'intent' && !(cmdVal && (k === 'command' || k === 'cmd')))
     .map(k => [k, args[k]] as const)
 
   if (!restEntries.length) {
@@ -354,6 +373,10 @@ async function copyOutput(kind: 'error' | 'output') {
 
         <span v-if="isError" class="tool-error-badge">
           {{ t('agent.tool.status_error') }}
+        </span>
+
+        <span v-if="resultBadgeText" class="tool-step-result-meta">
+          {{ resultBadgeText }}
         </span>
 
         <span v-if="durationText" class="tool-step-duration">
@@ -621,6 +644,13 @@ async function copyOutput(kind: 'error' | 'output') {
   font-size: var(--text-xxs);
   font-weight: 600;
   line-height: 1.3;
+  white-space: nowrap;
+}
+
+.tool-step-result-meta {
+  flex-shrink: 0;
+  font-size: var(--text-xxs);
+  color: var(--tool-muted);
   white-space: nowrap;
 }
 

@@ -239,12 +239,21 @@
     "error_title": "Pi Agent Failed",
     "error_body": "Run failed in \"{session}\"",
     "confirm_title": "Pi Agent Needs Confirmation",
-    "confirm_body": "Confirm execution of: {tool}"
+    "confirm_body": "Confirm execution of: {tool}",
+    "question_title": "Pi Agent Has a Question",
+    "question_body": "{question}"
   },
   "thinking": {
-    "label": "Thinking",
     "running": "Thinking...",
+    "thought_seconds": "Thought for {seconds}s",
+    "thought_minutes": "Thought for {minutes}m",
+    "thought_minutes_seconds": "Thought for {minutes}m {seconds}s",
     "collapse": "Collapse thought"
+  },
+  "compaction": {
+    "label": "Context compacted",
+    "collapse": "Collapse summary",
+    "tokens_before": "Before compaction: {tokens} tokens"
   },
   "tool": {
     "status_running": "Running",
@@ -463,7 +472,17 @@
       "progress": "Progress",
       "speed": "Speed",
       "queue": "Queue",
+      "files": "Files",
       "node": "Node"
+    },
+    "dl_status": {
+      "active": "Downloading",
+      "queued": "Queued",
+      "paused": "Paused",
+      "complete": "Done",
+      "cleared": "Done",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
     },
     "status": {
       "done": "Completed",

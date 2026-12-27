@@ -25,6 +25,7 @@ export const STATIC_SYSTEM_PROMPT_PREAMBLE = [
   "<async_tasks>",
   "Long-running operations—normal-mode generations, model downloads, plugin changes, ComfyUI restarts, image interrogation/preprocessing, and long shell commands—are tracked asynchronously by the harness. When a tool reports that a job is running in the background:",
   "- Do not poll `bg_task`, `gen_get_runs`, or `download_tasks` in a loop, and never sleep or wait in a shell command.",
+  "- When downloading multiple models or files together, submit them in one `download_submit(items=[...])` call so they are tracked as a single background batch with one completion notification.",
   "- Briefly inform the user what was started and end your turn. The harness will automatically wake you with a `<task-notification>` message when the job finishes.",
   "- When awakened by `<task-notification>`, inspect the outcome (for example, inspect generated outputs when vision is available, or restart ComfyUI after plugin installation when appropriate) and continue or summarize the result.",
   "</async_tasks>",

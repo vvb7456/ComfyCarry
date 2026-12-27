@@ -167,6 +167,7 @@ class DownloadEngine:
                         continue
                     old_status = task.status
                     task.status = DownloadStatus.FAILED
+                    task.speed = 0
                     task.error = "引擎停止时取消完成登记"
                     task.completed_at = time.time()
                     task.completion_in_progress = False
@@ -433,6 +434,7 @@ class DownloadEngine:
                     and task.status in (DownloadStatus.QUEUED, DownloadStatus.ACTIVE, DownloadStatus.PAUSED)):
                 old_status = task.status
                 task.status = DownloadStatus.CANCELLED
+                task.speed = 0
                 task.completed_at = time.time()
             elif not task.completion_in_progress and task.status == DownloadStatus.CANCELLED:
                 # 轮询线程在 forceRemove 返回前已抢先看到 removed 并完成状态更新与清理
@@ -475,6 +477,7 @@ class DownloadEngine:
                 return False
             old_status = task.status
             task.status = DownloadStatus.PAUSED
+            task.speed = 0
 
         self._fire_status_change(task, old_status, DownloadStatus.PAUSED)
         logger.info(f"[download_engine] 已暂停 {download_id}")
@@ -724,6 +727,7 @@ class DownloadEngine:
             with self._lock:
                 if task.meta.get("completion_requires_callback"):
                     task.status = DownloadStatus.FAILED
+                    task.speed = 0
                     task.error = f"完成下载后的登记失败: {e}"
                     task.completed_at = time.time()
                 elif task.on_complete is callback:
@@ -751,6 +755,7 @@ class DownloadEngine:
             logger.error(f"[download_engine] 提交完成回调失败: {e}")
             with self._lock:
                 task.status = DownloadStatus.FAILED
+                task.speed = 0
                 task.error = f"完成下载后的登记失败: {e}"
                 task.completed_at = time.time()
                 task.completion_in_progress = False
@@ -765,12 +770,14 @@ class DownloadEngine:
             logger.exception("[download_engine] 完成处理异常")
             with self._lock:
                 task.status = DownloadStatus.FAILED
+                task.speed = 0
                 task.error = f"完成下载后的登记失败: {e}"
                 task.completed_at = time.time()
 
         with self._lock:
             if task.status != DownloadStatus.FAILED:
                 task.status = DownloadStatus.COMPLETE
+            task.speed = 0
             task.completion_in_progress = False
             final_status = task.status
             self._completion_futures.pop(task.download_id, None)
@@ -813,16 +820,20 @@ class DownloadEngine:
                 task.status = DownloadStatus.ACTIVE
             elif aria2_status == "waiting":
                 task.status = DownloadStatus.QUEUED
+                task.speed = 0
             elif aria2_status == "paused":
                 task.status = DownloadStatus.PAUSED
+                task.speed = 0
             elif aria2_status == "complete":
                 if not task.completion_in_progress:
                     task.progress = 100.0
+                    task.speed = 0
                     task.completed_at = time.time()
                     task.completion_in_progress = True
                     fire_complete = True
             elif aria2_status == "error":
                 task.status = DownloadStatus.FAILED
+                task.speed = 0
                 error_code = status.get("errorCode", "")
                 error_msg = status.get("errorMessage", "")
                 task.error = f"[{error_code}] {error_msg}" if error_code else error_msg
@@ -837,6 +848,7 @@ class DownloadEngine:
             elif aria2_status == "removed":
                 if task.status != DownloadStatus.CANCELLED:
                     task.status = DownloadStatus.CANCELLED
+                    task.speed = 0
                     task.completed_at = time.time()
                     need_cleanup = True
 

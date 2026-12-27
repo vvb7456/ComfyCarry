@@ -30,6 +30,7 @@ import {
 } from "./prompts.js";
 import {
   BG_TASK_FINISH_CUSTOM_TYPE,
+  THINKING_META_CUSTOM_TYPE,
   TOOL_DENIED_CUSTOM_TYPE,
   buildTreeResponse,
   extractUserMessageContent,
@@ -62,7 +63,11 @@ import {
   isTakeoverTool,
   requiresConfirmation,
 } from "./tools/registry.js";
-import { isFailedToolDetails } from "./tools/result.js";
+import {
+  extractToolResultSummary,
+  isFailedToolDetails,
+  shouldRefreshViewsForToolDetails,
+} from "./tools/result.js";
 import {
   isConcreteThinkingLevel,
   resolveEffectiveThinkingLevel,
@@ -310,6 +315,7 @@ export class RunManager {
       label: task.label,
       kind: task.kind,
       ...(task.target_id !== undefined ? { target_id: task.target_id } : {}),
+      ...(task.target_ids && task.target_ids.length > 0 ? { target_ids: task.target_ids } : {}),
       ...(task.command !== undefined ? { command: task.command } : {}),
       status: task.status,
       started_at: task.started_at,
@@ -2227,6 +2233,8 @@ export class RunManager {
             : Date.now();
         run.assistantTurnStartAt = msgTs;
         run.assistantFirstTokenAt = null;
+        run.thinkingStartedAt = null;
+        run.thinkingDurationMs = 0;
         return;
       }
       if (msg?.role === "user") {
@@ -2253,10 +2261,31 @@ export class RunManager {
       ) {
         run.assistantFirstTokenAt = Date.now();
       }
-      if (ame.type === "text_delta") {
-        this.emitEvent(run, "text_delta", { delta: ame.delta });
+      if (ame.type === "thinking_start") {
+        if (run.thinkingStartedAt === null) {
+          run.thinkingStartedAt = Date.now();
+        }
       } else if (ame.type === "thinking_delta") {
+        if (run.thinkingStartedAt === null) {
+          run.thinkingStartedAt = Date.now();
+        }
         this.emitEvent(run, "thinking_delta", { delta: ame.delta });
+      } else if (ame.type === "thinking_end") {
+        if (run.thinkingStartedAt !== null) {
+          run.thinkingDurationMs += Math.max(1, Date.now() - run.thinkingStartedAt);
+          run.thinkingStartedAt = null;
+        }
+      } else if (ame.type === "text_delta") {
+        if (run.thinkingStartedAt !== null) {
+          run.thinkingDurationMs += Math.max(1, Date.now() - run.thinkingStartedAt);
+          run.thinkingStartedAt = null;
+        }
+        this.emitEvent(run, "text_delta", { delta: ame.delta });
+      } else if (ame.type === "toolcall_start" || ame.type === "toolcall_delta") {
+        if (run.thinkingStartedAt !== null) {
+          run.thinkingDurationMs += Math.max(1, Date.now() - run.thinkingStartedAt);
+          run.thinkingStartedAt = null;
+        }
       }
       return;
     }
@@ -2415,13 +2444,19 @@ export class RunManager {
         details: resultObj?.details,
         isError,
       });
+      const resultSummary = extractToolResultSummary(
+        ev.toolName,
+        callArgs,
+        resultObj?.details,
+        isError
+      );
       const sid = shortSessionId(run.sessionId);
       const dur = durationMs !== undefined ? formatDurationMs(durationMs) : "-";
       if (denied) {
         toolLog.info`denied session=${sid} tool=${ev.toolName} duration=${dur}`;
       } else if (isError) {
         toolLog.warning`failed session=${sid} tool=${ev.toolName} duration=${dur} error=${clipLogText(resultText || "error")}`;
-      } else if (durationMs !== undefined && durationMs >= SLOW_TOOL_LOG_MS) {
+      } else if (ev.toolName !== "ask_user" && durationMs !== undefined && durationMs >= SLOW_TOOL_LOG_MS) {
         toolLog.info`slow session=${sid} tool=${ev.toolName} duration=${dur}`;
       } else {
         toolLog.debug`ok session=${sid} tool=${ev.toolName} duration=${dur}`;
@@ -2437,9 +2472,10 @@ export class RunManager {
         ...(isBackground ? { background: true, task_id: bgTaskId } : {}),
         ...(images.length > 0 ? { images } : {}),
         ...(fileDiff ? { file_diff: fileDiff } : {}),
+        ...(resultSummary ? { result_summary: resultSummary } : {}),
         ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
       });
-      if (!isError && !isFailedToolDetails(resultObj?.details)) {
+      if (shouldRefreshViewsForToolDetails(resultObj?.details, isError)) {
         const refreshScopes = getToolRefreshScopes(ev.toolName, callArgs);
         if (refreshScopes.length > 0) {
           this.emitEvent(run, "view_refresh", {
@@ -2522,12 +2558,40 @@ export class RunManager {
           .filter((c) => c.type === "thinking" && typeof c.thinking === "string")
           .map((c) => c.thinking)
           .join("");
+        if (run.thinkingStartedAt !== null) {
+          run.thinkingDurationMs += Math.max(1, Date.now() - run.thinkingStartedAt);
+          run.thinkingStartedAt = null;
+        }
+        const finalThinkingDurationMs = thinking && run.thinkingDurationMs > 0 ? run.thinkingDurationMs : undefined;
+        run.thinkingDurationMs = 0;
         this.emitEvent(run, "message_complete", {
           role: "assistant",
           text,
           ...(thinking ? { thinking } : {}),
+          ...(finalThinkingDurationMs !== undefined ? { thinking_duration_ms: finalThinkingDurationMs } : {}),
           stop_reason: stopReason,
         });
+        const seqAtEnd = run.seq;
+        queueMicrotask(() => {
+          if (finalThinkingDurationMs !== undefined) {
+            try {
+              const leaf = sm.getLeafEntry();
+              if (leaf?.type === "message" && leaf.message.role === "assistant") {
+                sm.appendCustomEntry(THINKING_META_CUSTOM_TYPE, {
+                  entry_id: leaf.id,
+                  duration_ms: finalThinkingDurationMs,
+                });
+              }
+            } catch {
+              // ignore non-critical thinking duration persistence failure
+            }
+          }
+          run.persistedSeq = Math.max(run.persistedSeq, seqAtEnd, run.seq);
+          if (!run.finished) {
+            this.emitContextUsage(run, session, sm);
+          }
+        });
+        return;
       }
       // AgentSession persists message_end to SessionManager synchronously right after notifying listeners.
       const seqAtEnd = run.seq;
@@ -3112,12 +3176,13 @@ export class RunManager {
           sm.branch(entry.parentId);
         }
       } else if (prevLeafId === targetId) {
+        const tree = buildTreeResponse(sm);
         return {
           ok: true,
-          leaf_id: prevLeafId,
+          leaf_id: tree.leaf_id,
           prev_leaf_id: prevLeafId,
-          messages: serializeBranchMessages(sm.getBranch()),
-          tree: buildTreeResponse(sm),
+          messages: serializeBranchMessages(sm.getBranch(), sm.getEntries()),
+          tree,
           context_usage: this.getContextUsageSnapshot(meta, sm, handle?.session),
         };
       } else {
@@ -3131,12 +3196,13 @@ export class RunManager {
 
       this.lastTurnMetrics.delete(sessionId);
       const latestMeta = this.store.syncSessionState(sessionId, sm, { touch: true }) || meta;
+      const tree = buildTreeResponse(sm);
       return {
         ok: true,
-        leaf_id: sm.getLeafId(),
+        leaf_id: tree.leaf_id,
         prev_leaf_id: prevLeafId,
-        messages: serializeBranchMessages(sm.getBranch()),
-        tree: buildTreeResponse(sm),
+        messages: serializeBranchMessages(sm.getBranch(), sm.getEntries()),
+        tree,
         context_usage: this.getContextUsageSnapshot(latestMeta, sm, handle?.session),
         ...(editorDraft !== undefined ? { editor_text: editorDraft.text } : {}),
         ...(editorDraft && editorDraft.images.length > 0 ? { editor_images: editorDraft.images } : {}),
@@ -3176,6 +3242,7 @@ export class RunManager {
     const takeover: TakeoverSnapshot | null =
       running && activeRun ? serializeTakeoverSnapshot(activeRun) : null;
 
+    const tree = buildTreeResponse(sm);
     return {
       ...meta,
       status,
@@ -3183,9 +3250,9 @@ export class RunManager {
       ...(running && activeRun?.retryInfo ? { retry_info: activeRun.retryInfo } : {}),
       in_use_by_other: inUseByOther,
       last_seq: running && activeRun ? activeRun.persistedSeq : 0,
-      leaf_id: sm.getLeafId(),
-      messages: serializeBranchMessages(sm.getBranch()),
-      tree: buildTreeResponse(sm),
+      leaf_id: tree.leaf_id,
+      messages: serializeBranchMessages(sm.getBranch(), sm.getEntries()),
+      tree,
       context_usage: this.getContextUsageSnapshot(meta, sm, handle?.session),
       queued: this.getQueuedMessages(sessionId, handle?.session),
       active_tasks: this.taskRuntime.listActiveTasks(sessionId),

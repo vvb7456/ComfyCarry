@@ -196,6 +196,13 @@ export function getTaskTempLogPath(task?: BackgroundTaskRecord): string | undefi
   return typeof rec.full_output_path === "string" ? rec.full_output_path : undefined;
 }
 
+export function formatBytesSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "";
+  if (bytesPerSec >= 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+  if (bytesPerSec >= 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+  return `${Math.round(bytesPerSec)} B/s`;
+}
+
 export function formatCancelRespError(resp: { status: number; data?: unknown; error?: string }): string {
   if (resp.data && typeof resp.data === "object") {
     const rec = resp.data as Record<string, unknown>;

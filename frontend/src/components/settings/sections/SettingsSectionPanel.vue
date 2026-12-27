@@ -122,6 +122,12 @@ async function exportConfig() {
   }
 }
 
+function reloadToHome() {
+  // Hash 路由下直接赋值 location.href = '/' 仅清除 fragment，不会触发浏览器整页重载。
+  window.history.replaceState(null, '', '/')
+  window.location.reload()
+}
+
 async function applyConfigImport(config: ExportedConfig, isRecovery = false) {
   if (!config || !config._version) {
     toast(t('settings.config.invalid_format'), 'error')
@@ -170,7 +176,7 @@ async function applyConfigImport(config: ExportedConfig, isRecovery = false) {
 
   if (data.errors?.length) {
     toast(`${apiMessageText(data)}：${data.errors.join('；')}`, 'warning')
-    setTimeout(() => { window.location.href = '/' }, 3500)
+    setTimeout(reloadToHome, 3500)
     return
   }
 
@@ -184,7 +190,7 @@ async function applyConfigImport(config: ExportedConfig, isRecovery = false) {
 
   // 密码、密钥等全局设置也随导入变化，留出提示展示时间后重新加载应用。
   const delay = (data.plugins_installing && data.plugins_installing > 0) || data.comfyui_restart_needed ? 2200 : 1500
-  setTimeout(() => { window.location.href = '/' }, delay)
+  setTimeout(reloadToHome, delay)
 }
 
 async function importConfig(event: Event) {

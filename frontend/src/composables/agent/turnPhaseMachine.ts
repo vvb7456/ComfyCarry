@@ -12,6 +12,7 @@ export type TurnPhase =
   | { readonly status: 'thinking'; readonly messageId: string }
   | { readonly status: 'streaming'; readonly messageId: string; readonly activeToolCallId?: string }
   | { readonly status: 'waiting'; readonly reason: TurnWaitingReason }
+  | { readonly status: 'background_waiting' }
   | { readonly status: 'retrying'; readonly attempt: number; readonly maxAttempts?: number; readonly message?: string }
   | { readonly status: 'failed'; readonly error: string }
   | { readonly status: 'interrupted' }
@@ -41,6 +42,7 @@ export interface TurnPhaseDeriveInput {
   readonly statusNotice?: AgentStatusNotice | null
   readonly hasPendingConfirm?: boolean
   readonly hasPendingQuestion?: boolean
+  readonly hasRunningBackgroundTasks?: boolean
   readonly activeAssistantMsgId?: string | null
 }
 
@@ -48,6 +50,7 @@ export const IDLE_TURN_PHASE: TurnPhase = Object.freeze({ status: 'idle' })
 
 const WAITING_CONFIRM_PHASE: TurnPhase = Object.freeze({ status: 'waiting', reason: 'confirm' })
 const WAITING_QUESTION_PHASE: TurnPhase = Object.freeze({ status: 'waiting', reason: 'question' })
+const BACKGROUND_WAITING_PHASE: TurnPhase = Object.freeze({ status: 'background_waiting' })
 
 export function viewTurnPhase(state: TurnPhase): TurnPhaseView {
   const settled =
@@ -76,7 +79,7 @@ export function viewTurnPhase(state: TurnPhase): TurnPhaseView {
 }
 
 function isChatAssistantMessage(msg: AgentMessage): boolean {
-  return msg.role === 'assistant' && msg.kind !== 'task_finish'
+  return msg.role === 'assistant' && msg.kind !== 'task_finish' && msg.kind !== 'compaction'
 }
 
 function findActiveStreamingMessage(
@@ -158,6 +161,7 @@ export function deriveTurnPhase(input: TurnPhaseDeriveInput): TurnPhase {
     statusNotice,
     hasPendingConfirm = false,
     hasPendingQuestion = false,
+    hasRunningBackgroundTasks = false,
     activeAssistantMsgId,
   } = input
 
@@ -205,8 +209,11 @@ export function deriveTurnPhase(input: TurnPhaseDeriveInput): TurnPhase {
   }
 
   const lastAssistant = findLastTurnAssistant(messages)
-  if (!lastAssistant) return IDLE_TURN_PHASE
+  if (!lastAssistant) {
+    return hasRunningBackgroundTasks ? BACKGROUND_WAITING_PHASE : IDLE_TURN_PHASE
+  }
   if (lastAssistant.aborted) return { status: 'interrupted' }
   if (lastAssistant.error) return { status: 'failed', error: lastAssistant.error }
+  if (hasRunningBackgroundTasks) return BACKGROUND_WAITING_PHASE
   return IDLE_TURN_PHASE
 }

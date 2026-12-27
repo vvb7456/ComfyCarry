@@ -554,6 +554,9 @@ export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[
         Type.Literal("ssh"),
         Type.Literal("agent"),
       ], { description: "Target service name" }),
+      intent: Type.Optional(
+        Type.String({ description: "Short action-object phrase in the user's language explaining what you are investigating (6-15 chars/words, no tool name)" })
+      ),
       lines: Type.Optional(Type.Number({ description: "Max returned lines (10-300, default: 100)" })),
       query: Type.Optional(Type.String({ description: "Case-insensitive substring filter" })),
       errors_only: Type.Optional(Type.Boolean({ description: "Match error/warn/traceback lines only (default: false)" })),
@@ -640,6 +643,9 @@ export function createSystemNativeTools(ctx: NativeToolContext): ToolDefinition[
         Type.Literal("set_params"),
         Type.Literal("switch_version"),
       ]),
+      intent: Type.Optional(
+        Type.String({ description: "Short action-object phrase in the user's language explaining why this control action is run (6-15 chars/words, no tool name)" })
+      ),
       unload_models: Type.Optional(Type.Boolean({ description: "free_vram: default true" })),
       free_memory: Type.Optional(Type.Boolean({ description: "free_vram: default true" })),
       params: Type.Optional(

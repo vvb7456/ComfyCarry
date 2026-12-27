@@ -243,18 +243,23 @@ export interface SerializedToolCall {
   category: "native" | "ui" | "bash";
   status: "running" | "done" | "error" | "denied" | "pending_confirm";
   result?: string;
+  result_summary?: unknown;
   images?: SerializedImage[];
   is_error?: boolean;
+  is_async_finish?: boolean;
   duration_ms?: number;
 }
 
 export interface SerializedMessage {
   id: string;
   parent_id: string | null;
-  role: "user" | "assistant" | "tool";
+  role: "user" | "assistant" | "tool" | "system";
+  kind?: "chat" | "task_finish" | "compaction";
   timestamp: number;
   text: string;
   thinking?: string;
+  thinking_duration_ms?: number;
+  tokens_before?: number;
   images?: SerializedImage[];
   tool_calls?: SerializedToolCall[];
   tool_call_id?: string;

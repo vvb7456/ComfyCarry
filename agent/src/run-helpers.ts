@@ -130,6 +130,8 @@ export interface ActiveRun {
   takeoverCallId: string;
   assistantTurnStartAt: number | null;
   assistantFirstTokenAt: number | null;
+  thinkingStartedAt: number | null;
+  thinkingDurationMs: number;
   initialUserDelivered: boolean;
   cleanupTimer?: NodeJS.Timeout;
   promptError: boolean;
@@ -558,6 +560,8 @@ export function createActiveRun(opts: {
     takeoverCallId: "",
     assistantTurnStartAt: null,
     assistantFirstTokenAt: null,
+    thinkingStartedAt: null,
+    thinkingDurationMs: 0,
     initialUserDelivered: opts.initialUserDelivered,
     promptError: false,
     lastAssistantStopReason: "",

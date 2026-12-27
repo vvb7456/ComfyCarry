@@ -55,6 +55,7 @@ export function createRuntimeNativeTools(ctx: NativeToolContext): ToolDefinition
           label: t.label,
           kind: t.kind,
           ...(t.target_id !== undefined ? { target_id: t.target_id } : {}),
+          ...(t.target_ids && t.target_ids.length > 0 ? { target_ids: t.target_ids } : {}),
           status: t.status,
           started_at: t.started_at,
           ...(t.finished_at !== undefined ? { finished_at: t.finished_at } : {}),

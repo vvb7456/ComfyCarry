@@ -163,6 +163,15 @@ export type TimelineRow =
       readonly streaming: boolean
     }
   | {
+      readonly kind: 'compaction'
+      readonly key: string
+      readonly disclosureKey: string
+      readonly turnId: string
+      readonly messageId: string
+      readonly summary: string
+      readonly tokensBefore?: number
+    }
+  | {
       readonly kind: 'task_finish'
       readonly key: string
       readonly turnId: string
@@ -222,6 +231,7 @@ export interface TimelineProjectionInput {
   readonly statusNotice?: AgentStatusNotice | null
   readonly hasPendingConfirm?: boolean
   readonly hasPendingQuestion?: boolean
+  readonly hasRunningBackgroundTasks?: boolean
   readonly pendingConfirmCallIds?: ReadonlySet<string>
   readonly activeAssistantMsgId?: string | null
   readonly previousRows?: readonly TimelineRow[]
@@ -710,6 +720,7 @@ export function projectTimeline(input: TimelineProjectionInput): TimelineProject
       statusNotice: isLastTurn ? input.statusNotice : null,
       hasPendingConfirm: isLastTurn ? Boolean(input.hasPendingConfirm) : false,
       hasPendingQuestion: isLastTurn ? Boolean(input.hasPendingQuestion) : false,
+      hasRunningBackgroundTasks: isLastTurn ? Boolean(input.hasRunningBackgroundTasks) : false,
       activeAssistantMsgId: isLastTurn ? input.activeAssistantMsgId : null,
     })
     const phaseView = viewTurnPhase(phase)
@@ -839,11 +850,29 @@ export function projectTimeline(input: TimelineProjectionInput): TimelineProject
           readonly message: AgentMessage
           readonly toolCall?: AgentToolCall
         }
+      | {
+          readonly kind: 'compaction'
+          readonly messageId: string
+          readonly summary: string
+          readonly tokensBefore?: number
+        }
 
     const streamItems: TurnStreamItem[] = []
 
     for (let msgIdx = 0; msgIdx < ordered.length; msgIdx += 1) {
       const msg = ordered[msgIdx]!
+
+      if (msg.kind === 'compaction') {
+        streamItems.push({
+          kind: 'compaction',
+          messageId: msg.id,
+          summary: msg.text || '',
+          ...(typeof msg.tokens_before === 'number' && msg.tokens_before > 0
+            ? { tokensBefore: msg.tokens_before }
+            : {}),
+        })
+        continue
+      }
 
       if (isTaskFinishMessage(msg)) {
         const finishTool = msg.tool_calls?.[0]
@@ -877,11 +906,13 @@ export function projectTimeline(input: TimelineProjectionInput): TimelineProject
         turnRunning && msg.streaming && msg.thinking_streaming === true && rawThinking.length > 0,
       )
       const durationMs =
-        typeof msg.thinking_started_at === 'number'
-        && typeof msg.thinking_completed_at === 'number'
-        && msg.thinking_completed_at >= msg.thinking_started_at
-          ? msg.thinking_completed_at - msg.thinking_started_at
-          : undefined
+        typeof msg.thinking_duration_ms === 'number' && Number.isFinite(msg.thinking_duration_ms) && msg.thinking_duration_ms > 0
+          ? msg.thinking_duration_ms
+          : typeof msg.thinking_started_at === 'number'
+            && typeof msg.thinking_completed_at === 'number'
+            && msg.thinking_completed_at >= msg.thinking_started_at
+            ? msg.thinking_completed_at - msg.thinking_started_at
+            : undefined
 
       if (hasVisibleThinking || hasStreamingThinking) {
         streamItems.push({
@@ -1001,6 +1032,16 @@ export function projectTimeline(input: TimelineProjectionInput): TimelineProject
           isFileEdit: item.isFileEdit,
           isFileRead: item.isFileRead,
           filePath: item.filePath,
+        })
+      } else if (item.kind === 'compaction') {
+        rows.push({
+          kind: 'compaction',
+          key: `compaction:${item.messageId}`,
+          disclosureKey: `compaction:${item.messageId}`,
+          turnId: bucket.turnId,
+          messageId: item.messageId,
+          summary: item.summary,
+          ...(item.tokensBefore !== undefined ? { tokensBefore: item.tokensBefore } : {}),
         })
       } else {
         rows.push({

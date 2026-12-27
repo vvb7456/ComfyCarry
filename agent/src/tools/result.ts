@@ -340,6 +340,37 @@ export function toolTextOk(text: string, details: unknown, maxChars = 16_000): T
   };
 }
 
+export interface ParsedToolErrorInfo {
+  error: string;
+  error_code?: string;
+  detail?: string;
+  hint?: string;
+}
+
+export function extractFlaskErrorInfo(opts: {
+  status?: number;
+  error?: string;
+  error_code?: string;
+  hint?: string;
+  data?: unknown;
+}): ParsedToolErrorInfo {
+  const errorKey = opts.error_code || extractErrorKey(opts.data);
+  const known = errorKey ? KNOWN_ERROR_HINTS[errorKey] : undefined;
+  const rawDetail = extractRawDetail(opts.data);
+  const message =
+    opts.error ||
+    known?.message ||
+    rawDetail ||
+    (opts.status ? `Request failed (HTTP ${opts.status})` : "Tool execution failed");
+  const hint = opts.hint || known?.hint || (opts.status ? fallbackHttpHint(opts.status) : undefined);
+  return {
+    error: message,
+    ...(errorKey ? { error_code: errorKey } : {}),
+    ...(rawDetail && rawDetail !== message ? { detail: rawDetail } : {}),
+    ...(hint ? { hint } : {}),
+  };
+}
+
 export function toolError(
   opts: {
     status?: number;
@@ -351,24 +382,16 @@ export function toolError(
   },
   maxChars = 16_000
 ): ToolTextResult {
-  const errorKey = opts.error_code || extractErrorKey(opts.data);
-  const known = errorKey ? KNOWN_ERROR_HINTS[errorKey] : undefined;
-  const rawDetail = extractRawDetail(opts.data);
-  const message =
-    opts.error ||
-    known?.message ||
-    rawDetail ||
-    (opts.status ? `Request failed (HTTP ${opts.status})` : "Tool execution failed");
-  const hint = opts.hint || known?.hint || (opts.status ? fallbackHttpHint(opts.status) : undefined);
+  const parsed = extractFlaskErrorInfo(opts);
 
   const payload: Record<string, unknown> = {
     ...(opts.extra || {}),
     ok: false,
     ...(opts.status !== undefined ? { status: opts.status } : {}),
-    error: message,
-    ...(errorKey ? { error_code: errorKey } : {}),
-    ...(rawDetail && rawDetail !== message ? { detail: rawDetail } : {}),
-    ...(hint ? { hint } : {}),
+    error: parsed.error,
+    ...(parsed.error_code ? { error_code: parsed.error_code } : {}),
+    ...(parsed.detail ? { detail: parsed.detail } : {}),
+    ...(parsed.hint ? { hint: parsed.hint } : {}),
   };
 
   return {
@@ -412,4 +435,122 @@ export function isFailedToolDetails(details: unknown): boolean {
   if (!details || typeof details !== "object") return false;
   const rec = details as Record<string, unknown>;
   return rec.ok === false;
+}
+
+/**
+ * Emit frontend view refreshes for fully successful calls AND partial-success batch calls
+ * where at least one mutation succeeded on disk/DB.
+ */
+export function shouldRefreshViewsForToolDetails(details: unknown, isError: boolean): boolean {
+  if (!isError && !isFailedToolDetails(details)) return true;
+  if (!details || typeof details !== "object") return false;
+  const rec = details as Record<string, unknown>;
+  if (rec.status === "partial") return true;
+  if (typeof rec.succeeded_count === "number" && rec.succeeded_count > 0) return true;
+  if (typeof rec.submitted === "number" && rec.submitted > 0) return true;
+  return false;
+}
+
+export type ToolResultSummary =
+  | { kind: "count"; count: number; total?: number }
+  | { kind: "downloads_batch"; submitted: number; existed?: number; failed?: number; total: number }
+  | { kind: "download_single"; status: "running" | "already_exists" | "done" }
+  | { kind: "download_check"; installed: number; total: number }
+  | { kind: "queue"; running: number; pending: number };
+
+/**
+ * Extract a compact, language-neutral UI badge summary directly from Pi's structured
+ * `AgentToolResult.details` (zero LLM token cost; never mutates model-facing `content`).
+ */
+export function extractToolResultSummary(
+  toolName: string,
+  args: Record<string, unknown>,
+  details: unknown,
+  isError: boolean
+): ToolResultSummary | undefined {
+  if (isError || !details || typeof details !== "object") return undefined;
+  const rec = details as Record<string, unknown>;
+  if (rec.ok === false) return undefined;
+
+  if (toolName === "model_search") {
+    const hits = Array.isArray(rec.hits) ? rec.hits : Array.isArray(rec.models) ? rec.models : null;
+    if (!hits) return undefined;
+    const total = typeof rec.total === "number" && rec.total > hits.length ? rec.total : undefined;
+    return { kind: "count", count: hits.length, ...(total !== undefined ? { total } : {}) };
+  }
+
+  if (toolName === "download_submit") {
+    if (typeof rec.total === "number" && rec.total > 0) {
+      const submitted = typeof rec.submitted === "number" ? rec.submitted : 0;
+      const existed = Array.isArray(rec.already_complete) ? rec.already_complete.length : 0;
+      const failed =
+        (Array.isArray(rec.failed) ? rec.failed.length : 0) +
+        (Array.isArray(rec.needs_classification) ? rec.needs_classification.length : 0);
+      return {
+        kind: "downloads_batch",
+        submitted,
+        total: rec.total,
+        ...(existed > 0 ? { existed } : {}),
+        ...(failed > 0 ? { failed } : {}),
+      };
+    }
+    const st = String(rec.status || "");
+    if (st === "already_exists") return { kind: "download_single", status: "already_exists" };
+    if (rec.background === true || st === "running") return { kind: "download_single", status: "running" };
+    if (st === "done" || st === "complete" || st === "completed") return { kind: "download_single", status: "done" };
+    return undefined;
+  }
+
+  if (toolName === "download_tasks") {
+    const action = typeof args.action === "string" ? args.action : "";
+    if (action === "check" || Array.isArray(rec.results) || typeof rec.installed === "boolean") {
+      const results = Array.isArray(rec.results) ? (rec.results as Array<Record<string, unknown>>) : null;
+      if (results && results.length > 0) {
+        const installed = results.filter((r) => r.installed === true || r.exists === true).length;
+        return { kind: "download_check", installed, total: results.length };
+      }
+      if (typeof rec.installed === "boolean") {
+        return { kind: "download_check", installed: rec.installed ? 1 : 0, total: 1 };
+      }
+    }
+    if (rec.summary && typeof rec.summary === "object") {
+      const s = rec.summary as Record<string, unknown>;
+      const total = typeof s.total === "number" ? s.total : undefined;
+      if (total !== undefined) return { kind: "count", count: total };
+    }
+    return undefined;
+  }
+
+  if (toolName === "model_local" && (!args.action || args.action === "list")) {
+    const items = Array.isArray(rec.models) ? rec.models : Array.isArray(rec.items) ? rec.items : null;
+    if (items) {
+      const total = typeof rec.total === "number" && rec.total > items.length ? rec.total : undefined;
+      return { kind: "count", count: items.length, ...(total !== undefined ? { total } : {}) };
+    }
+  }
+
+  if (toolName === "gen_get_runs") {
+    const q = rec.queue && typeof rec.queue === "object" ? (rec.queue as Record<string, unknown>) : rec;
+    const running = Array.isArray(q.queue_running) ? q.queue_running.length : typeof q.running === "number" ? q.running : undefined;
+    const pending = Array.isArray(q.queue_pending) ? q.queue_pending.length : typeof q.pending === "number" ? q.pending : undefined;
+    if (running !== undefined || pending !== undefined) {
+      return { kind: "queue", running: running ?? 0, pending: pending ?? 0 };
+    }
+  }
+
+  if (toolName === "sys_plugins" && (args.action === "list" || args.action === "search")) {
+    const items = Array.isArray(rec.plugins)
+      ? rec.plugins
+      : Array.isArray(rec.hits)
+        ? rec.hits
+        : Array.isArray(rec.items)
+          ? rec.items
+          : null;
+    if (items) {
+      const total = typeof rec.total === "number" && rec.total > items.length ? rec.total : undefined;
+      return { kind: "count", count: items.length, ...(total !== undefined ? { total } : {}) };
+    }
+  }
+
+  return undefined;
 }

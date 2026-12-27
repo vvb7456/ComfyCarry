@@ -471,6 +471,13 @@ export type AgentToolCategory = 'native' | 'ui' | 'bash'
 
 export type AgentToolStatus = 'running' | 'pending_confirm' | 'done' | 'error' | 'denied'
 
+export type AgentToolResultSummary =
+  | { kind: 'count'; count: number; total?: number }
+  | { kind: 'downloads_batch'; submitted: number; existed?: number; failed?: number; total: number }
+  | { kind: 'download_single'; status: 'running' | 'already_exists' | 'done' }
+  | { kind: 'download_check'; installed: number; total: number }
+  | { kind: 'queue'; running: number; pending: number }
+
 export interface AgentToolCall {
   call_id: string
   task_id?: string
@@ -484,13 +491,14 @@ export interface AgentToolCall {
   duration_ms?: number
   partial_output?: string
   result?: unknown
+  result_summary?: AgentToolResultSummary
   error?: string
   images?: AgentImageAttachment[]
   file_diff?: AgentFileDiff
   is_async_finish?: boolean
 }
 
-export type AgentMessageKind = 'chat' | 'task_finish'
+export type AgentMessageKind = 'chat' | 'task_finish' | 'compaction'
 
 export interface AgentMessage {
   id: string
@@ -501,6 +509,8 @@ export interface AgentMessage {
   thinking_collapsed?: boolean
   thinking_started_at?: number
   thinking_completed_at?: number
+  thinking_duration_ms?: number
+  tokens_before?: number
   thinking_streaming?: boolean
   images?: AgentImageAttachment[]
   tool_calls?: AgentToolCall[]
@@ -517,6 +527,7 @@ export type AgentTurnPhaseStatus =
   | 'thinking'
   | 'streaming'
   | 'waiting'
+  | 'background_waiting'
   | 'retrying'
   | 'failed'
   | 'interrupted'
@@ -644,6 +655,7 @@ export interface AgentBackgroundTask {
   label: string
   kind: AgentBackgroundTaskKind
   target_id?: string
+  target_ids?: string[]
   command?: string
   status: AgentBackgroundTaskStatus
   started_at: number

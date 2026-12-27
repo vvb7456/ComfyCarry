@@ -125,12 +125,18 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
       args.action === "list" || args.action === "read" ? [] : ["wildcards"],
     describeAction: (args) => {
       const action = String(args.action || "");
-      const name = String(args.name || "");
-      if (action === "delete") return `删除通配符: ${name}`;
-      if (action === "delete_folder") return `删除空通配符目录: ${name}`;
-      if (action === "rename") return `重命名通配符: ${name}`;
-      if (action === "create_folder") return `新建通配符目录: ${name}`;
-      if (action === "save") return `保存通配符: ${name}`;
+      const nameList = Array.isArray(args.names) ? args.names.map(String).filter(Boolean) : [];
+      const single = typeof args.name === "string" ? args.name.trim() : "";
+      if (single && !nameList.includes(single)) nameList.unshift(single);
+      const preview =
+        nameList.length > 1
+          ? `${nameList.slice(0, 3).join(", ")}${nameList.length > 3 ? ` 等 ${nameList.length} 项` : ` (${nameList.length} 项)`}`
+          : (nameList[0] || "");
+      if (action === "delete") return `删除通配符: ${preview || "(未指定)"}`;
+      if (action === "delete_folder") return `删除空通配符目录: ${preview || "(未指定)"}`;
+      if (action === "rename") return `重命名通配符: ${single}`;
+      if (action === "create_folder") return `新建通配符目录: ${single}`;
+      if (action === "save") return `保存通配符: ${single}`;
       return `通配符操作 (${action})`;
     },
   },
@@ -167,9 +173,19 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
           ? ["local_models", "generate_options"]
           : [],
     describeAction: (args) => {
-      const id = String(args.local_model_id || "");
-      if (args.action === "delete") return `删除本地模型 #${id}`;
-      if (args.action === "enrich") return `补全本地模型元数据 #${id}`;
+      const idList = Array.isArray(args.local_model_ids)
+        ? args.local_model_ids.map((n) => `#${n}`)
+        : [];
+      if (args.local_model_id !== undefined) {
+        const single = `#${args.local_model_id}`;
+        if (!idList.includes(single)) idList.unshift(single);
+      }
+      const preview =
+        idList.length > 1
+          ? `${idList.length} 个 (${idList.slice(0, 3).join(", ")}${idList.length > 3 ? " 等" : ""})`
+          : (idList[0] || "");
+      if (args.action === "delete") return `删除本地模型 ${preview}`.trim();
+      if (args.action === "enrich") return `补全本地模型元数据 ${preview}`.trim();
       return "查询本地模型";
     },
   },
@@ -198,7 +214,12 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
       if (!act || act === "snapshot" || act === "check") return [];
       return ["downloads"];
     },
-    describeAction: (args) => `下载任务操作 (${String(args.action || "snapshot")})`,
+    describeAction: (args) => {
+      const action = String(args.action || "snapshot");
+      const ids = Array.isArray(args.download_ids) ? args.download_ids.map(String).filter(Boolean) : [];
+      if (ids.length > 1) return `批量下载任务操作 (${action} · ${ids.length} 项)`;
+      return `下载任务操作 (${action})`;
+    },
   },
   download_submit: {
     category: "downloads",
@@ -206,9 +227,12 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
     defaultNative: true,
     defaultBash: true,
     label: "提交模型或文件下载",
-    description: "提交 CivitAI、官方白名单或自定义直链下载任务，并自动在后台追踪完成状态。",
+    description: "提交单个或批量 CivitAI、官方白名单或自定义直链下载任务，并自动在后台聚合追踪完成状态。",
     refreshScopes: ["downloads"],
     describeAction: (args) => {
+      if (Array.isArray(args.items) && args.items.length > 0) {
+        return `批量提交 ${args.items.length} 项下载任务`;
+      }
       const label =
         typeof args.filename === "string"
           ? args.filename
@@ -462,7 +486,14 @@ export function isTakeoverTool(toolName: string): boolean {
 }
 
 export function describeToolAction(toolName: string, args: Record<string, unknown>): string {
+  const intent = typeof args.intent === "string" ? args.intent.trim() : "";
+  if (intent && toolName !== "bash") {
+    return intent;
+  }
   const custom = getToolSpec(toolName)?.describeAction;
-  if (custom) return custom(args);
-  return `执行工具 ${toolName}`;
+  if (custom) {
+    const desc = custom(args);
+    return intent ? `${intent} (${desc})` : desc;
+  }
+  return intent || `执行工具 ${toolName}`;
 }

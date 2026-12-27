@@ -239,12 +239,21 @@
     "error_title": "Pi Agent 运行失败",
     "error_body": "「{session}」执行出现异常",
     "confirm_title": "Pi Agent 等待确认",
-    "confirm_body": "请确认是否允许执行：{tool}"
+    "confirm_body": "请确认是否允许执行：{tool}",
+    "question_title": "Pi Agent 向你提问",
+    "question_body": "{question}"
   },
   "thinking": {
-    "label": "思考过程",
     "running": "正在思考...",
+    "thought_seconds": "思考了 {seconds} 秒",
+    "thought_minutes": "思考了 {minutes} 分",
+    "thought_minutes_seconds": "思考了 {minutes} 分 {seconds} 秒",
     "collapse": "收起思考过程"
+  },
+  "compaction": {
+    "label": "上下文已压缩",
+    "collapse": "收起压缩摘要",
+    "tokens_before": "压缩前 {tokens} tokens"
   },
   "tool": {
     "status_running": "执行中",
@@ -463,7 +472,17 @@
       "progress": "进度",
       "speed": "速度",
       "queue": "队列",
+      "files": "文件",
       "node": "当前节点"
+    },
+    "dl_status": {
+      "active": "下载中",
+      "queued": "排队中",
+      "paused": "已暂停",
+      "complete": "已完成",
+      "cleared": "已完成",
+      "failed": "失败",
+      "cancelled": "已取消"
     },
     "status": {
       "done": "已完成",
@@ -475,16 +494,16 @@
   },
   "timeline": {
     "editing": "正在编辑",
-    "edited": "已编辑",
+    "edited": "编辑",
     "running": "正在运行",
-    "ran": "已运行",
+    "ran": "运行",
     "using": "正在执行",
-    "used": "已执行",
+    "used": "执行",
     "reading": "正在读取",
-    "read": "已读取",
+    "read": "读取",
     "exploring": "正在查看",
-    "explored": "已查看",
-    "finished": "已完成",
+    "explored": "查看",
+    "finished": "完成",
     "read_batch": "读取",
     "collapse_steps": "收起步骤组",
     "list_sep": "、",

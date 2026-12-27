@@ -8,6 +8,7 @@ import { writeFileAtomicSync } from "./fs-utils.js";
 import { clipLogText, getAgentLogger, shortSessionId } from "./logger.js";
 import {
   BG_TASK_FINISH_CUSTOM_TYPE,
+  THINKING_META_CUSTOM_TYPE,
   TOOL_DENIED_CUSTOM_TYPE,
   buildTreeResponse,
   extractUploadedAttachmentImages,
@@ -35,6 +36,7 @@ import type {
 
 export {
   BG_TASK_FINISH_CUSTOM_TYPE,
+  THINKING_META_CUSTOM_TYPE,
   TOOL_DENIED_CUSTOM_TYPE,
   buildTreeResponse,
   extractUploadedAttachmentImages,

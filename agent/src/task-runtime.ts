@@ -22,6 +22,7 @@ import {
   compactDownloadTaskPayload,
   extractComfyOutputImagePaths,
   findInstalledPluginMatch,
+  formatBytesSpeed,
   formatCancelRespError,
   getTaskTempLogPath,
   isPidAlive,
@@ -63,6 +64,7 @@ export interface BackgroundTaskRecord {
   label: string;
   kind: BackgroundTaskKind;
   target_id?: string;
+  target_ids?: string[];
   command?: string;
   status: BackgroundTaskStatus;
   started_at: number;
@@ -113,6 +115,7 @@ export class TaskRuntime {
   private readonly tasks = new Map<string, BackgroundTaskRecord>();
   private readonly shellProcs = new Map<string, { proc: ChildProcess; accumulator: OutputAccumulator }>();
   private readonly missingCounts = new Map<string, number>();
+  private readonly batchMissingCounts = new Map<string, number>();
   private readonly pluginIncompleteCounts = new Map<string, number>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
@@ -220,6 +223,9 @@ export class TaskRuntime {
     if (result !== undefined) task.result = result;
     this.shellProcs.delete(task.id);
     this.missingCounts.delete(task.id);
+    for (const key of Array.from(this.batchMissingCounts.keys())) {
+      if (key.startsWith(`${task.id}:`)) this.batchMissingCounts.delete(key);
+    }
     this.pluginIncompleteCounts.delete(task.id);
     this.persist();
     this.ensurePoller();
@@ -287,7 +293,14 @@ export class TaskRuntime {
       };
     }
 
-    const probe = await this.probeExternalJob(task.kind, task.target_id, signal, task.plugin_expect);
+    const probe = await this.probeExternalJob(
+      task.kind,
+      task.target_id,
+      signal,
+      task.plugin_expect,
+      task.extra,
+      task.target_ids
+    );
     return {
       ...task,
       elapsed_s,
@@ -420,22 +433,44 @@ export class TaskRuntime {
       return { ok: true, task: { ...task } };
     }
 
-    if (task.kind === "download" && task.target_id) {
-      const cancelResp = await this.flask.requestJson(
-        "POST",
-        `/api/downloads/${encodeURIComponent(task.target_id)}/cancel`,
-        { signal }
-      );
-      if (!cancelResp.ok && cancelResp.status !== 404) {
-        return {
-          ok: false,
-          status: 502,
-          error: `Failed to cancel download task ${task.target_id}: ${formatCancelRespError(cancelResp)}`,
-          task: { ...task },
-        };
+    if (task.kind === "download") {
+      const ids =
+        Array.isArray(task.target_ids) && task.target_ids.length > 0
+          ? task.target_ids
+          : task.target_id
+            ? [task.target_id]
+            : [];
+      if (ids.length > 0) {
+        const failedIds: string[] = [];
+        let lastError = "";
+        for (const dlId of ids) {
+          const cancelResp = await this.flask.requestJson(
+            "POST",
+            `/api/downloads/${encodeURIComponent(dlId)}/cancel`,
+            { signal }
+          );
+          // 404 (already pruned) and 409 (already terminal: complete/failed/cancelled) mean no active download remains.
+          if (cancelResp.ok || cancelResp.status === 404 || cancelResp.status === 409) {
+            continue;
+          }
+          failedIds.push(dlId);
+          lastError = formatCancelRespError(cancelResp);
+        }
+        if (failedIds.length > 0) {
+          return {
+            ok: false,
+            status: 502,
+            error: `Failed to cancel download task ${failedIds.join(", ")}: ${lastError}`,
+            task: { ...task },
+          };
+        }
+        const summary =
+          ids.length > 1
+            ? `Cancelled batch download (${ids.length} files)`
+            : `Cancelled download task ${ids[0]}`;
+        this.completeTask(task, "cancelled", summary, undefined, true);
+        return { ok: true, task: { ...task } };
       }
-      this.completeTask(task, "cancelled", `Cancelled download task ${task.target_id}`, undefined, true);
-      return { ok: true, task: { ...task } };
     }
 
     this.completeTask(task, "cancelled", `Stopped tracking task ${task.label}`, undefined, true);
@@ -446,6 +481,7 @@ export class TaskRuntime {
     sessionId: string;
     callId: string;
     command: string;
+    label?: string;
     waitSeconds?: number;
     hardTimeoutSeconds?: number;
     maxOutputBytes?: number;
@@ -763,7 +799,7 @@ export class TaskRuntime {
       session_id: opts.sessionId,
       call_id: opts.callId,
       tool_name: "bash",
-      label: `Shell: ${opts.command.slice(0, 48)}`,
+      label: opts.label || `Shell: ${opts.command.slice(0, 48)}`,
       kind: "shell",
       command: opts.command,
       status: "running",
@@ -786,6 +822,7 @@ export class TaskRuntime {
 
     const promoSnap = accumulator.snapshot({ persistIfTruncated: true, maxBytes: 3000 });
     const promoFormatted = formatShellOutput(accumulator, promoSnap);
+    const promoLabel = opts.label?.trim();
     return {
       background: true,
       task_id: taskId,
@@ -793,7 +830,9 @@ export class TaskRuntime {
       output: promoFormatted.text,
       ...(promoFormatted.fullOutputPath ? { full_output_path: promoFormatted.fullOutputPath } : {}),
       duration_ms: Math.max(0, Date.now() - startedAt),
-      summary: `Promoted to background task (${taskId}) after ${Math.round(waitMs / 1000)}s; a notification will arrive on completion.`,
+      summary: promoLabel
+        ? `${promoLabel} promoted to background task (${taskId}) after ${Math.round(waitMs / 1000)}s; a notification will arrive on completion.`
+        : `Promoted to background task (${taskId}) after ${Math.round(waitMs / 1000)}s; a notification will arrive on completion.`,
     };
   }
 
@@ -804,6 +843,7 @@ export class TaskRuntime {
     label: string;
     kind: Exclude<BackgroundTaskKind, "shell">;
     targetId?: string;
+    targetIds?: string[];
     waitSeconds?: number;
     maxDurationMinutes?: number;
     pluginExpect?: PluginQueueExpectation;
@@ -839,7 +879,8 @@ export class TaskRuntime {
           opts.targetId,
           opts.signal,
           opts.pluginExpect,
-          opts.extra
+          opts.extra,
+          opts.targetIds
         );
         if (lastProbe.terminal) {
           return {
@@ -861,7 +902,8 @@ export class TaskRuntime {
       tool_name: opts.toolName,
       label: opts.label,
       kind: opts.kind,
-      target_id: opts.targetId,
+      ...(opts.targetId !== undefined ? { target_id: opts.targetId } : {}),
+      ...(opts.targetIds && opts.targetIds.length > 0 ? { target_ids: [...opts.targetIds] } : {}),
       status: "running",
       started_at: startedAt,
       summary: lastProbe?.summary || `${opts.label} running in background`,
@@ -934,7 +976,9 @@ export class TaskRuntime {
     targetId?: string,
     signal?: AbortSignal,
     pluginExpect?: PluginQueueExpectation,
-    extra?: Record<string, unknown>
+    extra?: Record<string, unknown>,
+    targetIds?: string[],
+    pollTaskId?: string
   ): Promise<{
     terminal: boolean;
     status: BackgroundTaskStatus;
@@ -1085,7 +1129,8 @@ export class TaskRuntime {
     }
 
     if (kind === "download") {
-      if (!targetId) {
+      const batchIds = Array.isArray(targetIds) && targetIds.length > 0 ? targetIds : null;
+      if (!batchIds && !targetId) {
         return { terminal: true, status: "error", summary: "Missing download_id" };
       }
       const resp = await this.flask
@@ -1100,6 +1145,202 @@ export class TaskRuntime {
         };
       }
       const tasks = resp.data!.tasks as Array<Record<string, unknown>>;
+
+      if (batchIds) {
+        const taskById = new Map<string, Record<string, unknown>>();
+        for (const t of tasks) {
+          const id = String(t.id ?? t.download_id ?? "");
+          if (id) taskById.set(id, t);
+        }
+        const labelMap =
+          extra?.download_labels && typeof extra.download_labels === "object"
+            ? (extra.download_labels as Record<string, unknown>)
+            : {};
+
+        let doneCount = 0;
+        let failedCount = 0;
+        let cancelledCount = 0;
+        let activeCount = 0;
+        let pendingCount = 0;
+        let totalBytes = 0;
+        let completedBytes = 0;
+        let allHaveBytes = true;
+        let progressSum = 0;
+        let totalSpeedBytes = 0;
+
+        const liveItems: Array<Record<string, unknown>> = [];
+        const finalItems: Array<Record<string, unknown>> = [];
+
+        for (const dlId of batchIds) {
+          const hit = taskById.get(dlId);
+          const fallbackName =
+            typeof labelMap[dlId] === "string" && String(labelMap[dlId]).trim()
+              ? String(labelMap[dlId]).trim()
+              : dlId;
+          const missKey = pollTaskId ? `${pollTaskId}:${dlId}` : "";
+
+          if (!hit) {
+            if (missKey) {
+              const misses = (this.batchMissingCounts.get(missKey) ?? 0) + 1;
+              this.batchMissingCounts.set(missKey, misses);
+              if (misses >= 3) {
+                doneCount += 1;
+                progressSum += 100;
+                allHaveBytes = false;
+                liveItems.push({ download_id: dlId, filename: fallbackName, status: "complete", progress: 100 });
+                finalItems.push({ download_id: dlId, filename: fallbackName, status: "cleared" });
+                continue;
+              }
+            }
+            pendingCount += 1;
+            allHaveBytes = false;
+            liveItems.push({ download_id: dlId, filename: fallbackName, status: "queued", progress: 0 });
+            continue;
+          }
+
+          if (missKey) this.batchMissingCounts.delete(missKey);
+          const rawStatus = String(hit.status || "").toLowerCase();
+          const filename = String(hit.filename || fallbackName);
+          const itemTotal = typeof hit.total_bytes === "number" && hit.total_bytes > 0 ? hit.total_bytes : 0;
+          const itemCompleted =
+            typeof hit.completed_bytes === "number" && hit.completed_bytes >= 0 ? hit.completed_bytes : 0;
+          const rawProgress =
+            typeof hit.progress === "number" && Number.isFinite(hit.progress) ? hit.progress : 0;
+          const rawSpeed =
+            typeof hit.speed === "number" && Number.isFinite(hit.speed) && hit.speed > 0 ? hit.speed : 0;
+          const itemErr = typeof hit.error === "string" && hit.error.trim() ? hit.error.trim() : undefined;
+
+          if (itemTotal > 0) {
+            totalBytes += itemTotal;
+            completedBytes +=
+              rawStatus === "complete" || rawStatus === "completed" ? itemTotal : Math.min(itemCompleted, itemTotal);
+          } else {
+            allHaveBytes = false;
+          }
+
+          if (rawStatus === "complete" || rawStatus === "completed") {
+            doneCount += 1;
+            progressSum += 100;
+            liveItems.push({ download_id: dlId, filename, status: "complete", progress: 100 });
+            finalItems.push({
+              download_id: dlId,
+              filename,
+              ...(typeof hit.save_dir === "string" && hit.save_dir ? { save_dir: hit.save_dir } : {}),
+              status: "complete",
+            });
+          } else if (rawStatus === "failed" || rawStatus === "error") {
+            failedCount += 1;
+            progressSum += Math.min(100, Math.max(0, rawProgress));
+            liveItems.push({
+              download_id: dlId,
+              filename,
+              status: "failed",
+              progress: Math.round(rawProgress),
+              ...(itemErr ? { error: itemErr } : {}),
+            });
+            finalItems.push({
+              download_id: dlId,
+              filename,
+              status: "failed",
+              ...(itemErr ? { error: itemErr } : {}),
+            });
+          } else if (rawStatus === "cancelled" || rawStatus === "removed") {
+            cancelledCount += 1;
+            progressSum += Math.min(100, Math.max(0, rawProgress));
+            liveItems.push({ download_id: dlId, filename, status: "cancelled", progress: Math.round(rawProgress) });
+            finalItems.push({ download_id: dlId, filename, status: "cancelled" });
+          } else {
+            if (rawStatus === "active") {
+              activeCount += 1;
+              totalSpeedBytes += rawSpeed;
+            } else {
+              pendingCount += 1;
+            }
+            const pct = Math.min(100, Math.max(0, rawProgress));
+            progressSum += pct;
+            const speedText = formatBytesSpeed(rawSpeed);
+            liveItems.push({
+              download_id: dlId,
+              filename,
+              status: rawStatus || "queued",
+              progress: Math.round(pct),
+              ...(speedText ? { speed: speedText, speed_bytes: rawSpeed } : {}),
+              ...(itemTotal > 0 ? { total_bytes: itemTotal, completed_bytes: itemCompleted } : {}),
+            });
+          }
+        }
+
+        const total = batchIds.length;
+        const finishedCount = doneCount + failedCount + cancelledCount;
+        const overallProgress =
+          allHaveBytes && totalBytes > 0
+            ? Math.min(100, Math.round((completedBytes / totalBytes) * 100))
+            : Math.min(100, Math.round(progressSum / total));
+        const speedText = formatBytesSpeed(totalSpeedBytes);
+
+        if (activeCount > 0 || pendingCount > 0) {
+          const summaryParts = [`Downloading ${finishedCount}/${total}`, `${overallProgress}%`];
+          if (speedText) summaryParts.push(speedText);
+          return {
+            terminal: false,
+            status: "running",
+            summary: summaryParts.join(" · "),
+            live: {
+              batch: true,
+              total,
+              done_count: doneCount,
+              finished_count: finishedCount,
+              active_count: activeCount,
+              failed_count: failedCount,
+              cancelled_count: cancelledCount,
+              progress: overallProgress,
+              ...(speedText ? { speed: speedText, speed_bytes: totalSpeedBytes } : {}),
+              ...(totalBytes > 0 ? { total_bytes: totalBytes, completed_bytes: completedBytes } : {}),
+              items: liveItems,
+            },
+          };
+        }
+
+        const finalResult = {
+          batch: true,
+          total,
+          completed: doneCount,
+          failed: failedCount,
+          cancelled: cancelledCount,
+          items: finalItems,
+        };
+        if (cancelledCount === total) {
+          return {
+            terminal: true,
+            status: "cancelled",
+            summary: `Batch download cancelled (${cancelledCount}/${total})`,
+            result: finalResult,
+          };
+        }
+        if (doneCount === total) {
+          return {
+            terminal: true,
+            status: "done",
+            summary: `Batch download completed (${doneCount}/${total})`,
+            result: finalResult,
+          };
+        }
+        if (doneCount === 0) {
+          return {
+            terminal: true,
+            status: "error",
+            summary: `Batch download failed (${failedCount}/${total} failed${cancelledCount ? `, ${cancelledCount} cancelled` : ""})`,
+            result: finalResult,
+          };
+        }
+        return {
+          terminal: true,
+          status: "done",
+          summary: `Batch download finished: ${doneCount}/${total} completed, ${failedCount} failed${cancelledCount ? `, ${cancelledCount} cancelled` : ""}`,
+          result: finalResult,
+        };
+      }
+
       const hit = tasks.find((t) => String(t.id ?? t.download_id ?? "") === targetId);
       if (!hit) {
         return {
@@ -1110,7 +1351,7 @@ export class TaskRuntime {
         };
       }
       const st = String(hit.status || "");
-      const compactHit = compactDownloadTaskPayload(hit);
+      const compactHit = compactDownloadTaskPayload(hit) as Record<string, unknown>;
       if (st === "completed" || st === "complete") {
         return {
           terminal: true,
@@ -1129,19 +1370,24 @@ export class TaskRuntime {
           result: compactHit,
         };
       }
+      const rawSpeed =
+        typeof hit.speed === "number" && Number.isFinite(hit.speed) && hit.speed > 0 ? hit.speed : 0;
+      const speedText = formatBytesSpeed(rawSpeed);
       const pct =
         typeof hit.progress === "number" && Number.isFinite(hit.progress)
-          ? `${hit.progress}%`
+          ? `${Math.round(hit.progress)}%`
           : typeof hit.progress === "string" && hit.progress.trim()
             ? hit.progress.trim().endsWith("%")
               ? hit.progress.trim()
               : `${hit.progress.trim()}%`
             : "";
+      const summaryParts = [`Downloading (${st}) ${pct}`.trim()];
+      if (speedText) summaryParts.push(speedText);
       return {
         terminal: false,
         status: "running",
-        summary: `Downloading (${st}) ${pct}`.trim(),
-        live: compactHit,
+        summary: summaryParts.join(" · "),
+        live: speedText ? { ...compactHit, speed: speedText, speed_bytes: rawSpeed } : compactHit,
       };
     }
 
@@ -1338,7 +1584,9 @@ export class TaskRuntime {
               task.target_id,
               undefined,
               task.plugin_expect,
-              task.extra
+              task.extra,
+              task.target_ids,
+              task.id
             );
             if (this.disposed || task.status !== "running") return;
             if (probe.terminal) {
@@ -1354,8 +1602,10 @@ export class TaskRuntime {
 
             // For ComfyUI prompt tasks, if neither in queue nor in history for 3 consecutive checks (~9s),
             // it was interrupted or ComfyUI restarted cleanly.
+            const isBatchDownload = task.kind === "download" && Boolean(task.target_ids?.length);
             const liveState = (probe.live as Record<string, unknown> | undefined)?.state;
             if (
+              !isBatchDownload &&
               (task.kind === "generation" ||
                 task.kind === "interrogate" ||
                 task.kind === "preprocess" ||

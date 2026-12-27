@@ -49,16 +49,21 @@ const subtitleText = computed(() => {
   return props.streaming ? liveHeading.value : ''
 })
 
-const durationText = computed(() => {
-  if (props.streaming) return ''
+const labelText = computed(() => {
+  if (props.streaming) return t('agent.thinking.running')
   const ms = props.durationMs
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return ''
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  const sec = Math.round(ms / 1000)
-  if (sec < 60) return `${sec}s`
-  const m = Math.floor(sec / 60)
-  const s = sec % 60
-  return `${m}m ${s}s`
+  const sec =
+    typeof ms === 'number' && Number.isFinite(ms) && ms > 0
+      ? Math.max(1, Math.round(ms / 1000))
+      : 0
+  if (sec < 60) {
+    return t('agent.thinking.thought_seconds', { seconds: sec })
+  }
+  const mins = Math.floor(sec / 60)
+  const rem = sec % 60
+  return rem > 0
+    ? t('agent.thinking.thought_minutes_seconds', { minutes: mins, seconds: rem })
+    : t('agent.thinking.thought_minutes', { minutes: mins })
 })
 </script>
 
@@ -73,15 +78,11 @@ const durationText = computed(() => {
       @click="disclosure.canToggle.value && disclosure.toggle()"
     >
       <span class="reasoning-label" :class="{ 'is-shimmer': streaming }">
-        {{ streaming ? t('agent.thinking.running') : t('agent.thinking.label') }}
+        {{ labelText }}
       </span>
 
       <span v-if="subtitleText" class="reasoning-subtitle" :title="subtitleText">
         {{ subtitleText }}
-      </span>
-
-      <span v-if="durationText" class="reasoning-duration">
-        {{ durationText }}
       </span>
 
       <MsIcon
