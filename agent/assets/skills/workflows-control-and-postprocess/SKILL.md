@@ -37,11 +37,11 @@ Load on demand via `read_skill("workflows-control-and-postprocess", "<path>")`:
 | `krea2`, `krea2_turbo`, `flux1_schnell`, `flux1_kontext`, `chroma` | `t2i`, `i2i`, `inpaint` (`krea2_turbo` ≤2 `ref`; `flux1_kontext` ≤1 `ref`) | None | `hires` → `face_detailer` → `upscale` |
 | `qwen_image21` | `t2i`, `ref` (≤16 RGBA images) | `qwen_image21` (`models/model_patches/`) | `hires` → `face_detailer` → `upscale` (RGBA preserved) |
 | `flux2klein4b*`, `flux2klein9b*`, `flux2dev`, `minimax_h3_image` | `t2i`, `ref` (`flux2*` ≤4; `minimax_h3_image` ≤16) | None | `upscale` only |
-| `minimax_h3`, `minimax_h3_ref`, `wan22_i2v`, `wan22_t2v`, `wan22_5b` | Video `t2v`, `i2v`, or `ref` (`minimax_h3_ref` ≤12 items) | `minimax_h3` video control on `minimax_h3*`; none on `wan22*` | Video export (`CreateVideo → SaveVideo` MP4/H.264) |
+| `minimax_h3`, `minimax_h3_ref`, `ltx25`, `ltx25_distilled`, `wan22_i2v`, `wan22_t2v`, `wan22_5b` | Video `t2v`, `i2v`, or `ref` (`minimax_h3_ref` ≤12 items) | `minimax_h3` video control on `minimax_h3*`; none on `ltx25*` or `wan22*` | Video export (`CreateVideo → SaveVideo` MP4/H.264) |
 
 ## Key Guardrails
 
-- **Use parentheses-only weights in ComfyUI**: Only `(tag)` (1.1×) and `(tag:1.2)` adjust token weights in ComfyUI (`[tag]` and `+`/`-` are literal; `{a}` is consumed by wildcard expansion). Escape literal Danbooru parentheses as `\(series\)`, and avoid weight parentheses on DiT natural-language models (`flux*`, `chroma`, `zimage*`, `krea2*`, `qwen_image21`, `minimax_h3*`).
+- **Use parentheses-only weights in ComfyUI**: Only `(tag)` (1.1×) and `(tag:1.2)` adjust token weights in ComfyUI (`[tag]` and `+`/`-` are literal; `{a}` is consumed by wildcard expansion). Escape literal Danbooru parentheses as `\(series\)`, and avoid weight parentheses on DiT natural-language models (`flux*`, `chroma`, `zimage*`, `krea2*`, `qwen_image21`, `minimax_h3*`, `ltx25*`).
 - **Preprocess non-Tile ControlNet inputs**: Never feed raw color photos directly into `pose`, `canny`, `depth`, or `lineart` slots—extract a control map with `gen_preprocess_image` first to avoid ghosting and color collapse.
 - **Keep `models/controlnet/` and `models/model_patches/` separate**: Classic conditioning branches (`sd15`, `sdxl`, `ilnoob`, `flux`) load from `models/controlnet/`, whereas DiT patch branches (`anima`, `zimage`, `zimage_turbo`, `qwen_image21`, `minimax_h3`) load from `models/model_patches/`. Never mix `zimage` Base and `zimage_turbo` patches.
 - **Edit `qwen_image21` via `ref` and export alpha-capable formats**: `qwen_image21` performs image editing through `ref` mode (`≤16` images) and preserves 4-channel RGBA across Hires Fix, FaceDetailer, and Upscale when saved as `png`, `webp`, or `tiff`.
@@ -50,8 +50,8 @@ Load on demand via `read_skill("workflows-control-and-postprocess", "<path>")`:
 ## Related Skills
 
 - `model-selection-and-vram` — hardware-aware `model_type` selection, quantization formats, and VRAM tier planning
-- `models-sd-and-anime` — per-model tag conventions and settings for `sd15`, `sdxl`, `pony`, `illustrious`, `noobai*`, and `anima`
-- `models-flux-and-chroma` — guidance rules and Text Encoders for `flux1*`, `chroma`, and `flux2*`
-- `models-multimodal-image` — `<imageN>` / `<Picture N>` reference prompting and typography for `qwen_image21`, `minimax_h3_image`, `zimage*`, and `krea2*`
-- `models-video-wan-and-h3` — video motion, dialogue `<d>` syntax, and frame alignment for `wan22*` and `minimax_h3*`
+- `models-image-sd-anime` — per-model tag conventions and settings for `sd15`, `sdxl`, `pony`, `illustrious`, `noobai*`, and `anima`
+- `models-image-flux` — guidance rules and Text Encoders for `flux1*`, `chroma`, and `flux2*`
+- `models-image-multimodal` — `<imageN>` / `<Picture N>` reference prompting and typography for `qwen_image21`, `minimax_h3_image`, `zimage*`, and `krea2*`
+- `models-video` — video motion, dialogue `<d>` / `"..."` syntax, and frame alignment for `wan22*`, `minimax_h3*`, and `ltx25*`
 - `comfyui-api` — authoring custom API-format node graphs (including ESRGAN or out-of-panel ControlNets) on port `8188`

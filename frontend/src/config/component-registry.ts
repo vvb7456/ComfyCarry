@@ -23,15 +23,18 @@ export type ComponentSlot = 'clip' | 'clip2' | 'vae' | 'audio_vae' | 'spatial_up
 /**
  * 条件必需谓词。
  * - `'fast'` = 仅"速度=快速"档时必需 (Lightning 加速件)
+ * - `'fast_non_flf2v'` = 仅"速度=快速"且非首尾帧 (FLF2V) 时必需 (LTX-2.5 空间放大器)
+ * - `'ref'` = 仅参考图模式必需
  * - 缺省 (undefined) = 无条件必需 (普通 TE/VAE)
  *
- * 声明式而非函数式: 视频只有"快速/标准"两档, 枚举足够; 且可被序列化/快照。
+ * 声明式而非函数式: 枚举可被序列化/快照。
  */
-export type RequiredWhen = 'fast' | 'ref'
+export type RequiredWhen = 'fast' | 'fast_non_flf2v' | 'ref'
 
 export interface ComponentContext {
   fast?: boolean
   mode?: string
+  isFlf2v?: boolean
 }
 
 export interface ComponentFile {
@@ -140,7 +143,7 @@ const LTX25_TE_BF16 = hf('ltx25_te_bf16', 'Gemma 4 12B BF16', -10000478, 'full')
 const LTX25_VIDEO_DIFF_VAE = hf('ltx25_video_vae', 'LTX-2.5 Video DiffVAE', -10000479, 'standard')
 const LTX25_VIDEO_CONV_VAE = hf('ltx25_video_vae_conv', 'LTX-2.5 Video ConvVAE', -10000480, 'lite')
 const LTX25_AUDIO_VAE = hf('ltx25_audio_vae', 'LTX-2.5 Audio VAE', -10000481, 'standard')
-const LTX25_SPATIAL_UPSCALER = hf('ltx25_spatial_upscaler', 'LTX-2.5 Spatial Upscaler x2', -10000482, 'standard', 'fast')
+const LTX25_SPATIAL_UPSCALER = hf('ltx25_spatial_upscaler', 'LTX-2.5 Spatial Upscaler x2', -10000482, 'standard', 'fast_non_flf2v')
 
 // 约定: 每个 slot 的数组按 tier 排序, standard 档必须排第一 (派生函数默认取它)。
 
@@ -293,11 +296,12 @@ const _ARCH_INDEX: Map<string, ArchComponents> = (() => {
 
 const TIER_ORDER: Record<ComponentTier, number> = { standard: 0, lite: 1, full: 2 }
 
-const ALL_SLOTS: ComponentSlot[] = ['clip', 'clip2', 'vae', 'audio_vae', 'spatial_upscaler', 'lightning', 'reference']
+export const ALL_COMPONENT_SLOTS: readonly ComponentSlot[] = ['clip', 'clip2', 'vae', 'audio_vae', 'spatial_upscaler', 'lightning', 'reference']
 
 function isRequired(file: ComponentFile, ctx?: ComponentContext): boolean {
   if (!file.requiredWhen) return true
   if (file.requiredWhen === 'fast') return ctx?.fast === true
+  if (file.requiredWhen === 'fast_non_flf2v') return ctx?.fast === true && !ctx?.isFlf2v
   if (file.requiredWhen === 'ref') return ctx?.mode === 'ref'
   return true
 }
@@ -310,7 +314,7 @@ export function requiredComponents(
   const entry = _ARCH_INDEX.get(arch)
   if (!entry) return []
   const result: ComponentFile[] = []
-  for (const slot of ALL_SLOTS) {
+  for (const slot of ALL_COMPONENT_SLOTS) {
     const files = entry.slots[slot]
     if (!files || files.length === 0) continue
 
@@ -339,16 +343,26 @@ export function componentsForSlot(arch: string, slot: ComponentSlot): ComponentF
   return [...files].sort((a, b) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier])
 }
 
+export function requiredComponentsForSlot(
+  arch: string,
+  slot: ComponentSlot,
+  ctx?: ComponentContext,
+): ComponentFile[] {
+  return componentsForSlot(arch, slot).filter(file => isRequired(file, ctx))
+}
+
 export function requiredLoras(arch: string, ctx?: ComponentContext): ComponentFile[] {
-  return [...componentsForSlot(arch, 'lightning'), ...componentsForSlot(arch, 'reference')]
-    .filter(file => isRequired(file, ctx))
+  return [
+    ...requiredComponentsForSlot(arch, 'lightning', ctx),
+    ...requiredComponentsForSlot(arch, 'reference', ctx),
+  ]
 }
 
 export function archsUsingFile(filename: string): string[] {
   const result: string[] = []
   for (const entry of COMPONENT_REGISTRY) {
     let found = false
-    for (const slot of ALL_SLOTS) {
+    for (const slot of ALL_COMPONENT_SLOTS) {
       const files = entry.slots[slot]
       if (!files) continue
       if (files.some(f => f.filename === filename)) {
@@ -368,7 +382,7 @@ export function archsUsingFile(filename: string): string[] {
 export const COMPONENT_FILENAMES: ReadonlySet<string> = (() => {
   const s = new Set<string>()
   for (const entry of COMPONENT_REGISTRY) {
-    for (const slot of ALL_SLOTS) {
+    for (const slot of ALL_COMPONENT_SLOTS) {
       const files = entry.slots[slot]
       if (!files) continue
       for (const f of files) s.add(f.filename)

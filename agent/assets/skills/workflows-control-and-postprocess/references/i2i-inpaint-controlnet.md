@@ -10,7 +10,7 @@ Match the input mode to both the editing goal and active `model_type` capabiliti
 - **`i2i` + `inpaint` without `controlnet`**: `krea2`, `krea2_turbo` (also `ref` ≤2 images), `flux1_schnell`, `flux1_kontext` (also `ref` ≤1 image), and `chroma`.
 - **`ref` + `controlnet`**: `qwen_image21` supports `t2i` and `ref` (`≤16` RGBA images) with `lora`, `controlnet`, `hires`, `face`, and `upscale`; perform single- or multi-image edits via `ref`.
 - **`ref` + `lora` / `upscale`**: `flux2klein4b`, `flux2klein4b_distilled`, `flux2klein9b`, `flux2klein9b_distilled`, and `flux2dev` (`t2i`, `ref` ≤4), plus `minimax_h3_image` (`t2i`, `ref` ≤16).
-- **Video spatial control**: `minimax_h3` (`t2v`, `i2v`) and `minimax_h3_ref` (`ref` ≤12 items) support video `controlnet`; `wan22_i2v`, `wan22_t2v`, and `wan22_5b` support `t2v` / `i2v` with `lora` only.
+- **Video spatial control**: `minimax_h3` (`t2v`, `i2v`) and `minimax_h3_ref` (`ref` ≤12 items) support video `controlnet`; `ltx25`, `ltx25_distilled`, `wan22_i2v`, `wan22_t2v`, and `wan22_5b` support `t2v` / `i2v` with `lora` only.
 
 ## 2. Image-to-Image & Panel Inpainting
 

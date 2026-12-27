@@ -893,9 +893,23 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
         if (resolvedSha) meta.sha256 = resolvedSha;
         if (target.modelType) meta.category = target.modelType;
         if (officialHit) {
-          meta.model_name = officialHit.entry.name;
-          if (officialHit.version.base_model) meta.base_model = officialHit.version.base_model;
-          if (typeof officialHit.version.is_model === "boolean") meta.is_model = officialHit.version.is_model;
+          const { entry, version } = officialHit;
+          meta.model_id = String(entry.id);
+          meta.version_id = String(version.id);
+          meta.model_name = entry.name;
+          if (version.name) meta.version_name = version.name;
+          if (entry.type) meta.model_type = entry.type;
+          if (version.provider) meta.provider = version.provider;
+          if (version.base_model) meta.base_model = version.base_model;
+          if (version.architecture) meta.architecture = version.architecture;
+          if (typeof version.is_model === "boolean") meta.is_model = version.is_model;
+          if (version.size_bytes > 0) meta.size_bytes = version.size_bytes;
+          if (version.trained_words.length > 0) meta.trained_words = version.trained_words;
+          const coverUrl = version.image_url || entry.image_url || "";
+          if (coverUrl) meta.image_url = coverUrl;
+          if (Array.isArray(version.images) && version.images.length > 0) meta.images = version.images;
+          if (entry.author) meta.author = entry.author;
+          if (entry.source_url) meta.source_url = entry.source_url;
         }
         if (Object.keys(meta).length > 0) body.meta = meta;
       } else {

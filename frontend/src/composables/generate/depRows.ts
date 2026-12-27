@@ -1,5 +1,6 @@
 import type { DepRow } from './useDependencyStatus'
 import {
+  ALL_COMPONENT_SLOTS,
   requiredComponents,
   requiredLoras,
   componentsForSlot,
@@ -24,7 +25,6 @@ export interface ComponentSlotResolution {
 }
 
 const SELECTABLE_SLOTS: ReadonlySet<ComponentSlot> = new Set(['clip', 'clip2', 'vae', 'audio_vae'])
-const ALL_SLOTS: readonly ComponentSlot[] = ['clip', 'clip2', 'vae', 'audio_vae', 'spatial_upscaler', 'lightning', 'reference']
 
 function basename(name: string): string {
   return name.includes('/') ? name.slice(name.lastIndexOf('/') + 1) : name
@@ -35,7 +35,7 @@ function matchLocal(list: readonly string[], filename: string): string | undefin
 }
 
 function slotOf(arch: string, f: ComponentFile): ComponentSlot | undefined {
-  return ALL_SLOTS.find(slot => componentsForSlot(arch, slot).some(x => x.id === f.id))
+  return ALL_COMPONENT_SLOTS.find(slot => componentsForSlot(arch, slot).some(x => x.id === f.id))
 }
 
 function rowFromComponent(

@@ -4,7 +4,7 @@ Configure out-of-panel video and synchronized audio-video architectures running 
 
 ## 1. LTX-Video 2B, LTX-2 (19B) & LTX-2.3 (22B)
 
-Joint DiT audio-video architecture denoising video and audio latents together in one backbone and decoding **24 kHz stereo** audio synchronized with video motion, dialogue, SFX, and BGM.
+Standard **LTX-2.5 22B** (`ltx25`, `ltx25_distilled`, Gemma 4 12B, 48 kHz audio) runs directly in the Generate panel (see `models-video`). Use native ComfyUI (`8188`) for legacy LTX-Video 2B, LTX-2 (19B), LTX-2.3 (22B, Gemma 3 12B, **24 kHz stereo** audio, IC-LoRA / ID-LoRA editing), and advanced LTX-2.5 canvas extensions (DFR, Temporal ×2 upscaler, Audio-to-Video, Dev 2-stage with rank-450 LoRA).
 
 ### Official Templates
 
@@ -54,7 +54,7 @@ Joint DiT audio-video architecture denoising video and audio latents together in
 
 ## 3. Wan 2.1, Wan 2.2 Canvas Variants & Other Video Models
 
-Standard `wan22_i2v`, `wan22_t2v`, and `wan22_5b` run in the Generate panel (see `models-video-wan-and-h3`); the specialized variants below run on native ComfyUI (`8188`):
+Standard `wan22_i2v`, `wan22_t2v`, and `wan22_5b` run in the Generate panel (see `models-video`); the specialized variants below run on native ComfyUI (`8188`):
 
 | Model Family | Official Whitelist Weights | Companion VAEs / Text Encoders / LoRAs | Use Case & Official Templates |
 | :--- | :--- | :--- | :--- |

@@ -15,7 +15,7 @@ After primary latent sampling and `VAEDecode`, enabled image post-processing mod
 - **Architecture support tiers**:
   - **All three stages (`hires` + `face_detailer` + `upscale`)**: `sd15`, `sdxl`, `pony`, `illustrious`, `noobai`, `noobai_vpred`, `anima`, `qwen_image21`, `krea2`, `krea2_turbo`, `zimage`, `zimage_turbo`, `flux1`, `flux1_schnell`, `flux1_kontext`, and `chroma`.
   - **`upscale` stage only**: `flux2klein4b`, `flux2klein4b_distilled`, `flux2klein9b`, `flux2klein9b_distilled`, `flux2dev`, and `minimax_h3_image`.
-  - **Video output (`CreateVideo → SaveVideo` MP4/H.264)**: `wan22_i2v`, `wan22_t2v`, `wan22_5b`, `minimax_h3`, and `minimax_h3_ref`.
+  - **Video output (`CreateVideo → SaveVideo` MP4/H.264)**: `wan22_i2v`, `wan22_t2v`, `wan22_5b`, `minimax_h3`, `minimax_h3_ref`, `ltx25`, and `ltx25_distilled`.
 
 ## 2. Stage 1: Hires Fix
 

@@ -92,8 +92,7 @@ const videoMode = computed(() => state.value.video?.mode ?? state.value.mode)
 //    wan22_i2v 等其余视频条目恒渲染)。原硬编码 'wan22_t2v' 判据由该语义泛化覆盖。
 const showStartFrame = computed(() => needsVideoStartFrame(config.value, state.value))
 
-// 末帧挂载判定 (MiniMax H3 首尾帧): 仅 minimax_h3 且 i2v 模式时渲染。
-// 其余架构恒 false (不渲染), 末帧是可选项, 不阻断生成。
+// 末帧挂载判定: 仅支持首尾帧过渡的视频架构在 i2v 模式时渲染（可选项，不阻断生成）。
 const showLastFrame = computed(() => ['minimax_h3', 'wan22_i2v', 'ltx25', 'ltx25_distilled'].includes(props.modelType) && videoMode.value === 'i2v')
 
 // 参考素材面板挂载判定 (MiniMax H3 Ref2VA): 左媒体栏渲染 RefMediaPanel,
@@ -330,7 +329,11 @@ function onModelSelect(name: string) {
 const compStatus = useDependencyStatus(
   () => componentDepRows(
     config.value.runtimeKey!,
-    { fast: state.value.fast, mode: videoMode.value },
+    {
+      fast: state.value.fast,
+      mode: videoMode.value,
+      isFlf2v: videoMode.value === 'i2v' && Boolean(state.value.video?.refImage && state.value.video?.lastImage),
+    },
     t,
     selectedPackaging.value,
     {
@@ -534,7 +537,6 @@ async function flashTargets(
 async function guideToProblem() {
   const st = state.value
   const pkg = selectedPackaging.value
-  const isH3 = props.modelType === 'minimax_h3' || props.modelType === 'minimax_h3_ref'
 
   if (config.value.dualUnet) {
     if (!st.unetHigh || !st.unetLow) {
@@ -603,7 +605,9 @@ async function guideToProblem() {
     if (!st.clip) splitTargets.push('[data-guide="split-clip"]')
     if (config.value.dualClip && !st.clip2) splitTargets.push('[data-guide="split-clip2"]')
     if (!st.vae) splitTargets.push('[data-guide="split-vae"]')
-    if (isH3 && !st.audioVae) splitTargets.push('[data-guide="split-audio-vae"]')
+    if (componentsForSlot(config.value.runtimeKey ?? props.modelType, 'audio_vae').length > 0 && !st.audioVae) {
+      splitTargets.push('[data-guide="split-audio-vae"]')
+    }
     if (splitTargets.length > 0) {
       await flashTargets(splitTargets, { openAdv: true })
       return

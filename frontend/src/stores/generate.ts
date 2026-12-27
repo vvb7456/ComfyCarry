@@ -184,6 +184,8 @@ const DEFAULT_MODEL_SELECTIONS = {
   ltx25: 'ltx25_distilled',
 }
 
+export const LOCKED_8_STEP_SCHEDULERS = new Set(['qwen_image21_turbo', 'flux2_turbo', 'ltx25_distilled'])
+
 /** 状态装载结果。failed 时**不得**开启自动保存, 否则会用默认值覆盖服务端。 */
 export type RestoreOutcome = 'applied' | 'empty' | 'failed'
 
@@ -387,6 +389,14 @@ export const useGenerateStore = defineStore('generate', () => {
           state.fast = false
           Object.assign(state, configFor(file.arch).defaults)
         }
+      } else if (file.field.startsWith('spatialUpscaler.')) {
+        // 独立快速变体（如 ltx25_distilled）的 fast 状态绑定在架构上，清空主权重以确保不再重复报缺件。
+        if (MODEL_TYPES[file.arch]?.fastDefault) {
+          state.unet = ''
+        } else if (state.fast) {
+          state.fast = false
+          Object.assign(state, configFor(file.arch).defaults)
+        }
       } else if (file.field.startsWith('reference.')) state.mode = 't2i'
       else if (file.field === 'faceDetailer.sam') state.faceDetailer.useSam = false
       else if (file.field.startsWith('upscale.') && file.field !== 'upscale.svrModel') state.upscale.enabled = false
@@ -444,15 +454,17 @@ export const useGenerateStore = defineStore('generate', () => {
     const group = config.menuKey ?? config.key
     modelSelections[`${group}.${previousMode}`] = config.key
     const choices = modelsForMode(config.key, mode)
-    const target = modelSelections[`${group}.${mode}`]
-      ?? (choices.includes(config.key) ? config.key : choices[0]!)
+    // 当前模式未被强制锁定档位且当前变体在目标模式同样合法时，保留当前快/慢档位，避免切换 t2v/i2v 时意外跳回旧记忆。
+    const target = !config.fastLocked && choices.includes(config.key)
+      ? config.key
+      : (modelSelections[`${group}.${mode}`] ?? (choices.includes(config.key) ? config.key : choices[0]!))
     switchModelType(target, mode)
   }
 
   function setScheduler(scheduler: string, type = activeModelType.value) {
     const state = stateFor(type)
     state.scheduler = scheduler
-    if (['qwen_image21_turbo', 'flux2_turbo', 'ltx25_distilled'].includes(scheduler)) state.steps = 8
+    if (LOCKED_8_STEP_SCHEDULERS.has(scheduler)) state.steps = 8
   }
 
   // ── 状态持久化 (服务端唯一真相源) ────────────────────────────────────────

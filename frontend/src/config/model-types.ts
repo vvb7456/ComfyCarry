@@ -91,8 +91,10 @@ export interface ModelTypeConfig {
     fps: number
     /** 时长上限 (秒); 帧长公式 frames = fps × duration + 1, 步进 0.5s */
     maxDurationS: number
-    /** 宽高整除约束 (14B=16 / 5B=32 / H3=32) */
+    /** 宽高整除约束 (14B=16 / 5B=32 / H3=32 / LTX-2.5 Dev=32 / Distilled=64) */
     divisor: number
+    /** 单边分辨率下限 (px); 缺省 64 (LTX-2.5 快速两阶段半尺寸潜空间要求 >=64，故全尺寸下限 128) */
+    minResolution?: number
     /** ModelSamplingSD3 shift (14B=5.0 / 5B=8.0); H3 (FL2V) 无 shift 不设 */
     shift?: number
     presets: Record<string, Record<string, { width: number; height: number }>>
@@ -855,7 +857,7 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
       maxDurationS: 15,
       durationMin: 2,
       durationStep: 1,
-      divisor: 64,
+      divisor: 32,
       frameGrid: 8,
       frameGridOffset: 1,
       fitShortEdge: 704,
@@ -922,6 +924,7 @@ export const MODEL_VARIANTS: Record<string, { base: string } & Partial<ModelType
     base: 'ltx25', menuKey: 'ltx25', runtimeKey: 'ltx25', workflowType: 'ltx25',
     fastDefault: true, hasNegativePrompt: false, guidance: 'none',
     defaults: { steps: 8, cfg: 1.0, sampler: 'euler_ancestral', scheduler: 'ltx25_distilled' },
+    videoDefaults: { ...MODEL_CONFIGS.ltx25!.videoDefaults!, divisor: 64, minResolution: 128 },
   },
   noobai_vpred: {
     base: 'noobai', label: 'NoobAI V-Pred', coverModelId: -100336,
@@ -1064,7 +1067,7 @@ export interface ResolutionLimits {
 export function getResolutionLimits(config?: ModelTypeConfig | null): ResolutionLimits {
   if (config?.mediaType === 'video' && config.videoDefaults) {
     return {
-      min: 64,
+      min: config.videoDefaults.minResolution ?? 64,
       max: config.maxResolution ?? 4096,
       step: config.videoDefaults.divisor,
     }

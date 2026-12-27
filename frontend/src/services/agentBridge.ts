@@ -1,4 +1,4 @@
-import { useGenerateStore, type LoraEntry, type ModelState, type RefItem } from '@/stores/generate'
+import { LOCKED_8_STEP_SCHEDULERS, useGenerateStore, type LoraEntry, type ModelState, type RefItem } from '@/stores/generate'
 import { useGenerateQueueStore } from '@/stores/generateQueue'
 import { useBackgroundRunStore } from '@/stores/backgroundRun'
 import { useDownloadsStore } from '@/stores/downloads'
@@ -325,6 +325,7 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
 
   const gen = useGenerateStore()
   const updated: string[] = []
+  const warnings: string[] = []
 
   // 前置校验架构与枚举字段，避免非法值写入画布导致提交阶段才暴露错误
   const validationError = validateGenerateSetParams(args, gen, generateExecutor)
@@ -337,7 +338,7 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
   const state = gen.currentState
   applyModelWeightFields(args, state, updated)
   applyPromptFields(args, state, updated)
-  applyResolutionAndSamplingFields(args, gen, state, updated)
+  applyResolutionAndSamplingFields(args, gen, state, updated, warnings)
   applyLoraFields(args, state, updated)
   applyI2IFields(args, state, updated)
   applyControlNetFields(args, state, updated)
@@ -350,6 +351,7 @@ async function handleGenerateSetParams(rawArgs: Record<string, unknown>): Promis
     ok: true,
     result: {
       updated_fields: [...new Set(updated)],
+      ...(warnings.length > 0 ? { warnings } : {}),
       state: await buildGenerateStateSummary(generateExecutor),
     },
   }
@@ -458,6 +460,7 @@ function applyResolutionAndSamplingFields(
   gen: GenerateStore,
   state: ModelState,
   updated: string[],
+  warnings: string[],
 ): void {
   const resolution = asString(args.resolution)
   const width = asNumber(args.width)
@@ -513,7 +516,18 @@ function applyResolutionAndSamplingFields(
     updated.push('scheduler')
   }
   const steps = asNumber(args.steps)
-  if (steps !== undefined) { state.steps = Math.max(1, Math.round(steps)); updated.push('steps') }
+  if (steps !== undefined) {
+    const requestedSteps = Math.max(1, Math.round(steps))
+    if (LOCKED_8_STEP_SCHEDULERS.has(state.scheduler)) {
+      state.steps = 8
+      if (requestedSteps !== 8) {
+        warnings.push(`Ignored steps=${requestedSteps}: scheduler "${state.scheduler}" locks steps to 8.`)
+      }
+    } else {
+      state.steps = requestedSteps
+      updated.push('steps')
+    }
+  }
   const cfg = asNumber(args.cfg)
   if (cfg !== undefined) { state.cfg = cfg; updated.push('cfg') }
   const sampler = asString(args.sampler)

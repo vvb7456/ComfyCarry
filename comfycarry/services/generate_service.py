@@ -120,22 +120,17 @@ def _validate_input_file(name: str, label: str) -> dict | None:
     return {"error_key": f"generate.err.{key}", "error_params": {"name": name}}
 
 
-def _validate_h3_common(data: dict, opts: dict) -> tuple[dict | None, int]:
-    """
-    MiniMax H3 家族 (FL2VA) 通用校验 — minimax_h3 / minimax_h3_ref 共用。
-
-    校验并归一化 (顺序与 P1 minimax_h3 分支逐字一致):
-      - unet / clip / vae / audio_vae 必填 + 文件列表校验
-      - 分辨率: 64–4096, %32 整除
-      - 时长: 整数秒钳 [4,15], length = h3_align_length(duration×24) 写回
-      - batch_size=1; pop cfg/negative_prompt/speed
-    起始画面 / refs 校验不在本函数 (由各分支单独处理)。
-
-    返回: (错误响应 dict | None, HTTP 状态码); None 表示校验通过。
-    """
+def _validate_av_weights(
+    data: dict,
+    opts: dict,
+    *,
+    unet_required_key: str,
+    components_required_key: str,
+) -> tuple[dict | None, int]:
+    """音视频联合模型通用四件套（unet / clip / vae / audio_vae）必填与存在性校验。"""
     unet = str(data.get("unet", "")).strip()
     if not unet:
-        return {"error_key": "generate.err.minimax_h3_unet_required"}, 400
+        return {"error_key": unet_required_key}, 400
     unet_list = opts.get("unets", [])
     if unet_list and unet not in unet_list:
         return {
@@ -148,7 +143,7 @@ def _validate_h3_common(data: dict, opts: dict) -> tuple[dict | None, int]:
     vae = str(data.get("vae", "")).strip()
     audio_vae = str(data.get("audio_vae", "")).strip()
     if not clip or not vae or not audio_vae:
-        return {"error_key": "generate.err.minimax_h3_te_vae_required"}, 400
+        return {"error_key": components_required_key}, 400
     for key, fname, listkey, label in (
         ("clip", clip, "clips", "Text Encoder"),
         ("vae", vae, "vaes", "VAE"),
@@ -161,45 +156,93 @@ def _validate_h3_common(data: dict, opts: dict) -> tuple[dict | None, int]:
                 "error_params": {"label": label, "name": fname},
             }, 400
         data[key] = fname
+    return None, 200
+
+
+def _validate_grid_duration(
+    data: dict,
+    *,
+    duration_range: tuple[int, int],
+    fps: int,
+    grid: int,
+    offset: int,
+    align_fn,
+) -> tuple[dict | None, int]:
+    """校验并写回整数秒时长或显式 grid*k+offset 帧长（MiniMax H3 与 LTX-2.5 共用）。"""
+    d_min, d_max = duration_range
+    max_length = align_fn(d_max * fps)
+    raw_length = data.get("length")
+    if raw_length is not None and raw_length != "":
+        length = _parse_int_field(data, "length", 0)
+        if (
+            length is None
+            or length < offset
+            or length > max_length
+            or (length - offset) % grid != 0
+        ):
+            return {
+                "error_key": "generate.err.invalid_param",
+                "error_params": {
+                    "field": "length",
+                    "min": offset,
+                    "max": max_length,
+                    "step": grid,
+                },
+            }, 400
+        data["length"] = length
+        return None, 200
+
+    try:
+        duration = int(float(data.get("duration_s", 5)))
+    except (TypeError, ValueError):
+        return {"error_key": "generate.err.invalid_duration"}, 400
+    if duration < d_min or duration > d_max:
+        return {
+            "error_key": "generate.err.invalid_duration",
+            "error_params": {"min": d_min, "max": d_max, "current": duration},
+        }, 400
+    data["duration_s"] = duration
+    data["length"] = align_fn(duration * fps)
+    return None, 200
+
+
+def _validate_h3_common(data: dict, opts: dict) -> tuple[dict | None, int]:
+    """
+    MiniMax H3 家族 (FL2VA) 通用校验 — minimax_h3 / minimax_h3_ref 共用。
+
+    校验并归一化:
+      - unet / clip / vae / audio_vae 必填 + 文件列表校验
+      - 分辨率: 64–4096, %32 整除
+      - 时长: 整数秒钳 [4,15], length = h3_align_length(duration×24) 写回
+      - batch_size=1; pop cfg/negative_prompt/speed
+    起始画面 / refs 校验不在本函数 (由各分支单独处理)。
+
+    返回: (错误响应 dict | None, HTTP 状态码); None 表示校验通过。
+    """
+    err, status = _validate_av_weights(
+        data,
+        opts,
+        unet_required_key="generate.err.minimax_h3_unet_required",
+        components_required_key="generate.err.minimax_h3_te_vae_required",
+    )
+    if err:
+        return err, status
 
     if err := _validate_resolution(
         data, default_w=1344, default_h=768, mod=32, min_side=64, max_side=4096,
     ):
         return err, 400
 
-    h3_min, h3_max = H3_DURATION_RANGE
-    h3_max_length = h3_align_length(h3_max * H3_FPS)
-    raw_length = data.get("length")
-    if raw_length is not None and raw_length != "":
-        length = _parse_int_field(data, "length", 0)
-        if (
-            length is None
-            or length < H3_FRAME_GRID_OFFSET
-            or length > h3_max_length
-            or (length - H3_FRAME_GRID_OFFSET) % H3_FRAME_GRID != 0
-        ):
-            return {
-                "error_key": "generate.err.invalid_param",
-                "error_params": {
-                    "field": "length",
-                    "min": H3_FRAME_GRID_OFFSET,
-                    "max": h3_max_length,
-                    "step": H3_FRAME_GRID,
-                },
-            }, 400
-        data["length"] = length
-    else:
-        try:
-            duration = int(float(data.get("duration_s", 5)))
-        except (TypeError, ValueError):
-            return {"error_key": "generate.err.invalid_duration"}, 400
-        if duration < h3_min or duration > h3_max:
-            return {
-                "error_key": "generate.err.invalid_duration",
-                "error_params": {"min": h3_min, "max": h3_max, "current": duration},
-            }, 400
-        data["duration_s"] = duration
-        data["length"] = h3_align_length(duration * H3_FPS)
+    err, status = _validate_grid_duration(
+        data,
+        duration_range=H3_DURATION_RANGE,
+        fps=H3_FPS,
+        grid=H3_FRAME_GRID,
+        offset=H3_FRAME_GRID_OFFSET,
+        align_fn=h3_align_length,
+    )
+    if err:
+        return err, status
 
     data["batch_size"] = 1
     for k in ("cfg", "negative_prompt", "speed"):
@@ -213,34 +256,14 @@ def _validate_ltx25(data: dict, opts: dict, model_type: str) -> tuple[dict | Non
         mode = "i2v"
     data["mode"] = mode
 
-    unet = str(data.get("unet", "")).strip()
-    if not unet:
-        return {"error_key": "generate.err.ltx25_unet_required"}, 400
-    unet_list = opts.get("unets", [])
-    if unet_list and unet not in unet_list:
-        return {
-            "error_key": "generate.err.model_file_not_found",
-            "error_params": {"label": "UNet", "name": unet},
-        }, 400
-    data["unet"] = unet
-
-    clip = str(data.get("clip", "")).strip()
-    vae = str(data.get("vae", "")).strip()
-    audio_vae = str(data.get("audio_vae", "")).strip()
-    if not clip or not vae or not audio_vae:
-        return {"error_key": "generate.err.ltx25_components_required"}, 400
-    for key, fname, listkey, label in (
-        ("clip", clip, "clips", "Text Encoder"),
-        ("vae", vae, "vaes", "VAE"),
-        ("audio_vae", audio_vae, "vaes", "Audio VAE"),
-    ):
-        file_list = opts.get(listkey, [])
-        if file_list and fname not in file_list:
-            return {
-                "error_key": "generate.err.model_file_not_found",
-                "error_params": {"label": label, "name": fname},
-            }, 400
-        data[key] = fname
+    err, status = _validate_av_weights(
+        data,
+        opts,
+        unet_required_key="generate.err.ltx25_unet_required",
+        components_required_key="generate.err.ltx25_components_required",
+    )
+    if err:
+        return err, status
 
     start_image = str(data.get("start_image", "")).strip()
     last_image = str(data.get("last_image", "")).strip()
@@ -267,7 +290,8 @@ def _validate_ltx25(data: dict, opts: dict, model_type: str) -> tuple[dict | Non
         data["negative_prompt"] = ""
 
     is_flf2v = bool(data["start_image"] and data["last_image"])
-    if fast and not is_flf2v:
+    is_two_stage = fast and not is_flf2v
+    if is_two_stage:
         upscaler = str(data.get("latent_upscaler") or LTX25_SPATIAL_UPSCALER).strip()
         if "latent_upscale_models" in opts:
             up_list = opts.get("latent_upscale_models") or []
@@ -284,43 +308,26 @@ def _validate_ltx25(data: dict, opts: dict, model_type: str) -> tuple[dict | Non
         data["latent_upscaler"] = upscaler
 
     if err := _validate_resolution(
-        data, default_w=1280, default_h=704, mod=64 if fast else 32, min_side=64, max_side=4096,
+        data,
+        default_w=1280,
+        default_h=704,
+        mod=64 if fast else 32,
+        # 快速两阶段一阶段按半尺寸创建潜空间，ComfyUI EmptyLTXVLatentVideo 最小单边为 64
+        min_side=128 if is_two_stage else 64,
+        max_side=4096,
     ):
         return err, 400
 
-    ltx_min, ltx_max = LTX25_DURATION_RANGE
-    ltx_max_length = ltx_align_length(ltx_max * LTX25_FPS)
-    raw_length = data.get("length")
-    if raw_length is not None and raw_length != "":
-        length = _parse_int_field(data, "length", 0)
-        if (
-            length is None
-            or length < LTX25_FRAME_GRID_OFFSET
-            or length > ltx_max_length
-            or (length - LTX25_FRAME_GRID_OFFSET) % LTX25_FRAME_GRID != 0
-        ):
-            return {
-                "error_key": "generate.err.invalid_param",
-                "error_params": {
-                    "field": "length",
-                    "min": LTX25_FRAME_GRID_OFFSET,
-                    "max": ltx_max_length,
-                    "step": LTX25_FRAME_GRID,
-                },
-            }, 400
-        data["length"] = length
-    else:
-        try:
-            duration = int(float(data.get("duration_s", 5)))
-        except (TypeError, ValueError):
-            return {"error_key": "generate.err.invalid_duration"}, 400
-        if duration < ltx_min or duration > ltx_max:
-            return {
-                "error_key": "generate.err.invalid_duration",
-                "error_params": {"min": ltx_min, "max": ltx_max, "current": duration},
-            }, 400
-        data["duration_s"] = duration
-        data["length"] = ltx_align_length(duration * LTX25_FPS)
+    err, status = _validate_grid_duration(
+        data,
+        duration_range=LTX25_DURATION_RANGE,
+        fps=LTX25_FPS,
+        grid=LTX25_FRAME_GRID,
+        offset=LTX25_FRAME_GRID_OFFSET,
+        align_fn=ltx_align_length,
+    )
+    if err:
+        return err, status
 
     data["batch_size"] = 1
     return None, 200

@@ -2,11 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+export interface OfficialModelImage {
+  url: string;
+  width?: number;
+  height?: number;
+  nsfwLevel?: number;
+}
+
 export interface OfficialModelVersion {
   id: number;
   name: string;
   base_model: string;
   trained_words: string[];
+  provider?: string;
   url: string;
   filename: string;
   model_type: string;
@@ -15,6 +23,8 @@ export interface OfficialModelVersion {
   size_bytes: number;
   sha256: string;
   is_model: boolean;
+  image_url?: string;
+  images?: OfficialModelImage[];
 }
 
 export interface OfficialModelEntry {
@@ -24,6 +34,7 @@ export interface OfficialModelEntry {
   author: string;
   downloads: number;
   source_url: string;
+  image_url?: string;
   description_zh: string;
   description_en: string;
   versions: OfficialModelVersion[];

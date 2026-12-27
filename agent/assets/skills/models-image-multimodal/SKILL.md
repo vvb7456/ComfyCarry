@@ -1,5 +1,5 @@
 ---
-name: models-multimodal-image
+name: models-image-multimodal
 description: Configure and prompt Qwen Image 2.1, MiniMax H3 Image, Z-Image, and Krea 2 image models. Use when generating with qwen_image21, minimax_h3_image, zimage, zimage_turbo, krea2, or krea2_turbo for bilingual CN/EN typography, native RGBA transparency, 2K–6K synthesis, or multi-image ref editing.
 modes: all
 ---
@@ -10,7 +10,7 @@ Configure parameters, split component pairings, and natural-language prompts for
 
 ## Bundled References
 
-Load on demand via `read_skill("models-multimodal-image", "<path>")`:
+Load on demand via `read_skill("models-image-multimodal", "<path>")`:
 
 | Reference Path | Load When You Need |
 | :--- | :--- |
@@ -50,6 +50,6 @@ Defaults format: `steps/cfg/sampler/scheduler`. All listed architectures use nat
 
 - `model-selection-and-vram` — cross-architecture comparison, GPU quantization compatibility, and VRAM tier planning
 - `workflows-control-and-postprocess` — ControlNet preprocessing, `i2i` / `inpaint` rules, and Hires → FaceDetailer → AuraSR v2 / SeedVR2 pipelines
-- `models-flux-and-chroma` — `flux1`, `flux1_kontext`, `chroma`, and `flux2*` reference and guidance workflows
-- `models-video-wan-and-h3` — `minimax_h3` / `minimax_h3_ref` audio-video workflows sharing the Qwen3-VL 32B Text Encoder
+- `models-image-flux` — `flux1`, `flux1_kontext`, `chroma`, and `flux2*` reference and guidance workflows
+- `models-video` — `minimax_h3` / `minimax_h3_ref` audio-video workflows sharing the Qwen3-VL 32B Text Encoder
 - `comfyui-extended-models` — native ComfyUI (`8188`) workflows for legacy Qwen-Image (`Qwen-Image 2512`, `Qwen-Image-Edit 2511`, `Qwen-Image-Layered`)

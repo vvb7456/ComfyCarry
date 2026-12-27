@@ -1,5 +1,5 @@
 ---
-name: models-flux-and-chroma
+name: models-image-flux
 description: Configure and prompt FLUX.1, FLUX.1 Kontext, Chroma, Chroma1-Radiance, and FLUX.2 image models. Use when generating or reference-editing with flux1, flux1_schnell, flux1_kontext, chroma, flux2klein4b, flux2klein9b, or flux2dev, pairing Text Encoders and VAEs, or tuning FluxGuidance and CFG.
 modes: all
 ---
@@ -10,7 +10,7 @@ Configure parameters, component pairings, and prompting rules for the FLUX.1, Ch
 
 ## Bundled References
 
-Load on demand via `read_skill("models-flux-and-chroma", "<path>")`:
+Load on demand via `read_skill("models-image-flux", "<path>")`:
 
 | Reference Path | Load When You Need |
 | :--- | :--- |
@@ -48,5 +48,5 @@ Load on demand via `read_skill("models-flux-and-chroma", "<path>")`:
 
 - `model-selection-and-vram` — GPU architecture selection, quantization formats, VRAM tier buildouts, and ComfyUI startup flags
 - `workflows-control-and-postprocess` — ControlNet preprocessors, `i2i` / `inpaint` workflows, and `Hires → FaceDetailer → AuraSR v2 / SeedVR2` postprocessing
-- `models-multimodal-image` — sibling DiT image families (`qwen_image21`, `minimax_h3_image`, `zimage`, `krea2`) and `zimage` FP4 Text Encoder boundaries
+- `models-image-multimodal` — sibling DiT image families (`qwen_image21`, `minimax_h3_image`, `zimage`, `krea2`) and `zimage` FP4 Text Encoder boundaries
 - `comfyui-api` — building and validating custom native ComfyUI (`8188`) API graphs for Chroma1-Radiance, FLUX.1 Fill/Redux/USO, and `.gguf` weights

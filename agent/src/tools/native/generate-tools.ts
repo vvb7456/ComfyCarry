@@ -268,6 +268,9 @@ function filterGenerateOptions(
     aurasr_installed: raw.aurasr_installed,
     ultralytics_bbox_models: raw.ultralytics_bbox_models,
     sam_models: raw.sam_models,
+    ...(Array.isArray(raw.latent_upscale_models)
+      ? { latent_upscale_models: raw.latent_upscale_models.slice(0, 150) }
+      : {}),
   };
 
   for (const key of ["unknown_checkpoints", "unknown_unets", "unknown_loras", "unknown_controlnets"] as const) {
@@ -324,10 +327,10 @@ export function createGenerateNativeTools(ctx: NativeToolContext): ToolDefinitio
     name: "gen_get_options",
     label: "查询本地可用模型与采样选项",
     description:
-      "List installed ComfyUI checkpoints, UNets, LoRAs (with triggers), CLIPs, VAEs, ControlNets, upscalers, samplers, and schedulers.",
+      "List installed ComfyUI checkpoints, UNets, LoRAs (with triggers), CLIPs, VAEs, latent upscalers, ControlNets, upscalers, samplers, and schedulers.",
     parameters: Type.Object({
       model_type: Type.Optional(
-        Type.String({ description: "Architecture filter (e.g. sdxl, pony, illustrious, flux1, flux2dev, zimage, wan22_i2v)" })
+        Type.String({ description: "Architecture filter (e.g. sdxl, pony, illustrious, flux1, flux2dev, zimage, wan22_i2v, ltx25)" })
       ),
       detailed: Type.Optional(
         Type.Boolean({ description: "Include full model metadata (default: false)" })

@@ -447,6 +447,20 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
     return result
 
 
+_ARCH_EXTRA_SCHEDULERS: dict[str, tuple[str, ...]] = {
+    "qwen_image21": ("qwen_image21_turbo",),
+    "qwen_image21_turbo": ("qwen_image21_turbo",),
+    "flux2": ("flux2", "flux2_turbo"),
+    "flux2dev": ("flux2", "flux2_turbo"),
+    "flux2klein4b": ("flux2",),
+    "flux2klein4b_distilled": ("flux2",),
+    "flux2klein9b": ("flux2",),
+    "flux2klein9b_distilled": ("flux2",),
+    "ltx25": ("ltxv", "ltx25_distilled"),
+    "ltx25_distilled": ("ltxv", "ltx25_distilled"),
+}
+
+
 def _filter_options_by_model_type(options: dict, model_type: str) -> dict:
     """用后端唯一的 check_arch_compatibility 过滤生图选项，保留 compatible 在前、unknown 在后，排除 incompatible。"""
     from ..services.arch_detect import check_arch_compatibility
@@ -467,6 +481,10 @@ def _filter_options_by_model_type(options: dict, model_type: str) -> dict:
         return compat + unk, unk
 
     filtered = dict(options)
+    extra_scheds = _ARCH_EXTRA_SCHEDULERS.get(mt.lower())
+    if extra_scheds:
+        base_scheds = list(options.get("schedulers") or [])
+        filtered["schedulers"] = list(dict.fromkeys([*extra_scheds, *base_scheds]))
     ckpts, unk_ckpts = _filter_list(options.get("checkpoints") or [], options.get("checkpoint_archs") or {}, "checkpoints")
     unets, unk_unets = _filter_list(options.get("unets") or [], options.get("unet_archs") or {}, "diffusion_models")
     loras, unk_loras = _filter_list(options.get("loras") or [], options.get("lora_archs") or {}, "loras")

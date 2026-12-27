@@ -181,7 +181,7 @@ export function createUiTools(
           Type.Literal("inpaint"),
         ], { description: "Task/canvas mode" })
       ),
-      model_type: Type.Optional(Type.String({ description: "Architecture key (e.g. sdxl, flux1, wan22_i2v)" })),
+      model_type: Type.Optional(Type.String({ description: "Architecture key (e.g. sdxl, flux1, wan22_i2v, ltx25_distilled)" })),
       mode: Type.Optional(Type.String({ description: "Sub-mode (e.g. t2v, i2v, ref)" })),
       fast: Type.Optional(Type.Boolean({ description: "Fast/turbo mode" })),
       checkpoint: Type.Optional(Type.String({ description: "Checkpoint filename (clears unet)" })),

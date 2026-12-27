@@ -1,5 +1,5 @@
 ---
-name: models-sd-and-anime
+name: models-image-sd-anime
 description: Configure and prompt SD 1.5, SDXL, Pony, Illustrious, NoobAI, and CircleStone Anima image models. Use when generating or troubleshooting with sd15, sdxl, pony, illustrious, noobai, noobai_vpred, or anima, setting clip_skip, VAEs, score or era tags, or wiring ilnoob and LLLite ControlNets.
 modes: all
 ---
@@ -10,7 +10,7 @@ Configure parameters, official whitelist assets, tag syntax, and ControlNet bran
 
 ## Bundled References
 
-Load on demand via `read_skill("models-sd-and-anime", "<path>")`:
+Load on demand via `read_skill("models-image-sd-anime", "<path>")`:
 
 | Reference Path | Load When You Need |
 | :--- | :--- |
@@ -51,6 +51,6 @@ All keys below support `t2i` and `i2i`, active modules `lora, i2i, controlnet, u
 
 - `model-selection-and-vram` — GPU operator matrix, quantization formats, VRAM tier buildouts, and ComfyUI startup flags
 - `workflows-control-and-postprocess` — dynamic wildcards, WD14 interrogation, `i2i` / `inpaint` masks, ControlNet preprocessors, and `Hires → FaceDetailer → AuraSR v2 / SeedVR2`
-- `models-flux-and-chroma` — `flux1`, `flux1_schnell`, `flux1_kontext`, `chroma`, and `flux2*` natural-language DiT models
-- `models-multimodal-image` — `qwen_image21`, `minimax_h3_image`, `zimage*`, and `krea2*` typography, RGBA, and multi-reference models
+- `models-image-flux` — `flux1`, `flux1_schnell`, `flux1_kontext`, `chroma`, and `flux2*` natural-language DiT models
+- `models-image-multimodal` — `qwen_image21`, `minimax_h3_image`, `zimage*`, and `krea2*` typography, RGBA, and multi-reference models
 - `comfyui-api` — native ComfyUI (`8188`) API workflow submission and custom node inspection

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useGenerateStore } from '@/stores/generate'
+import { LOCKED_8_STEP_SCHEDULERS, useGenerateStore } from '@/stores/generate'
 import { GenerateModelKey, GenerateOptionsKey } from '@/composables/generate/keys'
 import CheckpointSelector, { type CheckpointInfo } from '@/components/generate/CheckpointSelector.vue'
 import VideoSettings from '@/components/generate/VideoSettings.vue'
@@ -36,7 +36,7 @@ const { t } = useI18n({ useScope: 'global' })
 const store = useGenerateStore()
 const { modelType, state, config } = inject(GenerateModelKey)!
 const options = inject(GenerateOptionsKey)!
-const fixedSteps = computed(() => ['qwen_image21_turbo', 'flux2_turbo'].includes(state.value.scheduler) ? 8 : undefined)
+const fixedSteps = computed(() => LOCKED_8_STEP_SCHEDULERS.has(state.value.scheduler) ? 8 : undefined)
 
 const isVideo = computed(() => config.value.mediaType === 'video')
 const resLimits = computed(() => getResolutionLimits(config.value))

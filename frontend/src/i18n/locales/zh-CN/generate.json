@@ -932,7 +932,7 @@
     "invalid_param": "参数无效",
     "invalid_model_type": "不支持的模型架构：{model_type}",
     "ltx25_unet_required": "LTX-2.5 需选择 UNet 权重",
-    "ltx25_components_required": "需选择 Text Encoder / 视频 VAE / 音频 VAE"
+    "ltx25_components_required": "需选择文本编码器 / 视频 VAE / 音频 VAE"
   },
   "tour": {
     "open_aria": "功能导览",

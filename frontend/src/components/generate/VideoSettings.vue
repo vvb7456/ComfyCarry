@@ -2,6 +2,7 @@
 import { computed, inject, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GenerateModelKey } from '@/composables/generate/keys'
+import { LOCKED_8_STEP_SCHEDULERS } from '@/stores/generate'
 import BaseSelect from '@/components/form/BaseSelect.vue'
 import NumberInput from '@/components/form/NumberInput.vue'
 import RangeField from '@/components/form/RangeField.vue'
@@ -28,7 +29,7 @@ const video = computed(() => state.value.video!)
 const vd = computed(() => config.value.videoDefaults!)
 
 const resLimits = computed(() => getResolutionLimits(config.value))
-const fixedSteps = computed(() => state.value.scheduler === 'ltx25_distilled' ? 8 : undefined)
+const fixedSteps = computed(() => LOCKED_8_STEP_SCHEDULERS.has(state.value.scheduler) ? 8 : undefined)
 
 /** 哨兵值 — 与图像页 state.resolution 的 'custom' 同构 */
 const RES_FIT = 'ref'

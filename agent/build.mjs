@@ -94,17 +94,29 @@ try {
     author: m.user?.username || "",
     downloads: m.metrics?.downloadCount ?? 0,
     source_url: m.sourceUrl || "",
+    image_url: Array.isArray(m.images) ? (m.images[0]?.url || "") : "",
     description_zh: typeof m.description?.zh === "string" ? m.description.zh.slice(0, 220) : "",
     description_en: typeof m.description?.en === "string" ? m.description.en.slice(0, 220) : "",
     versions: (Array.isArray(m.versions) ? m.versions : []).map((v) => {
       const f = v.file || {};
       const dir = f.directory || typeDirs[f.modelType] || "";
       const targetPath = dir && f.filename ? `${dir.replace(/\/+$/, "")}/${f.filename}` : "";
+      const rawImgs = Array.isArray(v.images) && v.images.length > 0 ? v.images : (Array.isArray(m.images) ? m.images : []);
+      const images = rawImgs
+        .filter((img) => img && typeof img.url === "string" && img.url)
+        .slice(0, 3)
+        .map((img) => ({
+          url: img.url,
+          ...(typeof img.width === "number" ? { width: img.width } : {}),
+          ...(typeof img.height === "number" ? { height: img.height } : {}),
+          ...(typeof img.nsfwLevel === "number" ? { nsfwLevel: img.nsfwLevel } : {}),
+        }));
       return {
         id: v.id,
         name: v.name,
         base_model: v.baseModel || "",
         trained_words: Array.isArray(v.trainedWords) ? v.trainedWords.slice(0, 12) : [],
+        provider: f.source || "",
         url: f.url || "",
         filename: f.filename || "",
         model_type: f.modelType || "",
@@ -113,6 +125,8 @@ try {
         size_bytes: f.sizeBytes || 0,
         sha256: f.sha256 || v.hashes?.SHA256 || "",
         is_model: f.isModel !== false,
+        image_url: images[0]?.url || "",
+        ...(images.length > 0 ? { images } : {}),
       };
     }),
   }));

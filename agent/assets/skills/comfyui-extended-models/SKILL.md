@@ -25,7 +25,7 @@ Load on demand via `read_skill("comfyui-extended-models", "<path>")`:
 | SD 3.5, HiDream, Lumina-Image 2.0, OmniGen2, FireRed-Image-Edit, other extended image DiTs | Complete core weights, Text Encoders, VAEs, and SD 3.5 ControlNets (excludes Ideogram 4) | None for whitelist templates; Ideogram 4 (`image_ideogram4_t2i.json`) requires external weights | Native `comfy-core` |
 | Legacy Qwen-Image Base / 2512 / Edit / Layered | Core FP8/BF16 weights, Qwen2.5-VL-7B Text Encoder, RGB/Layered VAEs, ControlNets, LoRAs | `qwen_image_edit_2511_int8.safetensors` → `models/diffusion_models/` | Native `comfy-core` |
 | `.gguf` quantized UNet / CLIP weights | Not in official whitelist | `.gguf` DiT/UNet → `models/diffusion_models/`; `.gguf` Text Encoders → `models/text_encoders/` (CivitAI probe uses `unet_gguf` / `clip_gguf`; see below) | Pre-installed `ComfyUI-GGUF` |
-| LTX-Video 2B / LTX-2 / LTX-2.3 | Dev/Distilled checkpoints, split BF16 transformers, Gemma 3 12B Text Encoders, connectors, IC/ID LoRAs | `ltx-2.3-spatial-upscaler-x2-1.1.safetensors` → `models/latent_upscale_models/`; `moge_2_vitl_normal_fp16.safetensors` → `models/geometry_estimation/` | Native `comfy-core` |
+| LTX-Video 2B / LTX-2 / LTX-2.3 (panel LTX-2.5 uses `models-video`) | Dev/Distilled checkpoints, split BF16 transformers, Gemma 3 12B Text Encoders, connectors, IC/ID LoRAs | `ltx-2.3-spatial-upscaler-x2-1.1.safetensors` → `models/latent_upscale_models/`; `moge_2_vitl_normal_fp16.safetensors` → `models/geometry_estimation/` | Native `comfy-core` |
 | HunyuanVideo 1.0 & HunyuanVideo 1.5 | 1.0 720p BF16; 1.5 720p T2V/I2V, 1080p SR Distilled, VAE, Qwen2.5-VL + ByT5 Text Encoders, SigCLIP | `hunyuanvideo15_latent_upsampler_1080p.safetensors` → `models/latent_upscale_models/` | Native `comfy-core` |
 | Wan 2.1 Alpha / VACE / SVD XT & Wan 2.2 canvas variants | Complete core weights, dual RGB/Alpha VAEs, Fun Control/Camera/Inpaint, Animate, S2V | None for standard templates | Native `comfy-core` |
 | ACE-Step 1.5 & ACE-Step 1.5 XL | Complete Split diffusion weights, Qwen 0.6B/1.7B/4B ACE Text Encoders, and `ace_1.5_vae.safetensors` | AIO `ace_step_1.5_turbo_aio.safetensors` → `models/checkpoints/`—prefer Split templates | Native `comfy-core` |
@@ -57,7 +57,7 @@ Load on demand via `read_skill("comfyui-extended-models", "<path>")`:
 ## Related Skills
 
 - `model-selection-and-vram` — quantization trade-offs, GPU Tensor Core matrix, VRAM tier sizing, and ComfyUI startup flags
-- `models-multimodal-image` — Generate panel `qwen_image21`, `minimax_h3_image`, `zimage`, and `krea2`
-- `models-video-wan-and-h3` — Generate panel `wan22_i2v`, `wan22_t2v`, `wan22_5b`, `minimax_h3`, and `minimax_h3_ref`
+- `models-image-multimodal` — Generate panel `qwen_image21`, `minimax_h3_image`, `zimage`, and `krea2`
+- `models-video` — Generate panel `wan22_i2v`, `wan22_t2v`, `wan22_5b`, `minimax_h3`, `minimax_h3_ref`, `ltx25`, and `ltx25_distilled`
 - `workflows-control-and-postprocess` — ControlNet preprocessors, inpainting, Hires, FaceDetailer, and upscaling
 - `comfyui-api` — native ComfyUI (`8188`) `/object_info` inspection, API workflow JSON authoring, and `/prompt` submission (`bash` mode)

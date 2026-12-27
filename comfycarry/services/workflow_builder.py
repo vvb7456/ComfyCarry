@@ -2875,10 +2875,15 @@ H3_TURBO_LORAS = {
 }
 
 
+def _align_frame_grid(frames: int, grid: int, offset: int) -> int:
+    """返回 >= frames 的最小 grid*k + offset 值。"""
+    k = max(0, (int(frames) - offset + grid - 1) // grid)
+    return grid * k + offset
+
+
 def h3_align_length(frames: int) -> int:
     """返回 ≥ frames 的最小 17k+5 值 (MiniMax H3 帧网格约束)。"""
-    k = max(0, (int(frames) - H3_FRAME_GRID_OFFSET + H3_FRAME_GRID - 1) // H3_FRAME_GRID)
-    return H3_FRAME_GRID * k + H3_FRAME_GRID_OFFSET
+    return _align_frame_grid(frames, H3_FRAME_GRID, H3_FRAME_GRID_OFFSET)
 
 
 def _h3_shared_setup(params: dict, arch: str = "minimax_h3"):
@@ -3119,8 +3124,7 @@ LTX25_STAGE2_SIGMAS = "0.85, 0.7250, 0.4219, 0.0"
 
 def ltx_align_length(frames: int) -> int:
     """返回 >= frames 的最小 8k+1 值 (LTX-2.5 帧网格约束)。"""
-    k = max(0, (int(frames) - LTX25_FRAME_GRID_OFFSET + LTX25_FRAME_GRID - 1) // LTX25_FRAME_GRID)
-    return LTX25_FRAME_GRID * k + LTX25_FRAME_GRID_OFFSET
+    return _align_frame_grid(frames, LTX25_FRAME_GRID, LTX25_FRAME_GRID_OFFSET)
 
 
 def build_ltx25_workflow(params: dict, variant: str = "i2v") -> dict:
@@ -3205,75 +3209,60 @@ def build_ltx25_workflow(params: dict, variant: str = "i2v") -> dict:
 
     video_cfg = 1.0 if fast else cfg
     audio_cfg = 1.0 if fast else max(cfg, 7.0)
+    sampler = b.add_ksampler_select(sampler_name)
+
+    def _prep_frame(image_name: str):
+        img = b.add_load_image(image_name)
+        scaled = b.add_image_scale(img, width, height, method="lanczos", crop="center")
+        return b.add_ltxv_preprocess(scaled, img_compression=18)
+
+    def _sample_av(run_model, vid_lat, aud_lat, sigmas_ref, run_seed: int, v_cfg: float, a_cfg: float):
+        av_lat = (b.add_ltxv_concat_av_latent(vid_lat, aud_lat), 0)
+        noise = b.add_random_noise(run_seed)
+        guider = b.add_ltxv_dual_cfg_guider(run_model, pos_ref, neg_ref, video_cfg=v_cfg, audio_cfg=a_cfg)
+        sampled = b.add_sampler_custom_advanced(noise, guider, sampler, sigmas_ref, av_lat)
+        sep = b.add_ltxv_separate_av_latent(sampled)
+        return (sep, 0), (sep, 1)
 
     if is_flf2v or not fast:
         video_latent = (b.add_empty_ltxv_latent_video(width, height, length=length), 0)
 
         if is_flf2v:
-            start_img = b.add_load_image(start_image)
-            start_scaled = b.add_image_scale(start_img, width, height, method="lanczos", crop="center")
-            start_pre = b.add_ltxv_preprocess(start_scaled, img_compression=18)
-            g1 = b.add_ltxv_add_guide(pos_ref, neg_ref, vae_ref, video_latent, start_pre, frame_idx=0, strength=0.7)
+            g1 = b.add_ltxv_add_guide(pos_ref, neg_ref, vae_ref, video_latent, _prep_frame(start_image), frame_idx=0, strength=0.7)
             pos_ref, neg_ref, video_latent = (g1, 0), (g1, 1), (g1, 2)
-
-            last_img = b.add_load_image(last_image)
-            last_scaled = b.add_image_scale(last_img, width, height, method="lanczos", crop="center")
-            last_pre = b.add_ltxv_preprocess(last_scaled, img_compression=18)
-            g2 = b.add_ltxv_add_guide(pos_ref, neg_ref, vae_ref, video_latent, last_pre, frame_idx=-1, strength=0.7)
+            g2 = b.add_ltxv_add_guide(pos_ref, neg_ref, vae_ref, video_latent, _prep_frame(last_image), frame_idx=-1, strength=0.7)
             pos_ref, neg_ref, video_latent = (g2, 0), (g2, 1), (g2, 2)
         elif start_image:
-            start_img = b.add_load_image(start_image)
-            start_scaled = b.add_image_scale(start_img, width, height, method="lanczos", crop="center")
-            start_pre = b.add_ltxv_preprocess(start_scaled, img_compression=18)
-            video_latent = (b.add_ltxv_img_to_video_inplace(vae_ref, start_pre, video_latent, strength=1.0), 0)
+            video_latent = (b.add_ltxv_img_to_video_inplace(vae_ref, _prep_frame(start_image), video_latent, strength=1.0), 0)
 
-        av_latent = (b.add_ltxv_concat_av_latent(video_latent, audio_latent), 0)
-        noise = b.add_random_noise(seed)
-        guider = b.add_ltxv_dual_cfg_guider(stage1_model, pos_ref, neg_ref, video_cfg=video_cfg, audio_cfg=audio_cfg)
-        sampler = b.add_ksampler_select(sampler_name)
-        sigmas = _build_stage1_sigmas(video_latent)
-        sampled = b.add_sampler_custom_advanced(noise, guider, sampler, sigmas, av_latent)
-
-        sep = b.add_ltxv_separate_av_latent(sampled)
+        vid_out, final_audio_latent = _sample_av(
+            stage1_model, video_latent, audio_latent, _build_stage1_sigmas(video_latent), seed, video_cfg, audio_cfg,
+        )
         if is_flf2v:
-            cropped = b.add_ltxv_crop_guides(pos_ref, neg_ref, (sep, 0))
+            cropped = b.add_ltxv_crop_guides(pos_ref, neg_ref, vid_out)
             final_video_latent = (cropped, 2)
         else:
-            final_video_latent = (sep, 0)
-        final_audio_latent = (sep, 1)
+            final_video_latent = vid_out
     else:
         stage1_video = (b.add_empty_ltxv_latent_video(width // 2, height // 2, length=length), 0)
-        start_pre = None
-        if start_image:
-            start_img = b.add_load_image(start_image)
-            start_scaled = b.add_image_scale(start_img, width, height, method="lanczos", crop="center")
-            start_pre = b.add_ltxv_preprocess(start_scaled, img_compression=18)
+        start_pre = _prep_frame(start_image) if start_image else None
+        if start_pre is not None:
             stage1_video = (b.add_ltxv_img_to_video_inplace(vae_ref, start_pre, stage1_video, strength=0.7), 0)
 
-        av1 = (b.add_ltxv_concat_av_latent(stage1_video, audio_latent), 0)
-        noise1 = b.add_random_noise(seed)
-        guider1 = b.add_ltxv_dual_cfg_guider(stage1_model, pos_ref, neg_ref, video_cfg=video_cfg, audio_cfg=audio_cfg)
-        sampler1 = b.add_ksampler_select(sampler_name)
-        sigmas1 = _build_stage1_sigmas(stage1_video)
-        sampled1 = b.add_sampler_custom_advanced(noise1, guider1, sampler1, sigmas1, av1)
+        s1_video, s1_audio = _sample_av(
+            stage1_model, stage1_video, audio_latent, _build_stage1_sigmas(stage1_video), seed, video_cfg, audio_cfg,
+        )
 
-        sep1 = b.add_ltxv_separate_av_latent(sampled1)
         upscaler_name = str(params.get("latent_upscaler") or LTX25_SPATIAL_UPSCALER).strip()
         upscaler_model = b.add_latent_upscale_model_loader(upscaler_name)
-        upsampled_video = (b.add_ltxv_latent_upsampler((sep1, 0), upscaler_model, vae_ref), 0)
+        upsampled_video = (b.add_ltxv_latent_upsampler(s1_video, upscaler_model, vae_ref), 0)
         if start_pre is not None:
             upsampled_video = (b.add_ltxv_img_to_video_inplace(vae_ref, start_pre, upsampled_video, strength=1.0), 0)
 
-        av2 = (b.add_ltxv_concat_av_latent(upsampled_video, (sep1, 1)), 0)
-        noise2 = b.add_random_noise((seed + 1) & 0xFFFFFFFF)
-        guider2 = b.add_ltxv_dual_cfg_guider(model_ref, pos_ref, neg_ref, video_cfg=1.0, audio_cfg=1.0)
-        sampler2 = b.add_ksampler_select(sampler_name)
         sigmas2 = (b.add_manual_sigmas(LTX25_STAGE2_SIGMAS), 0)
-        sampled2 = b.add_sampler_custom_advanced(noise2, guider2, sampler2, sigmas2, av2)
-
-        sep2 = b.add_ltxv_separate_av_latent(sampled2)
-        final_video_latent = (sep2, 0)
-        final_audio_latent = (sep2, 1)
+        final_video_latent, final_audio_latent = _sample_av(
+            model_ref, upsampled_video, s1_audio, sigmas2, (seed + 1) & 0xFFFFFFFF, 1.0, 1.0,
+        )
 
     decoded_video = b.add_vae_decode_tiled(final_video_latent, vae_ref)
     decoded_audio = b.add_ltxv_audio_vae_decode(final_audio_latent, audio_vae_ref)
