@@ -23,7 +23,7 @@
     "unet_gguf": "models/unet_gguf",
     "clip_gguf": "models/clip_gguf",
     "onnx": "models/onnx",
-    "latent_upscale_models": "models/upscale_models",
+    "latent_upscale_models": "models/latent_upscale_models",
     "vae_approx": "models/vae_approx",
     "configs": "models/configs",
     "seedvr2": "models/SEEDVR2",

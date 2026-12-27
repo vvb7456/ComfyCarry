@@ -204,7 +204,7 @@ LABEL org.opencontainers.image.title="ComfyCarry"
 LABEL org.opencontainers.image.version="${IMAGE_VERSION}"
 
 WORKDIR /workspace
-RUN mkdir -p /opt/ComfyUI/models/{checkpoints,loras,controlnet,vae,upscale_models,Aura-SR,sams} \
+RUN mkdir -p /opt/ComfyUI/models/{checkpoints,loras,controlnet,vae,upscale_models,latent_upscale_models,Aura-SR,sams} \
              /opt/ComfyUI/{output,input} \
              /opt/ComfyUI/user/default/workflows \
              /root/.config/rclone \
