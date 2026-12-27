@@ -28,6 +28,7 @@ const video = computed(() => state.value.video!)
 const vd = computed(() => config.value.videoDefaults!)
 
 const resLimits = computed(() => getResolutionLimits(config.value))
+const fixedSteps = computed(() => state.value.scheduler === 'ltx25_distilled' ? 8 : undefined)
 
 /** 哨兵值 — 与图像页 state.resolution 的 'custom' 同构 */
 const RES_FIT = 'ref'
@@ -239,14 +240,14 @@ const durationMarkFormat = (v: number) => `${v}s`
         </template>
       </RangeField>
       <RangeField
-        :model-value="state.steps"
+        :model-value="fixedSteps ?? state.steps"
         :min="1"
         :max="100"
         :step="1"
         :label="t('generate.basic.steps')"
         :marks="2"
         editable
-        :disabled="disabled"
+        :disabled="disabled || fixedSteps !== undefined"
         @update:model-value="state.steps = $event"
       />
       <RangeField

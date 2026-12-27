@@ -49,21 +49,13 @@ const COMPOSING_NODE_TYPES = new Set([
   'VAEDecode',
   'VAEDecodeTiled',
   'VAEDecodeAudio',
+  'LTXVAudioVAEDecode',
   'CreateVideo',
   'SaveVideo',
   'SaveAnimatedWEBP',
   'SaveAnimatedPNG',
   'PreviewVideo',
   'PreviewImage',
-])
-
-/** 采样节点 class_type 集合 (双段采样):
- *  KSamplerAdvanced (Wan 14B 双段) / KSampler (5B 单段) / SamplerCustomAdvanced (Hunyuan/LTX)。
- *  统计 nodeNames 里这些 class_type 的节点数 → 总段数。 */
-const SAMPLER_NODE_TYPES = new Set([
-  'KSampler',
-  'KSamplerAdvanced',
-  'SamplerCustomAdvanced',
 ])
 
 /**
@@ -105,39 +97,6 @@ export function derivePreviewPhase(params: {
   return 'queued'
 }
 
-/**
- * 纯函数: 从执行态派生采样段号 (双段采样「第 n/2 段」)。
- *
- * 判定方式:
- * - 从 execState.nodeNames 筛选 class_type ∈ SAMPLER_NODE_TYPES 的节点,
- *   按 nodeId 排序得采样节点序列 (total = 序列长度)。
- * - currentNode 在序列中的位置 +1 = 当前段号。
- * - currentNode 不在序列时, 用 executedNodes 已执行采样节点数 +1 推断。
- *
- * 保守策略: 仅 video 且 total>=2 时返回非 null; 图像架构恒 null。
- */
-export function deriveStageSegment(execState: ExecState | null, mediaType: 'image' | 'video'): { current: number; total: number } | null {
-  if (mediaType !== 'video' || !execState) return null
-
-  const samplerNodes = Object.entries(execState.nodeNames)
-    .filter(([, classType]) => SAMPLER_NODE_TYPES.has(classType))
-    .map(([nodeId]) => nodeId)
-    .sort()
-
-  const total = samplerNodes.length
-  if (total < 2) return null
-
-  const currentIdx = execState.currentNode ? samplerNodes.indexOf(execState.currentNode) : -1
-  if (currentIdx >= 0) return { current: currentIdx + 1, total }
-
-  let executedSamplers = 0
-  for (const nodeId of samplerNodes) {
-    if (execState.executedNodes.has(nodeId)) executedSamplers++
-  }
-  if (executedSamplers >= total) return null
-  return { current: executedSamplers + 1, total }
-}
-
 function buildImageUrl(img: { filename: string; subfolder: string; type: string }): string {
   const params = new URLSearchParams({
     filename: img.filename,
@@ -167,7 +126,7 @@ export function useGeneratePreview() {
   let _mediaType: Ref<'image' | 'video'> | null = null
 
 
-  /** 注入执行态 ref 与媒体类型 ref, 激活 phase / stageSegment 派生。
+  /** 注入执行态 ref 与媒体类型 ref, 激活 phase 派生。
    *  GeneratePage 在创建 preview 后调用:
    *    preview.attachExecState(tracker.state, computed(() => MODEL_TYPES[store.activeModelType]?.mediaType ?? 'image'))
    *  未调用时 phase 退化为图像 path 行为 (回归保护)。 */
@@ -187,10 +146,6 @@ export function useGeneratePreview() {
       livePreview: currentPreview.value,
       mediaType: mediaType.value,
     }),
-  )
-
-  const stageSegment: ComputedRef<{ current: number; total: number } | null> = computed(() =>
-    deriveStageSegment(_execState?.value ?? null, mediaType.value),
   )
 
   async function fetchOutputImages(promptId: string, opts?: { silentIfEmpty?: boolean }): Promise<void> {
@@ -249,7 +204,6 @@ export function useGeneratePreview() {
     loading,
     currentPreview,
     phase,
-    stageSegment,
     mediaType,
     fetchOutputImages,
     setLivePreview,

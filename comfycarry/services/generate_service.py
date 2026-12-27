@@ -28,8 +28,14 @@ from ..services.workflow_builder import (
     H3_FRAME_GRID,
     H3_FRAME_GRID_OFFSET,
     H3_TURBO_LORAS,
+    LTX25_DURATION_RANGE,
+    LTX25_FPS,
+    LTX25_FRAME_GRID,
+    LTX25_FRAME_GRID_OFFSET,
+    LTX25_SPATIAL_UPSCALER,
     _lora_basename,
     h3_align_length,
+    ltx_align_length,
 )
 
 logger = logging.getLogger(__name__)
@@ -198,6 +204,125 @@ def _validate_h3_common(data: dict, opts: dict) -> tuple[dict | None, int]:
     data["batch_size"] = 1
     for k in ("cfg", "negative_prompt", "speed"):
         data.pop(k, None)
+    return None, 200
+
+
+def _validate_ltx25(data: dict, opts: dict, model_type: str) -> tuple[dict | None, int]:
+    mode = str(data.get("mode", "i2v")).strip().lower()
+    if mode not in ("t2v", "i2v"):
+        mode = "i2v"
+    data["mode"] = mode
+
+    unet = str(data.get("unet", "")).strip()
+    if not unet:
+        return {"error_key": "generate.err.ltx25_unet_required"}, 400
+    unet_list = opts.get("unets", [])
+    if unet_list and unet not in unet_list:
+        return {
+            "error_key": "generate.err.model_file_not_found",
+            "error_params": {"label": "UNet", "name": unet},
+        }, 400
+    data["unet"] = unet
+
+    clip = str(data.get("clip", "")).strip()
+    vae = str(data.get("vae", "")).strip()
+    audio_vae = str(data.get("audio_vae", "")).strip()
+    if not clip or not vae or not audio_vae:
+        return {"error_key": "generate.err.ltx25_components_required"}, 400
+    for key, fname, listkey, label in (
+        ("clip", clip, "clips", "Text Encoder"),
+        ("vae", vae, "vaes", "VAE"),
+        ("audio_vae", audio_vae, "vaes", "Audio VAE"),
+    ):
+        file_list = opts.get(listkey, [])
+        if file_list and fname not in file_list:
+            return {
+                "error_key": "generate.err.model_file_not_found",
+                "error_params": {"label": label, "name": fname},
+            }, 400
+        data[key] = fname
+
+    start_image = str(data.get("start_image", "")).strip()
+    last_image = str(data.get("last_image", "")).strip()
+    if mode == "i2v":
+        if not start_image:
+            return {"error_key": "generate.err.no_start_frame"}, 400
+        if err := _validate_input_file(start_image, "start_frame"):
+            return err, 400
+        data["start_image"] = start_image
+        if last_image:
+            if err := _validate_input_file(last_image, "last_frame"):
+                return err, 400
+            data["last_image"] = last_image
+        else:
+            data["last_image"] = ""
+    else:
+        data["start_image"] = ""
+        data["last_image"] = ""
+
+    fast = bool(data.get("fast")) or model_type == "ltx25_distilled"
+    data["fast"] = fast
+    if fast:
+        data["cfg"] = 1.0
+        data["negative_prompt"] = ""
+
+    is_flf2v = bool(data["start_image"] and data["last_image"])
+    if fast and not is_flf2v:
+        upscaler = str(data.get("latent_upscaler") or LTX25_SPATIAL_UPSCALER).strip()
+        if "latent_upscale_models" in opts:
+            up_list = opts.get("latent_upscale_models") or []
+            if upscaler not in up_list:
+                base = _lora_basename(upscaler)
+                matched = next((item for item in up_list if _lora_basename(item) == base), None)
+                if matched:
+                    upscaler = matched
+                else:
+                    return {
+                        "error_key": "generate.err.model_file_not_found",
+                        "error_params": {"label": "Spatial Upscaler", "name": upscaler},
+                    }, 400
+        data["latent_upscaler"] = upscaler
+
+    if err := _validate_resolution(
+        data, default_w=1280, default_h=704, mod=64 if fast else 32, min_side=64, max_side=4096,
+    ):
+        return err, 400
+
+    ltx_min, ltx_max = LTX25_DURATION_RANGE
+    ltx_max_length = ltx_align_length(ltx_max * LTX25_FPS)
+    raw_length = data.get("length")
+    if raw_length is not None and raw_length != "":
+        length = _parse_int_field(data, "length", 0)
+        if (
+            length is None
+            or length < LTX25_FRAME_GRID_OFFSET
+            or length > ltx_max_length
+            or (length - LTX25_FRAME_GRID_OFFSET) % LTX25_FRAME_GRID != 0
+        ):
+            return {
+                "error_key": "generate.err.invalid_param",
+                "error_params": {
+                    "field": "length",
+                    "min": LTX25_FRAME_GRID_OFFSET,
+                    "max": ltx_max_length,
+                    "step": LTX25_FRAME_GRID,
+                },
+            }, 400
+        data["length"] = length
+    else:
+        try:
+            duration = int(float(data.get("duration_s", 5)))
+        except (TypeError, ValueError):
+            return {"error_key": "generate.err.invalid_duration"}, 400
+        if duration < ltx_min or duration > ltx_max:
+            return {
+                "error_key": "generate.err.invalid_duration",
+                "error_params": {"min": ltx_min, "max": ltx_max, "current": duration},
+            }, 400
+        data["duration_s"] = duration
+        data["length"] = ltx_align_length(duration * LTX25_FPS)
+
+    data["batch_size"] = 1
     return None, 200
 
 
@@ -481,6 +606,10 @@ def submit_generation(data: dict) -> tuple[dict, int]:
             data["start_image"] = ""
             data["last_image"] = ""
             data.pop("mode", None)
+        elif model_type in ("ltx25", "ltx25_distilled"):
+            err, status = _validate_ltx25(data, opts, model_type)
+            if err is not None:
+                return err, status
         else:
 
             variant = {"wan22_i2v": "i2v", "wan22_t2v": "t2v", "wan22_5b": "5b"}[model_type]

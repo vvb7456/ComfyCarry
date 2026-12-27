@@ -177,7 +177,11 @@ const SCHEMA_VERSION = 6
 const SAVE_DEBOUNCE_MS = 300
 const SAVE_RETRY_MAX = 5
 const DEFAULT_MODEL_SELECTIONS = {
-  krea2: 'krea2_turbo', flux2klein4b: 'flux2klein4b_distilled', flux2klein9b: 'flux2klein9b_distilled',
+  zimage: 'zimage_turbo',
+  krea2: 'krea2_turbo',
+  flux2klein4b: 'flux2klein4b_distilled',
+  flux2klein9b: 'flux2klein9b_distilled',
+  ltx25: 'ltx25_distilled',
 }
 
 /** 状态装载结果。failed 时**不得**开启自动保存, 否则会用默认值覆盖服务端。 */
@@ -448,7 +452,7 @@ export const useGenerateStore = defineStore('generate', () => {
   function setScheduler(scheduler: string, type = activeModelType.value) {
     const state = stateFor(type)
     state.scheduler = scheduler
-    if (['qwen_image21_turbo', 'flux2_turbo'].includes(scheduler)) state.steps = 8
+    if (['qwen_image21_turbo', 'flux2_turbo', 'ltx25_distilled'].includes(scheduler)) state.steps = 8
   }
 
   // ── 状态持久化 (服务端唯一真相源) ────────────────────────────────────────

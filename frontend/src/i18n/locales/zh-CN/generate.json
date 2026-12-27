@@ -38,7 +38,8 @@
       "wan22_i2v": "通义万相 2.2 旗舰 14B 视频架构，高低噪双模型协同采样，支持文生视频、首尾帧与加速。",
       "wan22_t2v": "通义万相 2.2 旗舰 14B 文生视频架构，双模型分段去噪，大幅提升运镜与动态物理合理性。",
       "wan22_5b": "通义万相 2.2 轻量 5B 视频架构，单模型兼顾文生视频与图生视频，中等显存也能流畅生成。",
-      "minimax_h3": "音视频一体化旗舰视频架构，支持文生视频、首尾帧过渡与多模态素材参考生成及快速模式。"
+      "minimax_h3": "音视频一体化旗舰视频架构，支持文生视频、首尾帧过渡与多模态素材参考生成及快速模式。",
+      "ltx25": "22B 音视频联合生成架构，支持文生、图生与首尾帧过渡、48kHz 立体声及 8 步快速模式。"
     }
   },
   "gate": {
@@ -54,17 +55,9 @@
   "header": {
     "queue_history": "队列&历史",
     "model_selector_aria": "选择架构",
-    "family_sdxl": "SDXL 系列",
-    "family_flux1": "Flux 1 系列",
     "model_label": "架构",
     "task_image": "图像",
-    "task_video": "视频",
-    "family_flux2": "Flux 2 系列",
-    "family_wan22": "Wan 2.2 系列",
-    "family_minimax_h3": "MiniMax H3 系列",
-    "family_qwen_image21": "Qwen Image 2.1 系列",
-    "family_anima": "Anima 系列",
-    "family_zimage": "Z-Image 系列"
+    "task_video": "视频"
   },
   "tabs": {
     "sdxl": "SDXL",
@@ -95,7 +88,9 @@
     "minimax_h3_image": "MiniMax H3 Image",
     "minimax_h3": "MiniMax H3 音视频",
     "minimax_h3_ref": "MiniMax H3 参考生成",
-    "history": "队列 & 历史"
+    "history": "队列 & 历史",
+    "ltx25": "LTX-2.5",
+    "ltx25_distilled": "LTX-2.5 快速"
   },
   "prompt": {
     "title": "提示词",
@@ -265,6 +260,13 @@
           "order": "先定义主体及参考绑定，再写保留/替换策略、动作与镜头时间线，最后写音频和音乐。",
           "special": "subject_definitions: <Subject 1> ...\nsummary: [reference generation] ...\nretention_analysis: <Subject 1>: fully_preserved - ...\ndetailed_description: [Shot 1] ...",
           "negative": "Ref2VA 无负面提示词；overall_soundscape 写对白/音效/环境声，non_diegetic_music 写音乐要求或 N/A。"
+        },
+        "ltx25": {
+          "title": "LTX-2.5（音视频自然语言）",
+          "format": "用完整连贯的英文自然语言分段描述画面与声音，可同时写镜头运动、动作节奏、环境音效与人物对白。",
+          "order": "镜头景别与运镜 → 主体外观与连续动作 → 场景光影与质感 → 同步环境音/音效/对白。",
+          "special": "A medium tracking shot follows a violinist playing on a rain-slicked cobblestone street at twilight; warm streetlamps reflect on the puddles as crisp violin notes blend with gentle rain and distant city ambience.",
+          "negative": "快速版（Distilled）不使用负面提示词；标准版（Dev）可写简短排除项，如 blurry, jitter, distorted anatomy, watermark。"
         }
       },
       "comma": "英文逗号分隔",
@@ -409,7 +411,6 @@
     "seg_high": "仅高噪",
     "seg_low": "仅低噪",
     "composing": "正在合成视频…",
-    "stage": "采样中 · 第 {i} / {n} 段",
     "download": "下载视频",
     "speed_help": "快速：加载加速 LoRA，初始为 4 步、CFG 1。标准：初始为 20 步、CFG 3.5。采样参数可独立调整。",
     "res_fit_option": "跟随起始画面（{w}×{h}）",
@@ -699,7 +700,9 @@
     "minimax_h3_refs_videos_too_many": "视频最多 {limit} 个（当前 {current}）",
     "minimax_h3_refs_audios_too_many": "音频最多 {limit} 个（当前 {current}）",
     "minimax_h3_refs_total_too_many": "参考素材总数最多 {limit} 个（当前 {current}）",
-    "models_missing": "配置引用的模型在本机不存在：{names}。请补齐文件或在导入提示中选择回退默认。"
+    "models_missing": "配置引用的模型在本机不存在：{names}。请补齐文件或在导入提示中选择回退默认。",
+    "ltx25_unet_required": "LTX-2.5 需选择 UNet 权重",
+    "ltx25_components_required": "需选择文本编码器 / 视频 VAE / 音频 VAE"
   },
   "components": {
     "title": "运行组件",
@@ -709,7 +712,8 @@
     "role_vae": "VAE",
     "role_audio_vae": "音频 VAE",
     "fast_files_hint": "仅快速模式需要",
-    "ref_files_hint": "仅参考生成需要"
+    "ref_files_hint": "仅参考生成需要",
+    "role_spatial_upscaler": "空间放大器"
   },
   "confirm": {
     "modules_not_enabled": {
@@ -798,7 +802,9 @@
     "negative_noobai": "nsfw, worst quality, old, early, low quality, lowres, signature, username, logo, bad hands, mutated hands, mammal, anthro, furry, ambiguous form, feral, semi-anthro",
     "negative_wan22_i2v": "blurry motion, jitter, flicker, distorted anatomy, extra limbs, text, watermark",
     "negative_wan22_t2v": "blurry motion, jitter, flicker, distorted anatomy, extra limbs, text, watermark",
-    "negative_wan22_5b": "blurry motion, jitter, flicker, distorted anatomy, text, watermark"
+    "negative_wan22_5b": "blurry motion, jitter, flicker, distorted anatomy, text, watermark",
+    "positive_ltx25": "A cinematic tracking shot of a red vintage tram gliding down a sunlit European avenue; warm golden light flickers across the windows while gentle bell chimes and rhythmic rail sounds fill the air",
+    "negative_ltx25": "blurry, low quality, jitter, flicker, distorted anatomy, extra limbs, watermark, text"
   },
   "errors": {
     "state_lost": "目标条目状态不可用，请重试"
@@ -924,7 +930,9 @@
     "folder_not_empty": "通配符目录非空，请先删除目录内文件",
     "folder_not_found": "通配符目录不存在",
     "invalid_param": "参数无效",
-    "invalid_model_type": "不支持的模型架构：{model_type}"
+    "invalid_model_type": "不支持的模型架构：{model_type}",
+    "ltx25_unet_required": "LTX-2.5 需选择 UNet 权重",
+    "ltx25_components_required": "需选择 Text Encoder / 视频 VAE / 音频 VAE"
   },
   "tour": {
     "open_aria": "功能导览",
@@ -1012,6 +1020,7 @@
       "message": "将清除 {count} 个缺失项，之后需要重新选择。",
       "button": "清除"
     },
-    "querying": "正在查询模型信息…"
+    "querying": "正在查询模型信息…",
+    "role_spatial_upscaler": "空间放大器"
   }
 }

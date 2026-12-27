@@ -10410,6 +10410,250 @@ const whitelist100355Model: HuggingFaceModel = {
   version: whitelist100355Version, versions: [whitelist100355Version],
 }
 
+// ── LTX-2.5 (ModelScope 官方免登镜像, 与 Lightricks/LTX-2.5 字节级校验一致) ────
+
+const whitelist100356Version: HuggingFaceVersion = {
+  id: -10000472, name: "distilled_int8_convrot", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_t2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "c4279eeff115cbeaca494bd2183e7d768c38fe85a184dc6afbb7159157c44334"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+    filename: "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+    modelType: "diffusion_models",
+    architecture: "ltx25",
+    sizeBytes: 21504034224,
+    sha256: "c4279eeff115cbeaca494bd2183e7d768c38fe85a184dc6afbb7159157c44334",
+  },
+}
+const whitelist100356Model: HuggingFaceModel = {
+  id: -100356, name: "LTX-2.5 22B Distilled INT8 ConvRot", type: "DiffusionModel",
+  metrics: {"downloadCount": 880000, "thumbsUpCount": 1200}, images: whitelist100356Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 22B 蒸馏快速版主模型 (INT8 ConvRot 量化), 8 步出片, 支持音视频同步与首尾帧, Turing 及以上显卡原生加速", "en": "LTX-2.5 22B distilled fast transformer (INT8 ConvRot), 8-step audio-video generation with native INT8 acceleration on Turing+ GPUs"},
+  version: whitelist100356Version, versions: [whitelist100356Version],
+}
+
+const whitelist100357Version: HuggingFaceVersion = {
+  id: -10000473, name: "distilled_nvfp4", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_t2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "4b94231e734c1950f8f6826cb8bd8715d94be5b3e04f8256ee060c5bc3886c30"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors",
+    filename: "ltx-2.5-22b-distilled-transformer-nvfp4.safetensors",
+    modelType: "diffusion_models",
+    architecture: "ltx25",
+    sizeBytes: 18721548408,
+    sha256: "4b94231e734c1950f8f6826cb8bd8715d94be5b3e04f8256ee060c5bc3886c30",
+  },
+}
+const whitelist100357Model: HuggingFaceModel = {
+  id: -100357, name: "LTX-2.5 22B Distilled NVFP4", type: "DiffusionModel",
+  metrics: {"downloadCount": 420000, "thumbsUpCount": 680}, images: whitelist100357Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 22B 蒸馏快速版主模型 (NVFP4 量化), 显存占用更低, RTX 50 系 Blackwell 原生加速", "en": "LTX-2.5 22B distilled fast transformer (NVFP4), lower VRAM footprint with native Blackwell acceleration"},
+  version: whitelist100357Version, versions: [whitelist100357Version],
+}
+
+const whitelist100358Version: HuggingFaceVersion = {
+  id: -10000474, name: "distilled_bf16", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_t2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+    filename: "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+    modelType: "diffusion_models",
+    architecture: "ltx25",
+    sizeBytes: 42018190584,
+    sha256: "31eb3cad89b9e54e99dd3baf286f70825ac4f6c660a70d9184d895be76d7bff4",
+  },
+}
+const whitelist100358Model: HuggingFaceModel = {
+  id: -100358, name: "LTX-2.5 22B Distilled BF16", type: "DiffusionModel",
+  metrics: {"downloadCount": 310000, "thumbsUpCount": 520}, images: whitelist100358Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 22B 蒸馏快速版全精度主模型 (BF16), 适合大显存显卡", "en": "LTX-2.5 22B distilled fast transformer in full BF16 precision"},
+  version: whitelist100358Version, versions: [whitelist100358Version],
+}
+
+const whitelist100359Version: HuggingFaceVersion = {
+  id: -10000475, name: "dev_int8_convrot", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_i2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "2edbdb4465cd6c3b532cd67a31ddb38a63e97dcad20be3729675e2a4e8caf92b"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/diffusion_models/ltx-2.5-22b-dev-transformer-comfy-int8-convrot.safetensors",
+    filename: "ltx-2.5-22b-dev-transformer-comfy-int8-convrot.safetensors",
+    modelType: "diffusion_models",
+    architecture: "ltx25",
+    sizeBytes: 21504034224,
+    sha256: "2edbdb4465cd6c3b532cd67a31ddb38a63e97dcad20be3729675e2a4e8caf92b",
+  },
+}
+const whitelist100359Model: HuggingFaceModel = {
+  id: -100359, name: "LTX-2.5 22B Dev INT8 ConvRot", type: "DiffusionModel",
+  metrics: {"downloadCount": 540000, "thumbsUpCount": 820}, images: whitelist100359Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 22B 标准版主模型 (INT8 ConvRot 量化), 支持双路 CFG、模态引导、STG 与负面提示词", "en": "LTX-2.5 22B standard Dev transformer (INT8 ConvRot) with dual CFG, modality guidance, STG, and negative prompt support"},
+  version: whitelist100359Version, versions: [whitelist100359Version],
+}
+
+const whitelist100360Version: HuggingFaceVersion = {
+  id: -10000476, name: "dev_bf16", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_i2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "792a2bad501ca03262c0bc2ce7a2949e85b142ce18e30894aad5bc849c8e7584"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors",
+    filename: "ltx-2.5-22b-dev-transformer-bf16.safetensors",
+    modelType: "diffusion_models",
+    architecture: "ltx25",
+    sizeBytes: 42018190584,
+    sha256: "792a2bad501ca03262c0bc2ce7a2949e85b142ce18e30894aad5bc849c8e7584",
+  },
+}
+const whitelist100360Model: HuggingFaceModel = {
+  id: -100360, name: "LTX-2.5 22B Dev BF16", type: "DiffusionModel",
+  metrics: {"downloadCount": 260000, "thumbsUpCount": 430}, images: whitelist100360Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 22B 标准版全精度主模型 (BF16), 适合大显存显卡", "en": "LTX-2.5 22B standard Dev transformer in full BF16 precision"},
+  version: whitelist100360Version, versions: [whitelist100360Version],
+}
+
+const whitelist100361Version: HuggingFaceVersion = {
+  id: -10000477, name: "int8_convrot", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_t2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "6ce688a0aa98a5fa36a9f1e6c3f42152a498cc2b53ee8c15674c64244f91487f"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+    filename: "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+    modelType: "text_encoders",
+    architecture: "ltx25",
+    sizeBytes: 15372969374,
+    sha256: "6ce688a0aa98a5fa36a9f1e6c3f42152a498cc2b53ee8c15674c64244f91487f",
+  },
+}
+const whitelist100361Model: HuggingFaceModel = {
+  id: -100361, name: "LTX-2.5 Gemma 4 12B TE INT8 ConvRot", type: "TextEncoder",
+  metrics: {"downloadCount": 860000, "thumbsUpCount": 950}, images: whitelist100361Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 文本编码器 (Gemma 4 12B 含投影层, INT8 ConvRot), 官方默认档", "en": "LTX-2.5 text encoder (Gemma 4 12B with projections, INT8 ConvRot), default tier"},
+  version: whitelist100361Version, versions: [whitelist100361Version],
+}
+
+const whitelist100362Version: HuggingFaceVersion = {
+  id: -10000478, name: "bf16", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_t2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+    filename: "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+    modelType: "text_encoders",
+    architecture: "ltx25",
+    sizeBytes: 26263858182,
+    sha256: "ef7243612fdae7a75cb4d5cee9433e81380675fb6c213bd98ae74a9cd16561d1",
+  },
+}
+const whitelist100362Model: HuggingFaceModel = {
+  id: -100362, name: "LTX-2.5 Gemma 4 12B TE BF16", type: "TextEncoder",
+  metrics: {"downloadCount": 240000, "thumbsUpCount": 390}, images: whitelist100362Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 文本编码器全精度版 (Gemma 4 12B 含投影层, BF16)", "en": "LTX-2.5 full-precision text encoder (Gemma 4 12B with projections, BF16)"},
+  version: whitelist100362Version, versions: [whitelist100362Version],
+}
+
+const whitelist100363Version: HuggingFaceVersion = {
+  id: -10000479, name: "diff_vae_bf16", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_t2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/vae/ltx-2.5-video-vae-bf16.safetensors",
+    filename: "ltx-2.5-video-vae-bf16.safetensors",
+    modelType: "vae",
+    architecture: "ltx25",
+    sizeBytes: 1472223346,
+    sha256: "847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3",
+  },
+}
+const whitelist100363Model: HuggingFaceModel = {
+  id: -100363, name: "LTX-2.5 Video DiffVAE BF16", type: "VAE",
+  metrics: {"downloadCount": 850000, "thumbsUpCount": 910}, images: whitelist100363Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 官方默认视频 VAE (扩散解码 DiffVAE, 细节锐度最佳)", "en": "LTX-2.5 official default video VAE (DiffVAE, highest detail sharpness)"},
+  version: whitelist100363Version, versions: [whitelist100363Version],
+}
+
+const whitelist100364Version: HuggingFaceVersion = {
+  id: -10000480, name: "conv_vae_bf16", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_t2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+    filename: "ltx-2.5-video-vae-conv-bf16.safetensors",
+    modelType: "vae",
+    architecture: "ltx25",
+    sizeBytes: 1452269922,
+    sha256: "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d",
+  },
+}
+const whitelist100364Model: HuggingFaceModel = {
+  id: -100364, name: "LTX-2.5 Video ConvVAE BF16", type: "VAE",
+  metrics: {"downloadCount": 320000, "thumbsUpCount": 460}, images: whitelist100364Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 高速卷积视频 VAE (ConvVAE), 解码速度比 DiffVAE 快约 2.5 倍", "en": "LTX-2.5 fast convolutional video VAE (ConvVAE), ~2.5x faster decoding than DiffVAE"},
+  version: whitelist100364Version, versions: [whitelist100364Version],
+}
+
+const whitelist100365Version: HuggingFaceVersion = {
+  id: -10000481, name: "audio_vae_bf16", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_t2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/vae/ltx-2.5-audio-vae-bf16.safetensors",
+    filename: "ltx-2.5-audio-vae-bf16.safetensors",
+    modelType: "vae",
+    architecture: "ltx25",
+    sizeBytes: 364866540,
+    sha256: "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5",
+  },
+}
+const whitelist100365Model: HuggingFaceModel = {
+  id: -100365, name: "LTX-2.5 Audio VAE BF16", type: "VAE",
+  metrics: {"downloadCount": 850000, "thumbsUpCount": 900}, images: whitelist100365Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 音频 VAE (48kHz 立体声解码)", "en": "LTX-2.5 audio VAE (48kHz stereo decoding)"},
+  version: whitelist100365Version, versions: [whitelist100365Version],
+}
+
+const whitelist100366Version: HuggingFaceVersion = {
+  id: -10000482, name: "spatial_upscaler_x2_1.0", baseModel: "LTX-2.5",
+  images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_ltx2_5_flf2v-1.webp", "type": "image"}],
+  trainedWords: [], hashes: {"SHA256": "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8"},
+  file: {
+    source: "modelscope",
+    url: "https://www.modelscope.cn/models/Lightricks/LTX-2.5/resolve/master/latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+    filename: "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+    modelType: "latent_upscale_models",
+    architecture: "ltx25",
+    sizeBytes: 995778752,
+    sha256: "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8",
+  },
+}
+const whitelist100366Model: HuggingFaceModel = {
+  id: -100366, name: "LTX-2.5 Spatial Upscaler x2 1.0", type: "Upscaler",
+  metrics: {"downloadCount": 850000, "thumbsUpCount": 900}, images: whitelist100366Version.images,
+  user: {"username": "Lightricks"}, sourceUrl: "https://www.modelscope.cn/models/Lightricks/LTX-2.5",
+  description: {"zh": "LTX-2.5 2x 潜空间空间放大器 (T2V / I2V 两阶段超分必需组件)", "en": "LTX-2.5 2x latent spatial upscaler (required for two-stage T2V / I2V generation)"},
+  version: whitelist100366Version, versions: [whitelist100366Version],
+}
+
 const whitelist100245Version: HuggingFaceVersion = {
   id: -10000345, name: "fp8", baseModel: "MiniMax H3",
   images: [{"url": "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/video_minimax_h3_i2v-1.webp", "type": "image"}],
@@ -11606,6 +11850,17 @@ export const HUGGINGFACE_MODELS: HuggingFaceModel[] = [
   whitelist100353Model,
   whitelist100354Model,
   whitelist100355Model,
+  whitelist100356Model,
+  whitelist100357Model,
+  whitelist100358Model,
+  whitelist100359Model,
+  whitelist100360Model,
+  whitelist100361Model,
+  whitelist100362Model,
+  whitelist100363Model,
+  whitelist100364Model,
+  whitelist100365Model,
+  whitelist100366Model,
 ]
 
 for (const model of HUGGINGFACE_MODELS) {

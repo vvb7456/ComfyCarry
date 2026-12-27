@@ -1,5 +1,5 @@
 import { MODEL_TYPE_DIRS, HF_VERSION_INDEX, fileDirectory } from '@/config/huggingface-models'
-import { requiredLoras } from '@/config/component-registry'
+import { componentsForSlot, requiredLoras } from '@/config/component-registry'
 import { getCnDepGroup, type CnBranch } from './modelDepConfigs'
 import { modelConfig } from '@/config/model-types'
 import type { ModelState } from '@/stores/generate'
@@ -69,6 +69,10 @@ export function workspaceFiles(arch: string, state: ModelState, previous?: Model
   if (state.checkpoint || state.unet || state.unetHigh || state.unetLow) {
     for (const file of requiredLoras(config.runtimeKey!, { fast: state.fast, mode: state.video?.mode ?? state.mode })) {
       dependency(`${file.requiredWhen === 'ref' ? 'reference' : 'fast'}.${file.id}`, file.hfVersionId)
+    }
+    const upscaler = componentsForSlot(config.runtimeKey!, 'spatial_upscaler')[0]
+    if (upscaler && (!upscaler.requiredWhen || (upscaler.requiredWhen === 'fast' && state.fast))) {
+      dependency(`component.${upscaler.id}`, upscaler.hfVersionId)
     }
   }
   return files

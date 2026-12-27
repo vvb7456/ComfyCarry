@@ -596,6 +596,29 @@ class WorkflowBuilder:
         }
         return nid
 
+    def add_vae_decode_tiled(
+        self,
+        samples_ref,
+        vae_ref,
+        tile_size: int = 512,
+        overlap: int = 64,
+        temporal_size: int = 64,
+        temporal_overlap: int = 16,
+    ) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "VAEDecodeTiled",
+            "inputs": {
+                "samples": self._ref(samples_ref, default_idx=0),
+                "vae": self._ref(vae_ref, default_idx=0),
+                "tile_size": int(tile_size),
+                "overlap": int(overlap),
+                "temporal_size": int(temporal_size),
+                "temporal_overlap": int(temporal_overlap),
+            },
+        }
+        return nid
+
     def add_save_image(self, images_node_id: str, prefix: str = "ComfyCarry",
                        output_path: str = '', extension: str = 'png',
                        batch_size: int = 1) -> str:
@@ -966,6 +989,228 @@ class WorkflowBuilder:
         self._nodes[nid] = {
             "class_type": "MiniMaxH3ReferenceToVideo",
             "inputs": inputs,
+        }
+        return nid
+
+    def add_empty_ltxv_latent_video(
+        self, width: int, height: int, length: int = 121, batch_size: int = 1,
+    ) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "EmptyLTXVLatentVideo",
+            "inputs": {
+                "width": int(width),
+                "height": int(height),
+                "length": int(length),
+                "batch_size": int(batch_size),
+            },
+        }
+        return nid
+
+    def add_ltxv_empty_latent_audio(
+        self, audio_vae_ref, frames_number: int, frame_rate: float = 24.0, batch_size: int = 1,
+    ) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVEmptyLatentAudio",
+            "inputs": {
+                "frames_number": int(frames_number),
+                "frame_rate": float(frame_rate),
+                "batch_size": int(batch_size),
+                "audio_vae": self._ref(audio_vae_ref, default_idx=0),
+            },
+        }
+        return nid
+
+    def add_ltxv_conditioning(self, positive_ref, negative_ref, frame_rate: float = 24.0) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVConditioning",
+            "inputs": {
+                "positive": self._ref(positive_ref, default_idx=0),
+                "negative": self._ref(negative_ref, default_idx=0),
+                "frame_rate": float(frame_rate),
+            },
+        }
+        return nid
+
+    def add_ltxv_preprocess(self, image_ref, img_compression: int = 18) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVPreprocess",
+            "inputs": {
+                "image": self._ref(image_ref, default_idx=0),
+                "img_compression": int(img_compression),
+            },
+        }
+        return nid
+
+    def add_ltxv_img_to_video_inplace(
+        self, vae_ref, image_ref, latent_ref, strength: float = 1.0, bypass: bool = False,
+    ) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVImgToVideoInplace",
+            "inputs": {
+                "vae": self._ref(vae_ref, default_idx=0),
+                "image": self._ref(image_ref, default_idx=0),
+                "latent": self._ref(latent_ref, default_idx=0),
+                "strength": float(strength),
+                "bypass": bool(bypass),
+            },
+        }
+        return nid
+
+    def add_ltxv_add_guide(
+        self, positive_ref, negative_ref, vae_ref, latent_ref, image_ref,
+        frame_idx: int = 0, strength: float = 0.7,
+    ) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVAddGuide",
+            "inputs": {
+                "positive": self._ref(positive_ref, default_idx=0),
+                "negative": self._ref(negative_ref, default_idx=0),
+                "vae": self._ref(vae_ref, default_idx=0),
+                "latent": self._ref(latent_ref, default_idx=0),
+                "image": self._ref(image_ref, default_idx=0),
+                "frame_idx": int(frame_idx),
+                "strength": float(strength),
+            },
+        }
+        return nid
+
+    def add_ltxv_crop_guides(self, positive_ref, negative_ref, latent_ref) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVCropGuides",
+            "inputs": {
+                "positive": self._ref(positive_ref, default_idx=0),
+                "negative": self._ref(negative_ref, default_idx=0),
+                "latent": self._ref(latent_ref, default_idx=0),
+            },
+        }
+        return nid
+
+    def add_ltxv_concat_av_latent(self, video_latent_ref, audio_latent_ref) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVConcatAVLatent",
+            "inputs": {
+                "video_latent": self._ref(video_latent_ref, default_idx=0),
+                "audio_latent": self._ref(audio_latent_ref, default_idx=0),
+            },
+        }
+        return nid
+
+    def add_ltxv_separate_av_latent(self, av_latent_ref) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVSeparateAVLatent",
+            "inputs": {
+                "av_latent": self._ref(av_latent_ref, default_idx=0),
+            },
+        }
+        return nid
+
+    def add_latent_upscale_model_loader(self, model_name: str) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LatentUpscaleModelLoader",
+            "inputs": {
+                "model_name": model_name,
+            },
+        }
+        return nid
+
+    def add_ltxv_latent_upsampler(self, samples_ref, upscale_model_ref, vae_ref) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVLatentUpsampler",
+            "inputs": {
+                "samples": self._ref(samples_ref, default_idx=0),
+                "upscale_model": self._ref(upscale_model_ref, default_idx=0),
+                "vae": self._ref(vae_ref, default_idx=0),
+            },
+        }
+        return nid
+
+    def add_ltxv_dual_cfg_guider(
+        self, model_ref, positive_ref, negative_ref, video_cfg: float = 3.0, audio_cfg: float = 7.0,
+    ) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVDualCFGGuider",
+            "inputs": {
+                "model": self._ref(model_ref, default_idx=0),
+                "positive": self._ref(positive_ref, default_idx=0),
+                "negative": self._ref(negative_ref, default_idx=0),
+                "video_cfg": float(video_cfg),
+                "audio_cfg": float(audio_cfg),
+            },
+        }
+        return nid
+
+    def add_ltxv_scheduler(
+        self, steps: int = 20, max_shift: float = 2.05, base_shift: float = 0.95,
+        stretch: bool = True, terminal: float = 0.1, latent_ref=None,
+    ) -> str:
+        nid = self._next_id()
+        inputs: dict = {
+            "steps": int(steps),
+            "max_shift": float(max_shift),
+            "base_shift": float(base_shift),
+            "stretch": bool(stretch),
+            "terminal": float(terminal),
+        }
+        if latent_ref is not None:
+            inputs["latent"] = self._ref(latent_ref, default_idx=0)
+        self._nodes[nid] = {
+            "class_type": "LTXVScheduler",
+            "inputs": inputs,
+        }
+        return nid
+
+    def add_ltxv_modality_guidance(
+        self, model_ref, modality_scale: float = 3.0, start_percent: float = 0.0, end_percent: float = 1.0,
+    ) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVModalityGuidance",
+            "inputs": {
+                "model": self._ref(model_ref, default_idx=0),
+                "modality_scale": float(modality_scale),
+                "start_percent": float(start_percent),
+                "end_percent": float(end_percent),
+            },
+        }
+        return nid
+
+    def add_ltxv_stg(
+        self, model_ref, scale: float = 1.0, blocks: str = "29",
+        start_percent: float = 0.0, end_percent: float = 1.0,
+    ) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVSpatioTemporalGuidance",
+            "inputs": {
+                "model": self._ref(model_ref, default_idx=0),
+                "scale": float(scale),
+                "blocks": blocks,
+                "start_percent": float(start_percent),
+                "end_percent": float(end_percent),
+            },
+        }
+        return nid
+
+    def add_ltxv_audio_vae_decode(self, samples_ref, audio_vae_ref) -> str:
+        nid = self._next_id()
+        self._nodes[nid] = {
+            "class_type": "LTXVAudioVAEDecode",
+            "inputs": {
+                "samples": self._ref(samples_ref, default_idx=0),
+                "audio_vae": self._ref(audio_vae_ref, default_idx=0),
+            },
         }
         return nid
 
@@ -2859,6 +3104,182 @@ def build_minimax_h3_ref_workflow(params: dict) -> dict:
     )
 
     _h3_sampling_and_tail(b, unet_node, cond_latent, seed, steps, vae_node, audio_vae_node, params)
+
+    return b.build()
+
+
+LTX25_FPS = 24
+LTX25_DURATION_RANGE = (2, 15)
+LTX25_FRAME_GRID = 8
+LTX25_FRAME_GRID_OFFSET = 1
+LTX25_SPATIAL_UPSCALER = "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+LTX25_DISTILLED_STAGE1_SIGMAS = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
+LTX25_STAGE2_SIGMAS = "0.85, 0.7250, 0.4219, 0.0"
+
+
+def ltx_align_length(frames: int) -> int:
+    """返回 >= frames 的最小 8k+1 值 (LTX-2.5 帧网格约束)。"""
+    k = max(0, (int(frames) - LTX25_FRAME_GRID_OFFSET + LTX25_FRAME_GRID - 1) // LTX25_FRAME_GRID)
+    return LTX25_FRAME_GRID * k + LTX25_FRAME_GRID_OFFSET
+
+
+def build_ltx25_workflow(params: dict, variant: str = "i2v") -> dict:
+    """
+    LTX-2.5 音视频联合生成工作流:
+    - 快速 Distilled (fast=True):
+      - T2V / 单首帧 I2V: 走官方两阶段空间超分 (半尺寸一阶段 + 2x LatentUpsampler + 3 步精修)。
+      - FLF2V (I2V 同时传入 start_image 与 last_image): 走官方全尺寸单阶段 LTXVAddGuide(0/-1) + LTXVCropGuides。
+      - CFG=1.0, 官方 ManualSigmas (8 步 + 3 步)。
+    - 标准 Dev (fast=False):
+      - 全部模式 (T2V / I2V / FLF2V) 均走官方单阶段全尺寸管线 (ti2vid_one_stage.py),
+        挂 LTXVModalityGuidance(3.0) + LTXVSpatioTemporalGuidance(1.0, blocks="28") +
+        LTXVDualCFGGuider(video_cfg, audio_cfg) + LTXVScheduler, 不依赖空间放大器与蒸馏 LoRA。
+    """
+    if variant not in ("t2v", "i2v"):
+        raise ValueError(f"Unsupported variant: {variant!r} (expected t2v/i2v)")
+
+    b = WorkflowBuilder()
+
+    unet_node = b.add_unet_loader(
+        params["unet"],
+        weight_dtype=str(params.get("unet_weight_dtype", "default")),
+    )
+    model_ref = (unet_node, 0)
+    for lora in params.get("loras") or []:
+        lora_name = str(lora.get("name", "")).strip()
+        if not lora_name:
+            continue
+        node = b.add_lora_loader_model_only(model_ref, lora_name, float(lora.get("strength", 1.0)))
+        model_ref = (node, 0)
+
+    clip_node = b.add_clip_loader_single(
+        params["clip"],
+        type="ltxv",
+        device=str(params.get("clip_device", "default")),
+    )
+    vae_node = b.add_vae_loader(params["vae"])
+    audio_vae_node = b.add_vae_loader(params["audio_vae"])
+    vae_ref = (vae_node, 0)
+    audio_vae_ref = (audio_vae_node, 0)
+
+    fast = bool(params.get("fast", False))
+    pos_node = b.add_clip_text_encode(str(params.get("positive_prompt", "")), (clip_node, 0))
+    neg_prompt = "" if fast else str(params.get("negative_prompt", ""))
+    neg_node = b.add_clip_text_encode(neg_prompt, (clip_node, 0))
+
+    cond_node = b.add_ltxv_conditioning((pos_node, 0), (neg_node, 0), frame_rate=LTX25_FPS)
+    pos_ref = (cond_node, 0)
+    neg_ref = (cond_node, 1)
+
+    length = int(params.get("length", 0))
+    if length <= 0:
+        duration = float(params.get("duration_s", 5))
+        length = ltx_align_length(int(round(LTX25_FPS * duration)))
+    width = int(params.get("width", 1280))
+    height = int(params.get("height", 704))
+    raw_seed = int(params.get("seed", -1))
+    seed = raw_seed if raw_seed >= 0 else random.randint(0, 2**32 - 1)
+    steps = int(params.get("steps", 8 if fast else 30))
+    cfg = 1.0 if fast else float(params.get("cfg", 3.0))
+    sampler_name = str(params.get("sampler", "euler_ancestral"))
+    scheduler_name = str(params.get("scheduler", "ltx25_distilled" if fast else "ltxv"))
+
+    start_image = str(params.get("start_image", "")).strip() if variant == "i2v" else ""
+    last_image = str(params.get("last_image", "")).strip() if variant == "i2v" else ""
+    is_flf2v = bool(start_image and last_image)
+
+    stage1_model = model_ref
+    if not fast:
+        mg = b.add_ltxv_modality_guidance(stage1_model, modality_scale=3.0)
+        stg = b.add_ltxv_stg((mg, 0), scale=1.0, blocks="28")
+        stage1_model = (stg, 0)
+
+    audio_latent = (b.add_ltxv_empty_latent_audio(audio_vae_ref, frames_number=length, frame_rate=LTX25_FPS), 0)
+
+    def _build_stage1_sigmas(video_latent_ref):
+        if scheduler_name == "ltx25_distilled":
+            return (b.add_manual_sigmas(LTX25_DISTILLED_STAGE1_SIGMAS), 0)
+        if scheduler_name == "ltxv":
+            return (b.add_ltxv_scheduler(steps=steps, latent_ref=video_latent_ref), 0)
+        return (b.add_basic_scheduler(stage1_model, scheduler_name, steps, denoise=1.0), 0)
+
+    video_cfg = 1.0 if fast else cfg
+    audio_cfg = 1.0 if fast else max(cfg, 7.0)
+
+    if is_flf2v or not fast:
+        video_latent = (b.add_empty_ltxv_latent_video(width, height, length=length), 0)
+
+        if is_flf2v:
+            start_img = b.add_load_image(start_image)
+            start_scaled = b.add_image_scale(start_img, width, height, method="lanczos", crop="center")
+            start_pre = b.add_ltxv_preprocess(start_scaled, img_compression=18)
+            g1 = b.add_ltxv_add_guide(pos_ref, neg_ref, vae_ref, video_latent, start_pre, frame_idx=0, strength=0.7)
+            pos_ref, neg_ref, video_latent = (g1, 0), (g1, 1), (g1, 2)
+
+            last_img = b.add_load_image(last_image)
+            last_scaled = b.add_image_scale(last_img, width, height, method="lanczos", crop="center")
+            last_pre = b.add_ltxv_preprocess(last_scaled, img_compression=18)
+            g2 = b.add_ltxv_add_guide(pos_ref, neg_ref, vae_ref, video_latent, last_pre, frame_idx=-1, strength=0.7)
+            pos_ref, neg_ref, video_latent = (g2, 0), (g2, 1), (g2, 2)
+        elif start_image:
+            start_img = b.add_load_image(start_image)
+            start_scaled = b.add_image_scale(start_img, width, height, method="lanczos", crop="center")
+            start_pre = b.add_ltxv_preprocess(start_scaled, img_compression=18)
+            video_latent = (b.add_ltxv_img_to_video_inplace(vae_ref, start_pre, video_latent, strength=1.0), 0)
+
+        av_latent = (b.add_ltxv_concat_av_latent(video_latent, audio_latent), 0)
+        noise = b.add_random_noise(seed)
+        guider = b.add_ltxv_dual_cfg_guider(stage1_model, pos_ref, neg_ref, video_cfg=video_cfg, audio_cfg=audio_cfg)
+        sampler = b.add_ksampler_select(sampler_name)
+        sigmas = _build_stage1_sigmas(video_latent)
+        sampled = b.add_sampler_custom_advanced(noise, guider, sampler, sigmas, av_latent)
+
+        sep = b.add_ltxv_separate_av_latent(sampled)
+        if is_flf2v:
+            cropped = b.add_ltxv_crop_guides(pos_ref, neg_ref, (sep, 0))
+            final_video_latent = (cropped, 2)
+        else:
+            final_video_latent = (sep, 0)
+        final_audio_latent = (sep, 1)
+    else:
+        stage1_video = (b.add_empty_ltxv_latent_video(width // 2, height // 2, length=length), 0)
+        start_pre = None
+        if start_image:
+            start_img = b.add_load_image(start_image)
+            start_scaled = b.add_image_scale(start_img, width, height, method="lanczos", crop="center")
+            start_pre = b.add_ltxv_preprocess(start_scaled, img_compression=18)
+            stage1_video = (b.add_ltxv_img_to_video_inplace(vae_ref, start_pre, stage1_video, strength=0.7), 0)
+
+        av1 = (b.add_ltxv_concat_av_latent(stage1_video, audio_latent), 0)
+        noise1 = b.add_random_noise(seed)
+        guider1 = b.add_ltxv_dual_cfg_guider(stage1_model, pos_ref, neg_ref, video_cfg=video_cfg, audio_cfg=audio_cfg)
+        sampler1 = b.add_ksampler_select(sampler_name)
+        sigmas1 = _build_stage1_sigmas(stage1_video)
+        sampled1 = b.add_sampler_custom_advanced(noise1, guider1, sampler1, sigmas1, av1)
+
+        sep1 = b.add_ltxv_separate_av_latent(sampled1)
+        upscaler_name = str(params.get("latent_upscaler") or LTX25_SPATIAL_UPSCALER).strip()
+        upscaler_model = b.add_latent_upscale_model_loader(upscaler_name)
+        upsampled_video = (b.add_ltxv_latent_upsampler((sep1, 0), upscaler_model, vae_ref), 0)
+        if start_pre is not None:
+            upsampled_video = (b.add_ltxv_img_to_video_inplace(vae_ref, start_pre, upsampled_video, strength=1.0), 0)
+
+        av2 = (b.add_ltxv_concat_av_latent(upsampled_video, (sep1, 1)), 0)
+        noise2 = b.add_random_noise((seed + 1) & 0xFFFFFFFF)
+        guider2 = b.add_ltxv_dual_cfg_guider(model_ref, pos_ref, neg_ref, video_cfg=1.0, audio_cfg=1.0)
+        sampler2 = b.add_ksampler_select(sampler_name)
+        sigmas2 = (b.add_manual_sigmas(LTX25_STAGE2_SIGMAS), 0)
+        sampled2 = b.add_sampler_custom_advanced(noise2, guider2, sampler2, sigmas2, av2)
+
+        sep2 = b.add_ltxv_separate_av_latent(sampled2)
+        final_video_latent = (sep2, 0)
+        final_audio_latent = (sep2, 1)
+
+    decoded_video = b.add_vae_decode_tiled(final_video_latent, vae_ref)
+    decoded_audio = b.add_ltxv_audio_vae_decode(final_audio_latent, audio_vae_ref)
+    video = b.add_create_video(decoded_video, fps=LTX25_FPS, audio_ref=decoded_audio)
+    save_prefix = str(params.get("save_prefix", "video/LTX_2.5")).strip() or "video/LTX_2.5"
+    b.add_save_video(video, prefix=save_prefix, format="mp4", codec="h264")
 
     return b.build()
 

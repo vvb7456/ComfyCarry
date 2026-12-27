@@ -1,4 +1,5 @@
 import type { ModelTypeConfig } from '@/config/model-types'
+import { componentsForSlot } from '@/config/component-registry'
 import type { ModelState, RefItem } from '@/stores/generate'
 
 type TranslateFn = (key: string, params?: Record<string, unknown>) => string
@@ -47,6 +48,8 @@ export function validateBaseReadiness(
   const isVideo = config.mediaType === 'video'
   const runtimeKey = config.runtimeKey ?? config.key
   const isH3 = runtimeKey === 'minimax_h3' || runtimeKey === 'minimax_h3_ref'
+  const isLtx25 = runtimeKey === 'ltx25'
+  const hasAudioVae = componentsForSlot(runtimeKey, 'audio_vae').length > 0
 
   if (config.dualUnet) {
     if (!state.unetHigh || !state.unetLow) return t('generate.error.no_unet_pair')
@@ -54,7 +57,9 @@ export function validateBaseReadiness(
   } else {
     const modelPicked = selectedPackaging === 'split' ? !!state.unet : !!state.checkpoint
     if (!modelPicked) {
-      return t(isH3 ? 'generate.error.minimax_h3_unet_required' : 'generate.error.no_checkpoint')
+      if (isH3) return t('generate.error.minimax_h3_unet_required')
+      if (isLtx25) return t('generate.error.ltx25_unet_required')
+      return t('generate.error.no_checkpoint')
     }
   }
 
@@ -79,8 +84,10 @@ export function validateBaseReadiness(
   }
 
   if (selectedPackaging === 'split') {
-    if (!state.clip || !state.vae || (config.dualClip && !state.clip2) || (isH3 && !state.audioVae)) {
-      return t(isH3 ? 'generate.error.minimax_h3_te_vae_required' : 'generate.error.no_split_models')
+    if (!state.clip || !state.vae || (config.dualClip && !state.clip2) || (hasAudioVae && !state.audioVae)) {
+      if (isH3) return t('generate.error.minimax_h3_te_vae_required')
+      if (isLtx25) return t('generate.error.ltx25_components_required')
+      return t('generate.error.no_split_models')
     }
   }
 

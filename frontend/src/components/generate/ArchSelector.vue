@@ -36,8 +36,8 @@ const currentMode = computed(() => state.value.video?.mode ?? state.value.mode)
 const hasSpeed = computed(() => !!config.value.fastModel || !!FAST_PRESETS[config.value.key])
 
 const speedOptions = computed<SegmentOption[]>(() => [
-  { value: 'standard', label: t('generate.video.speed_std'), disabled: config.value.fastLocked && state.value.fast },
   { value: 'fast', label: t('generate.video.speed_fast'), disabled: config.value.fastLocked && !state.value.fast },
+  { value: 'standard', label: t('generate.video.speed_std'), disabled: config.value.fastLocked && state.value.fast },
 ])
 
 const hasControls = computed(() => modeOptions.value.length > 0 || hasSpeed.value)
@@ -114,7 +114,6 @@ interface ArchCardItem {
   desc: string
   logo?: string
   letter: string
-  familyLabel?: string
   isVideoArch: boolean
   media: MediaSource | null
   tags: ArchTag[]
@@ -164,17 +163,6 @@ function buildArchTags(cfg: ModelTypeConfig): ArchTag[] {
   return tags.slice(0, 3)
 }
 
-const FAMILY_LABEL_KEYS = new Set([
-  'sdxl',
-  'flux1',
-  'flux2',
-  'wan22',
-  'minimax_h3',
-  'qwen_image21',
-  'anima',
-  'zimage',
-])
-
 const modalItems = computed<ArchCardItem[]>(() => {
   const filtered = MODEL_MENU.filter(cfg => cfg.mediaType === modalTask.value)
 
@@ -201,8 +189,6 @@ const modalItems = computed<ArchCardItem[]>(() => {
   })
 
   return sorted.map(cfg => {
-    const fk = famKeyOf(cfg)
-    const familyLabel = FAMILY_LABEL_KEYS.has(fk) ? t(`generate.header.family_${fk}`) : undefined
     const media = mediaFailed.value[cfg.key] ? null : resolveArchMedia(cfg)
 
     return {
@@ -211,7 +197,6 @@ const modalItems = computed<ArchCardItem[]>(() => {
       desc: t(`generate.arch.desc.${cfg.key}`),
       logo: cfg.logo,
       letter: cfg.label.slice(0, 2) || cfg.key.slice(0, 2).toUpperCase(),
-      familyLabel,
       isVideoArch: cfg.mediaType === 'video',
       media,
       tags: buildArchTags(cfg),
@@ -356,12 +341,9 @@ function selectArch(key: string) {
 
             <div class="arch-gallery-card__scrim" />
 
-            <!-- 顶部悬浮角标行: 左侧系列归属 / 视频动图标识, 右侧当前选中勾选标记 -->
+            <!-- 顶部悬浮角标行: 左侧视频动图标识, 右侧当前选中勾选标记 -->
             <div class="arch-gallery-card__top-badges">
               <div class="arch-gallery-card__top-left">
-                <span v-if="item.familyLabel" class="arch-pill arch-pill--family">
-                  {{ item.familyLabel }}
-                </span>
                 <span v-if="item.isVideoArch" class="arch-pill arch-pill--video">
                   <MsIcon name="videocam" size="xs" color="none" />
                 </span>
@@ -772,12 +754,6 @@ function selectArch(key: string) {
   white-space: nowrap;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-}
-
-.arch-pill--family {
-  background: rgba(15, 18, 26, .68);
-  border: 1px solid rgba(255, 255, 255, .14);
-  color: rgba(255, 255, 255, .92);
 }
 
 .arch-pill--video {

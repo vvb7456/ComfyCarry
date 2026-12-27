@@ -23,7 +23,7 @@ import struct
 from typing import Any
 
 # 规则版本号：算法升级时递增，model_meta_store 会对版本号落后的已有文件自动重读文件头（不重算哈希）
-ARCH_DETECT_VERSION = 3
+ARCH_DETECT_VERSION = 4
 
 # ── 1. CivitAI baseModel / 白名单字符串 → 架构映射 ─────────────────────────────
 # 按特异性降序排列，先匹配先赢。
@@ -75,6 +75,7 @@ _BASE_MODEL_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("hunyuan3d", ("hunyuan3d", "hunyuan 3d")),
     ("hunyuan", ("hunyuan video",)),
     ("hunyuanimage", ("hunyuan 1", "hunyuanimage", "hunyuan image")),
+    ("ltx25", ("ltxv 2.5", "ltx-2.5", "ltx 2.5", "ltx2.5", "ltx25")),
     ("ltxv", ("ltxv 2.3", "ltxv2", "ltxv", "ltx-2", "ltx 2")),
     ("cogvideox", ("cogvideox",)),
     ("hidream", ("hidream",)),
@@ -702,8 +703,11 @@ def _detect_main_model_from_keys(keys: set[str], shapes: dict[str, tuple[int, ..
     if _has_key_or_dotted(keys, "video_patch_proj.weight") and _has_key_or_dotted(keys, "condition_proj.weight"):
         return "minimax_h3" if _has_key_or_dotted(keys, "audio_patch_proj.weight") else "minimax_h3_image"
 
-    # LTXV (L397/437，排除同时含 pos_embed.proj.bias 的 PixArt diffusers)
+    # LTXV / LTX-2.5 (对齐 ComfyUI model_detection.py: audio_adaln_single 区分音视频双流,
+    # keyframes_abs_pos_embedding 仅 LTX-2.5 存在; 排除含 pos_embed.proj.bias 的 PixArt diffusers)
     if _has_key_or_dotted(keys, "adaln_single.emb.timestep_embedder.linear_1.bias") and not _has_key_or_dotted(keys, "pos_embed.proj.bias"):
+        if _has_key_or_dotted(keys, "audio_adaln_single.linear.weight") and _has_key_or_dotted(keys, "keyframes_abs_pos_embedding"):
+            return "ltx25"
         return "ltxv"
 
     # ACE 1.5 (v0.47.3 L1110，必须在旧版 ACE-Step 之前，避免被 decoder.layers + scale_shift_table 截胡)
@@ -1184,6 +1188,8 @@ _TARGET_NORMALIZE: dict[str, str] = {
     "wan22_i2v": "wan22_i2v",
     "wan22_t2v": "wan22_t2v",
     "wan22_5b": "wan22_5b",
+    "ltx25": "ltx25",
+    "ltx25_distilled": "ltx25",
 }
 
 # 声明式兼容矩阵（后端 check_arch_compatibility 与前端选项下发共用同一份配置）
@@ -1218,6 +1224,12 @@ _ARCH_COMPAT_MATRIX: dict[str, dict[str, Any]] = {
     },
     "wan22_t2v": {
         "compatible": ["wan22_t2v", "wan", "wan22"],
+    },
+    "ltx25": {
+        "compatible": ["ltx25"],
+        "category_compatible": {
+            "loras": ["ltxv"],
+        },
     },
 }
 

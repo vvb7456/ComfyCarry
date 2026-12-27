@@ -51,6 +51,7 @@ export interface GenerateOptionsReturn {
   aurasrInstalled: Ref<boolean>
   ultralyticsBboxModels: Ref<string[]>
   samModels: Ref<string[]>
+  latentUpscaleModels: Ref<string[]>
   comfyuiDir: Ref<string>
   load: () => Promise<void>
   refresh: () => Promise<void>
@@ -84,6 +85,7 @@ interface OptionsResponse {
   aurasr_installed?: boolean
   ultralytics_bbox_models: string[]
   sam_models: string[]
+  latent_upscale_models?: string[]
   comfyui_dir: string
 }
 
@@ -102,6 +104,7 @@ export function useGenerateOptions(): GenerateOptionsReturn {
   const aurasrInstalled = ref(false)
   const ultralyticsBboxModels = ref<string[]>([])
   const samModels = ref<string[]>([])
+  const latentUpscaleModels = ref<string[]>([])
 
   const rawCheckpoints = ref<string[]>([])
   const rawLoras = ref<string[]>([])
@@ -213,6 +216,7 @@ export function useGenerateOptions(): GenerateOptionsReturn {
       aurasrInstalled.value = !!data.aurasr_installed
       ultralyticsBboxModels.value = data.ultralytics_bbox_models || []
       samModels.value = data.sam_models || []
+      latentUpscaleModels.value = data.latent_upscale_models || []
       comfyuiDir.value = data.comfyui_dir || ''
 
       loaded.value = true
@@ -246,7 +250,7 @@ export function useGenerateOptions(): GenerateOptionsReturn {
     samplers, schedulers,
     checkpoints, loras,
     unets, clips, vaes,
-    controlnetModels, controlnetArchs, controlnetMeta, seedvr2Models, aurasrInstalled, ultralyticsBboxModels, samModels, comfyuiDir,
+    controlnetModels, controlnetArchs, controlnetMeta, seedvr2Models, aurasrInstalled, ultralyticsBboxModels, samModels, latentUpscaleModels, comfyuiDir,
     load, refresh,
   }
 }

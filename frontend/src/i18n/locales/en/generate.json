@@ -38,7 +38,8 @@
       "wan22_i2v": "Flagship 14B Wan 2.2 video model with dual high/low-noise UNets, start/end frames, and 4-step fast mode.",
       "wan22_t2v": "Flagship 14B Wan 2.2 text-to-video model with dual-stage denoising for cinematic camera motion.",
       "wan22_5b": "Lightweight 5B Wan 2.2 video model supporting both text-to-video and image-to-video on modest VRAM.",
-      "minimax_h3": "Joint audio-video flagship model supporting text-to-video, start/end frames, and multimodal reference."
+      "minimax_h3": "Joint audio-video flagship model supporting text-to-video, start/end frames, and multimodal reference.",
+      "ltx25": "22B joint audio-video model with text/image-to-video, start/end frames, 48kHz audio, and 8-step mode."
     }
   },
   "gate": {
@@ -54,17 +55,9 @@
   "header": {
     "queue_history": "Queue & History",
     "model_selector_aria": "Select architecture",
-    "family_sdxl": "SDXL series",
-    "family_flux1": "Flux 1 series",
     "model_label": "Architecture",
     "task_image": "Image",
-    "task_video": "Video",
-    "family_flux2": "Flux 2 series",
-    "family_wan22": "Wan 2.2 series",
-    "family_minimax_h3": "MiniMax H3 series",
-    "family_qwen_image21": "Qwen Image 2.1 series",
-    "family_anima": "Anima series",
-    "family_zimage": "Z-Image series"
+    "task_video": "Video"
   },
   "tabs": {
     "sdxl": "SDXL",
@@ -95,7 +88,9 @@
     "minimax_h3_image": "MiniMax H3 Image",
     "minimax_h3": "MiniMax H3 AV",
     "minimax_h3_ref": "MiniMax H3 Reference",
-    "history": "Queue & History"
+    "history": "Queue & History",
+    "ltx25": "LTX-2.5",
+    "ltx25_distilled": "LTX-2.5 Fast"
   },
   "prompt": {
     "title": "Prompt",
@@ -265,6 +260,13 @@
           "order": "Define subjects and reference bindings first, then retention/replacement rules and timed motion/camera, ending with audio and music.",
           "special": "subject_definitions: <Subject 1> ...\nsummary: [reference generation] ...\nretention_analysis: <Subject 1>: fully_preserved - ...\ndetailed_description: [Shot 1] ...",
           "negative": "Ref2VA has no negative prompt; put dialogue/SFX/ambient audio in overall_soundscape and music or N/A in non_diegetic_music."
+        },
+        "ltx25": {
+          "title": "LTX-2.5 (Audio-Video Natural Language)",
+          "format": "Write fluent natural-language English paragraphs describing both visuals and synchronized audio (camera motion, action, ambient sound, or dialogue).",
+          "order": "Camera framing & movement -> Subject & continuous motion -> Environment & lighting -> Synchronized soundscape / dialogue.",
+          "special": "A medium tracking shot follows a violinist playing on a rain-slicked cobblestone street at twilight; warm streetlamps reflect on the puddles as crisp violin notes blend with gentle rain and distant city ambience.",
+          "negative": "Fast (Distilled) mode ignores negative prompts; Standard (Dev) mode accepts brief exclusions such as blurry, jitter, distorted anatomy, watermark."
         }
       },
       "comma": "Comma-separated",
@@ -409,7 +411,6 @@
     "seg_high": "High only",
     "seg_low": "Low only",
     "composing": "Composing video…",
-    "stage": "Sampling · stage {i} / {n}",
     "download": "Download Video",
     "speed_help": "Fast loads the acceleration LoRA and starts at 4 steps, CFG 1. Standard starts at 20 steps, CFG 3.5. Sampling parameters remain independently adjustable.",
     "res_fit_option": "Fit start frame ({w}×{h})",
@@ -699,7 +700,9 @@
     "minimax_h3_refs_videos_too_many": "At most {limit} videos (currently {current})",
     "minimax_h3_refs_audios_too_many": "At most {limit} audio files (currently {current})",
     "minimax_h3_refs_total_too_many": "At most {limit} references in total (currently {current})",
-    "models_missing": "The configuration references models not present on this instance: {names}. Provide the files or choose \"reset to defaults\" in the import prompt."
+    "models_missing": "The configuration references models not present on this instance: {names}. Provide the files or choose \"reset to defaults\" in the import prompt.",
+    "ltx25_unet_required": "LTX-2.5 requires a UNet weight",
+    "ltx25_components_required": "Please select Text Encoder / Video VAE / Audio VAE"
   },
   "components": {
     "title": "Runtime components",
@@ -709,7 +712,8 @@
     "role_vae": "VAE",
     "role_audio_vae": "Audio VAE",
     "fast_files_hint": "Only needed in Fast mode",
-    "ref_files_hint": "Only needed in Reference mode"
+    "ref_files_hint": "Only needed in Reference mode",
+    "role_spatial_upscaler": "Spatial Upscaler"
   },
   "confirm": {
     "modules_not_enabled": {
@@ -798,7 +802,9 @@
     "negative_noobai": "nsfw, worst quality, old, early, low quality, lowres, signature, username, logo, bad hands, mutated hands, mammal, anthro, furry, ambiguous form, feral, semi-anthro",
     "negative_wan22_i2v": "blurry motion, jitter, flicker, distorted anatomy, extra limbs, text, watermark",
     "negative_wan22_t2v": "blurry motion, jitter, flicker, distorted anatomy, extra limbs, text, watermark",
-    "negative_wan22_5b": "blurry motion, jitter, flicker, distorted anatomy, text, watermark"
+    "negative_wan22_5b": "blurry motion, jitter, flicker, distorted anatomy, text, watermark",
+    "positive_ltx25": "A cinematic tracking shot of a red vintage tram gliding down a sunlit European avenue; warm golden light flickers across the windows while gentle bell chimes and rhythmic rail sounds fill the air",
+    "negative_ltx25": "blurry, low quality, jitter, flicker, distorted anatomy, extra limbs, watermark, text"
   },
   "errors": {
     "state_lost": "Target model state unavailable, please retry"
@@ -924,7 +930,9 @@
     "folder_not_empty": "Wildcard folder is not empty — delete files inside it first",
     "folder_not_found": "Wildcard folder not found",
     "invalid_param": "Invalid parameter",
-    "invalid_model_type": "Unsupported model architecture: {model_type}"
+    "invalid_model_type": "Unsupported model architecture: {model_type}",
+    "ltx25_unet_required": "LTX-2.5 requires a UNet weight",
+    "ltx25_components_required": "Please select Text Encoder / Video VAE / Audio VAE"
   },
   "tour": {
     "open_aria": "Feature tour",
@@ -1012,6 +1020,7 @@
       "message": "Clear {count} missing item(s)? You will need to select them again later.",
       "button": "Clear"
     },
-    "querying": "Looking up model information…"
+    "querying": "Looking up model information…",
+    "role_spatial_upscaler": "Spatial Upscaler"
   }
 }

@@ -6,6 +6,8 @@ import tongyiLogo from '@/assets/model-logos/tongyi.png'
 import minimaxLogo from '@/assets/model-logos/minimax.png'
 import flux1Logo from '@/assets/model-logos/flux1.svg'
 import illustriousLogo from '@/assets/model-logos/illustrious.svg'
+// Lightricks official symbol (extracted without wordmark from https://www.lightricks.com/)
+import lightricksLogo from '@/assets/model-logos/lightricks.svg'
 // Wan official symbol cropped from the official Wan2.1/Wan2.2 logo asset
 // (the wordmark is intentionally omitted):
 // https://github.com/Wan-Video/Wan2.1/blob/main/assets/logo.png .
@@ -124,7 +126,7 @@ export const ARCH_LABELS: Record<string, string> = {
   wan22: 'Wan 2.2', wan: 'Wan', wan21: 'Wan 2.1',
   wan22_i2v: 'Wan 2.2 图生视频', wan22_t2v: 'Wan 2.2 文生视频', wan22_5b: 'Wan 2.2 5B',
   wan22_s2v: 'Wan 2.2 S2V', wan22_animate: 'Wan 2.2 Animate', wan22_camera: 'Wan 2.2 Camera', wan22_vace: 'Wan 2.2 VACE',
-  hunyuan: 'HunyuanVideo', ltxv: 'LTX-V',
+  hunyuan: 'HunyuanVideo', ltxv: 'LTX-V', ltx25: 'LTX-2.5',
   // ComfyUI detect_unet_config 全架构覆盖 (arch_detect.py 合入)
   // CivitAI baseModel 枚举有的严格用原文; CivitAI 无的用 ComfyUI image_model 官方名
   stablecascade: 'Stable Cascade',  // CivitAI
@@ -822,6 +824,60 @@ const MODEL_CONFIGS: Record<string, ModelTypeConfig> = {
       },
     },
   },
+  ltx25: {
+    key: 'ltx25',
+    label: 'LTX-2.5',
+    logo: lightricksLogo,
+    fastModel: 'ltx25_distilled',
+    archFilter: ['ltx25'],
+    supportedPackaging: ['split'],
+    dualUnet: false,
+    controlNetEnabled: false,
+    mediaType: 'video',
+    modules: ['lora'],
+    promptStyle: 'natural',
+    hasNegativePrompt: true,
+    guidance: 'cfg',
+    pickerArch: 'ltx25',
+    coverModelId: -100356,
+    releasedAt: '2026-08',
+    resolutions: [],
+    extraSchedulers: ['ltxv', 'ltx25_distilled'],
+    defaults: { steps: 30, cfg: 3.0, sampler: 'euler_ancestral', scheduler: 'ltxv' },
+    defaultModels: {
+      clip: 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors',
+      vae: 'ltx-2.5-video-vae-bf16.safetensors',
+      audioVae: 'ltx-2.5-audio-vae-bf16.safetensors',
+    },
+    videoModes: ['t2v', 'i2v'],
+    videoDefaults: {
+      fps: 24,
+      maxDurationS: 15,
+      durationMin: 2,
+      durationStep: 1,
+      divisor: 64,
+      frameGrid: 8,
+      frameGridOffset: 1,
+      fitShortEdge: 704,
+      presets: {
+        '704p': {
+          '16:9': { width: 1280, height: 704 },
+          '9:16': { width: 704, height: 1280 },
+          '4:3': { width: 960, height: 704 },
+          '3:4': { width: 704, height: 960 },
+          '1:1': { width: 768, height: 768 },
+          '21:9': { width: 1664, height: 704 },
+        },
+        '512p': {
+          '16:9': { width: 896, height: 512 },
+          '9:16': { width: 512, height: 896 },
+          '4:3': { width: 640, height: 512 },
+          '3:4': { width: 512, height: 640 },
+          '1:1': { width: 512, height: 512 },
+        },
+      },
+    },
+  },
 }
 
 export const MODEL_VARIANTS: Record<string, { base: string } & Partial<ModelTypeConfig>> = {
@@ -861,6 +917,11 @@ export const MODEL_VARIANTS: Record<string, { base: string } & Partial<ModelType
   },
   minimax_h3_ref: {
     base: 'minimax_h3', menuKey: 'minimax_h3', defaultMode: 'ref',
+  },
+  ltx25_distilled: {
+    base: 'ltx25', menuKey: 'ltx25', runtimeKey: 'ltx25', workflowType: 'ltx25',
+    fastDefault: true, hasNegativePrompt: false, guidance: 'none',
+    defaults: { steps: 8, cfg: 1.0, sampler: 'euler_ancestral', scheduler: 'ltx25_distilled' },
   },
   noobai_vpred: {
     base: 'noobai', label: 'NoobAI V-Pred', coverModelId: -100336,

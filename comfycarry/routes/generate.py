@@ -41,6 +41,7 @@ from ..services.workflow_builder import (
     build_wan22_workflow,
     build_minimax_h3_workflow,
     build_minimax_h3_ref_workflow,
+    build_ltx25_workflow,
     build_preprocess_workflow,
     build_tag_workflow,
 )
@@ -193,7 +194,8 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
                "comfyui_dir": COMFYUI_DIR, "controlnet_models": {},
                "controlnet_archs": {}, "controlnet_meta": {},
                "seedvr2_models": [], "aurasr_installed": False,
-               "ultralytics_bbox_models": [], "sam_models": []}
+               "ultralytics_bbox_models": [], "sam_models": [],
+               "latent_upscale_models": []}
 
     def _get_combo_list(node_name: str, field: str) -> list:
         """获取节点的下拉选项（同节点缓存，避免重复 HTTP 请求）
@@ -227,6 +229,7 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
     unets       = _get_combo_list("UNETLoader", "unet_name")
     clips       = _get_combo_list("CLIPLoader", "clip_name")
     vaes        = _get_combo_list("VAELoader", "vae_name")
+    latent_upscale_models = _get_combo_list("LatentUpscaleModelLoader", "model_name")
 
     if not samplers:
         # ComfyUI 未运行，返回默认值但不缓存
@@ -271,6 +274,7 @@ def _fetch_generate_options(*, force_refresh: bool = False) -> dict:
         "unets":       _filter_ready_models(unets, ("diffusion_models", "unet")),
         "clips":       _filter_ready_models(clips, ("text_encoders", "clip")),
         "vaes":        _filter_ready_models(vaes, ("vae",)),
+        "latent_upscale_models": _filter_ready_models(latent_upscale_models, ("latent_upscale_models",)),
     }
 
     ckpt_list = result["checkpoints"]
@@ -1021,6 +1025,9 @@ _BUILDERS = {
     "minimax_h3": lambda params: build_minimax_h3_workflow(params, params.get("mode") or "i2v"),
     # MiniMax H3 Ref2VA 参考生成 — refs 承载参考条目 (图/视频/音频)
     "minimax_h3_ref": build_minimax_h3_ref_workflow,
+    # LTX-2.5 音视频生成 — t2v/i2v 由 params["mode"] 决定, fast 区分 Distilled 与 Dev
+    "ltx25": lambda params: build_ltx25_workflow(params, params.get("mode") or "i2v"),
+    "ltx25_distilled": lambda params: build_ltx25_workflow({**params, "fast": True}, params.get("mode") or "i2v"),
 }
 
 # 分离式三件套架构集合 (UNet + Text Encoder + VAE), 校验逻辑共用
@@ -1038,7 +1045,7 @@ _DUAL_CLIP_ARCHS = ("flux1",)
 # 14B (i2v/t2v) 双权重 high/low 必填且互异; 5B 单权重 unet 必填。
 # MiniMax H3 (minimax_h3) 走独立校验子分支 (build_minimax_h3_workflow);
 # minimax_h3_ref (Ref2VA) 与 minimax_h3 共用通用校验 + 独立 refs 校验。
-_VIDEO_ARCHS = ("wan22_i2v", "wan22_t2v", "wan22_5b", "minimax_h3", "minimax_h3_ref")
+_VIDEO_ARCHS = ("wan22_i2v", "wan22_t2v", "wan22_5b", "minimax_h3", "minimax_h3_ref", "ltx25", "ltx25_distilled")
 
 
 @bp.route("/api/generate/submit", methods=["POST"])

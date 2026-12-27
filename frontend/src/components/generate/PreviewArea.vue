@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PreviewImage, PreviewPhase, VideoMeta } from '@/composables/generate/useGeneratePreview'
 import {
   derivePreviewPhase,
-  deriveStageSegment,
   isVideoFile,
   buildVideoThumbUrl,
 } from '@/composables/generate/useGeneratePreview'
@@ -23,9 +22,12 @@ const props = withDefaults(defineProps<{
   /** 执行态: 驱动五态状态机。ModelTab 传 :exec-state="execState"。
    *  未传 (null) 时 phase 退化为 empty/queued 二态 (回归保护)。 */
   execState?: ExecState | null
+  /** 当前预览面板是否处于激活展示态；切走标签页或打开全屏弹窗时自动暂停内联视频 */
+  active?: boolean
 }>(), {
   mediaType: 'image',
   execState: null,
+  active: true,
 })
 
 const emit = defineEmits<{
@@ -51,16 +53,6 @@ const phase = computed<PreviewPhase>(() =>
  *  没有这条, 上一轮的成品图会把本轮的实时预览整轮盖死 (后台模式 100% 必现)。 */
 const showLive = computed(() => !!props.execState && !!props.currentPreview)
 
-/** 采样段号 (双段「第 n/2 段」); 仅视频架构且双段采样时非 null。 */
-const stageSegment = computed(() =>
-  deriveStageSegment(props.execState ?? null, props.mediaType),
-)
-
-/** 是否显示「采样中·第 n/2 段」标注: 视频架构 + sampling 态 + 双段。 */
-const showStage = computed(() =>
-  props.mediaType === 'video' && phase.value === 'sampling' && stageSegment.value !== null,
-)
-
 /** 是否显示「合成中」文案: 视频架构 + composing 态。 */
 const isComposing = computed(() =>
   props.mediaType === 'video' && phase.value === 'composing',
@@ -68,6 +60,19 @@ const isComposing = computed(() =>
 
 // url → VideoMeta; 由 <video> loadedmetadata 事件填充。fps 浏览器拿不到, 留 undefined。
 const videoMetaMap = ref<Record<string, VideoMeta>>({})
+const videoEl = ref<HTMLVideoElement | null>(null)
+
+function pauseVideo() {
+  if (videoEl.value && !videoEl.value.paused) {
+    videoEl.value.pause()
+  }
+}
+
+watch(() => props.active, (isActive) => {
+  if (!isActive) pauseVideo()
+})
+onDeactivated(pauseVideo)
+onBeforeUnmount(pauseVideo)
 
 function onVideoLoadedMetadata(e: Event, url: string, filename: string) {
   const el = e.target as HTMLVideoElement
@@ -138,19 +143,16 @@ function metaText(img: PreviewImage): string {
       <span class="preview-status-text">{{ t('generate.video.composing') }}</span>
     </div>
 
-    <!-- 采样中: b64 实时预览帧 (视频模型同样发帧, 表现为静帧刷新)。
-         视频架构双段采样额外显示「第 n/2 段」标注 -->
+    <!-- 采样中: b64 实时预览帧 (视频模型同样发帧, 表现为静帧刷新)。 -->
     <div v-else-if="showLive" class="gen-preview-single">
       <img :src="currentPreview!" alt="Preview" class="preview-live" />
-      <span v-if="showStage" class="preview-stage-badge">
-        {{ t('generate.video.stage', { i: stageSegment!.current, n: stageSegment!.total }) }}
-      </span>
     </div>
 
     <template v-else-if="images.length > 0">
       <template v-if="images.length === 1">
         <div v-if="singleVideo" class="gen-preview-single gen-preview-video-wrap">
           <video
+            ref="videoEl"
             :src="firstImage().url"
             controls
             loop
@@ -355,21 +357,6 @@ function metaText(img: PreviewImage): string {
 /* Live preview */
 .preview-live { opacity: 0.85; cursor: default; }
 .preview-live:hover { opacity: 0.85; }
-
-.preview-stage-badge {
-  position: absolute;
-  bottom: var(--sp-2);
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 4px 12px;
-  background: rgba(0, 0, 0, .55);
-  border-radius: 12px;
-  color: rgba(255, 255, 255, .9);
-  font-size: .8rem;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  white-space: nowrap;
-}
 
 .gen-preview-empty {
   position: absolute;

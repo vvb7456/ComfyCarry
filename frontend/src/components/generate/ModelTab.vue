@@ -94,7 +94,7 @@ const showStartFrame = computed(() => needsVideoStartFrame(config.value, state.v
 
 // 末帧挂载判定 (MiniMax H3 首尾帧): 仅 minimax_h3 且 i2v 模式时渲染。
 // 其余架构恒 false (不渲染), 末帧是可选项, 不阻断生成。
-const showLastFrame = computed(() => ['minimax_h3', 'wan22_i2v'].includes(props.modelType) && videoMode.value === 'i2v')
+const showLastFrame = computed(() => ['minimax_h3', 'wan22_i2v', 'ltx25', 'ltx25_distilled'].includes(props.modelType) && videoMode.value === 'i2v')
 
 // 参考素材面板挂载判定 (MiniMax H3 Ref2VA): 左媒体栏渲染 RefMediaPanel,
 // 与 showStartFrame 分支互斥 (两者不会同时渲染)。
@@ -343,6 +343,7 @@ const compStatus = useDependencyStatus(
       available: {
         clips: options.clips.value.map(c => c.name),
         vaes: options.vaes.value.map(v => v.name),
+        latentUpscaleModels: options.latentUpscaleModels.value,
       },
     },
   ),
@@ -868,6 +869,7 @@ defineExpose({ handlePreprocessDone, handleTagDone, guideToProblem, getDependenc
           :current-preview="previewCurrent"
           :media-type="config.mediaType"
           :exec-state="execState"
+          :active="store.activeModelType === props.modelType && !previewOpen"
           @click-image="onPreviewClick"
         />
       </div>

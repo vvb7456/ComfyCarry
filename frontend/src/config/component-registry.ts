@@ -18,7 +18,7 @@ import { MODEL_VARIANTS } from './model-types'
 
 export type ComponentTier = 'standard' | 'lite' | 'full'
 
-export type ComponentSlot = 'clip' | 'clip2' | 'vae' | 'audio_vae' | 'lightning' | 'reference'
+export type ComponentSlot = 'clip' | 'clip2' | 'vae' | 'audio_vae' | 'spatial_upscaler' | 'lightning' | 'reference'
 
 /**
  * 条件必需谓词。
@@ -134,6 +134,13 @@ const H3_VIDEO_VAE_INT8 = hf('minimax_h3_video_vae_int8', 'H3 Video VAE INT8', -
 const H3_VIDEO_VAE_SLOTS = [H3_VIDEO_VAE, H3_VIDEO_VAE_INT8]
 const H3_AUDIO_VAE = hf('minimax_h3_audio_vae', 'H3 Audio VAE', -10000359, 'standard')
 const H3_IMAGE_VAE = hf('minimax_h3_image_vae', 'H3 Image VAE', -10000461, 'standard')
+
+const LTX25_TE_INT8 = hf('ltx25_te', 'Gemma 4 12B INT8 ConvRot', -10000477, 'standard')
+const LTX25_TE_BF16 = hf('ltx25_te_bf16', 'Gemma 4 12B BF16', -10000478, 'full')
+const LTX25_VIDEO_DIFF_VAE = hf('ltx25_video_vae', 'LTX-2.5 Video DiffVAE', -10000479, 'standard')
+const LTX25_VIDEO_CONV_VAE = hf('ltx25_video_vae_conv', 'LTX-2.5 Video ConvVAE', -10000480, 'lite')
+const LTX25_AUDIO_VAE = hf('ltx25_audio_vae', 'LTX-2.5 Audio VAE', -10000481, 'standard')
+const LTX25_SPATIAL_UPSCALER = hf('ltx25_spatial_upscaler', 'LTX-2.5 Spatial Upscaler x2', -10000482, 'standard', 'fast')
 
 // 约定: 每个 slot 的数组按 tier 排序, standard 档必须排第一 (派生函数默认取它)。
 
@@ -263,6 +270,15 @@ const COMPONENT_REGISTRY: ArchComponents[] = [
       audio_vae: [H3_AUDIO_VAE],
     },
   },
+  {
+    arch: 'ltx25',
+    slots: {
+      clip: [LTX25_TE_INT8, LTX25_TE_BF16],
+      vae: [LTX25_VIDEO_DIFF_VAE, LTX25_VIDEO_CONV_VAE],
+      audio_vae: [LTX25_AUDIO_VAE],
+      spatial_upscaler: [LTX25_SPATIAL_UPSCALER],
+    },
+  },
 ]
 
 const _ARCH_INDEX: Map<string, ArchComponents> = (() => {
@@ -277,7 +293,7 @@ const _ARCH_INDEX: Map<string, ArchComponents> = (() => {
 
 const TIER_ORDER: Record<ComponentTier, number> = { standard: 0, lite: 1, full: 2 }
 
-const ALL_SLOTS: ComponentSlot[] = ['clip', 'clip2', 'vae', 'audio_vae', 'lightning', 'reference']
+const ALL_SLOTS: ComponentSlot[] = ['clip', 'clip2', 'vae', 'audio_vae', 'spatial_upscaler', 'lightning', 'reference']
 
 function isRequired(file: ComponentFile, ctx?: ComponentContext): boolean {
   if (!file.requiredWhen) return true

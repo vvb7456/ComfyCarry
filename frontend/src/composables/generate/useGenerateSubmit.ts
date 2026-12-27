@@ -49,12 +49,13 @@ export function useGenerateSubmit(
    * `{"wan22_i2v": "i2v", "wan22_t2v": "t2v", "wan22_5b": "5b"}` 映射逐字一致。
    * 非 _VIDEO_ARCHS 条目返回 null。
    */
-  function videoVariant(modelType: string): 'i2v' | 't2v' | '5b' | 'h3' | 'h3ref' | null {
+  function videoVariant(modelType: string): 'i2v' | 't2v' | '5b' | 'h3' | 'h3ref' | 'ltx25' | null {
     if (modelType === 'wan22_i2v') return 'i2v'
     if (modelType === 'wan22_t2v') return 't2v'
     if (modelType === 'wan22_5b') return '5b'
     if (modelType === 'minimax_h3') return 'h3'
     if (modelType === 'minimax_h3_ref') return 'h3ref'
+    if (modelType === 'ltx25' || modelType === 'ltx25_distilled') return 'ltx25'
     return null
   }
 
@@ -316,6 +317,36 @@ export function useGenerateSubmit(
           fast: state.fast,
         }
         return h3refPayload
+      }
+
+      if (variant === 'ltx25') {
+        const isI2v = v?.mode === 'i2v'
+        const isFast = !!state.fast || activeConfig.key === 'ltx25_distilled'
+        return {
+          model_type: activeConfig.runtimeKey,
+          mode: isI2v ? 'i2v' : 't2v',
+          positive_prompt: normalizePrompt(state.positive, nOpts),
+          negative_prompt: isFast ? '' : normalizePrompt(state.negative, nOpts),
+          unet: state.unet,
+          clip: state.clip,
+          vae: state.vae,
+          audio_vae: state.audioVae,
+          start_image: isI2v ? (v?.refImage ?? '') : '',
+          last_image: isI2v ? (v?.lastImage ?? '') : '',
+          width: v?.width ?? state.width,
+          height: v?.height ?? state.height,
+          duration_s: Math.round(v?.durationS ?? 5),
+          batch_size: 1,
+          seed,
+          steps: state.steps,
+          cfg: isFast ? 1.0 : state.cfg,
+          sampler: state.sampler,
+          scheduler: state.scheduler,
+          save_prefix: state.prefix,
+          output_format: 'png',
+          loras,
+          fast: isFast,
+        }
       }
 
       const is14b = variant === 'i2v' || variant === 't2v'

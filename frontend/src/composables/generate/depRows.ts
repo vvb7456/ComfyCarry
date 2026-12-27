@@ -15,12 +15,16 @@ export type SelectableComponentSlot = 'clip' | 'clip2' | 'vae' | 'audio_vae'
 export interface ComponentSlotResolution {
   /** 高级设置各槽位当前选中的文件名（空串表示未选） */
   selected?: Partial<Record<SelectableComponentSlot, string>>
-  /** 本机 ComfyUI 已扫描到的可用文件名列表（来自 options.clips / options.vaes） */
-  available?: { clips?: readonly string[]; vaes?: readonly string[] }
+  /** 本机 ComfyUI 已扫描到的可用文件名列表（来自 options.clips / options.vaes / options.latentUpscaleModels） */
+  available?: {
+    clips?: readonly string[]
+    vaes?: readonly string[]
+    latentUpscaleModels?: readonly string[]
+  }
 }
 
 const SELECTABLE_SLOTS: ReadonlySet<ComponentSlot> = new Set(['clip', 'clip2', 'vae', 'audio_vae'])
-const ALL_SLOTS: readonly ComponentSlot[] = ['clip', 'clip2', 'vae', 'audio_vae', 'lightning', 'reference']
+const ALL_SLOTS: readonly ComponentSlot[] = ['clip', 'clip2', 'vae', 'audio_vae', 'spatial_upscaler', 'lightning', 'reference']
 
 function basename(name: string): string {
   return name.includes('/') ? name.slice(name.lastIndexOf('/') + 1) : name
@@ -80,6 +84,11 @@ export function componentDepRows(
 
   for (const f of files) {
     const slot = slotOf(arch, f)
+    if (slot === 'spatial_upscaler' && resolution?.available?.latentUpscaleModels) {
+      const localName = matchLocal(resolution.available.latentUpscaleModels, f.filename)
+      rows.push(rowFromComponent(arch, slot, f, t, localName ? { filename: localName, installed: true } : undefined))
+      continue
+    }
     if (packaging !== 'split' || !resolution || !slot || !SELECTABLE_SLOTS.has(slot)) {
       rows.push(rowFromComponent(arch, slot, f, t))
       continue
@@ -141,6 +150,7 @@ function roleText(arch: string, slot: ComponentSlot | undefined, t: (key: string
   if (slot === 'clip2') return t('generate.components.role_text_encoder_2')
   if (slot === 'vae') return t('generate.components.role_vae')
   if (slot === 'audio_vae') return t('generate.components.role_audio_vae')
+  if (slot === 'spatial_upscaler') return t('generate.components.role_spatial_upscaler')
   if (slot === 'lightning') return t('generate.components.fast_files_hint')
   if (slot === 'reference') return t('generate.components.ref_files_hint')
   return ''
