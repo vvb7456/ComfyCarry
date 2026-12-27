@@ -78,7 +78,7 @@ def _build_tunnel_status(force: bool = False) -> dict:
                 "tunnel": {"exists": True, "status": "active"}, "services": [],
                 "cloudflared": _get_cloudflared_pm2_status(), "cloudflared_ready": ready,
                 "effective_status": "online" if ready == "connected" else "offline",
-                "cf_protocol": get_config("cf_protocol", "auto"),
+                "cf_protocol": get_config("cf_protocol", "http2"),
                 "public": {"random_id": None, "urls": managed["urls"]}}
     now = _time.time()
     if (not force

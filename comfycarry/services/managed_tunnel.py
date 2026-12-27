@@ -60,9 +60,11 @@ def ensure_connected():
     if values is None:
         raise PublicTunnelError("托管入口配置不完整", key="public_no_state")
     set_config(_KEY, values)
+    previous_protocol = get_config("cf_protocol", "auto")
+    set_config("cf_protocol", "http2")
     client = PublicTunnelClient()
     same = get_config("_managed_tunnel_instance_id", "") == values["PROVISIONING_INSTANCE_ID"]
-    if not same or not client._is_cloudflared_running():
+    if not same or previous_protocol != "http2" or not client._is_cloudflared_running():
         if not client._start_cloudflared(values["MANAGED_TUNNEL_TOKEN"]):
             raise PublicTunnelError("托管入口连接失败", key="public_start_failed")
         set_config("_managed_tunnel_instance_id", values["PROVISIONING_INSTANCE_ID"])
