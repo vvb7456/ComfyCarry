@@ -436,53 +436,28 @@
     "title": "Background tasks",
     "stop_task": "Stop task",
     "stop_failed": "Failed to stop task",
+    "open_panel": "Open in panel",
     "back_to_list": "Back to list",
     "loading_output": "Loading output…",
     "no_output": "(No output yet)",
-    "running_bg": "Running in background…",
+    "count_total": "{count} background tasks",
     "kind": {
       "shell": "Shell",
-      "generation": "Generate",
-      "interrogate": "Tagging",
-      "preprocess": "Preprocess",
+      "generate": "Generate",
       "download": "Download",
-      "plugin_queue": "Plugin",
-      "comfyui_ready": "Restart"
+      "service": "Service"
     },
     "count_one": {
       "shell": "1 shell",
-      "generation": "1 generation",
-      "interrogate": "1 tagging job",
-      "preprocess": "1 preprocess job",
+      "generate": "1 generation",
       "download": "1 download",
-      "plugin_queue": "1 plugin task",
-      "comfyui_ready": "1 restart"
+      "service": "1 service"
     },
     "count_other": {
       "shell": "{count} shells",
-      "generation": "{count} generations",
-      "interrogate": "{count} tagging jobs",
-      "preprocess": "{count} preprocess jobs",
+      "generate": "{count} generations",
       "download": "{count} downloads",
-      "plugin_queue": "{count} plugin tasks",
-      "comfyui_ready": "{count} restarts"
-    },
-    "field": {
-      "status": "Status",
-      "progress": "Progress",
-      "speed": "Speed",
-      "queue": "Queue",
-      "files": "Files",
-      "node": "Node"
-    },
-    "dl_status": {
-      "active": "Downloading",
-      "queued": "Queued",
-      "paused": "Paused",
-      "complete": "Done",
-      "cleared": "Done",
-      "failed": "Failed",
-      "cancelled": "Cancelled"
+      "service": "{count} services"
     },
     "status": {
       "done": "Completed",

@@ -402,6 +402,34 @@ export class RunManager {
 
     if (task.kind === "download" && typeof res === "object") {
       const rec = res as Record<string, unknown>;
+      if (Array.isArray(rec.items) && rec.items.length > 0) {
+        const items = rec.items.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"));
+        const priority = (status: string): number => {
+          if (status === "failed" || status === "error" || status === "missing") return 0;
+          if (status === "cancelled" || status === "removed") return 1;
+          return 2;
+        };
+        const ordered = items
+          .map((item, idx) => ({ item, idx, st: String(item.status || "unknown").toLowerCase() }))
+          .sort((a, b) => priority(a.st) - priority(b.st) || a.idx - b.idx);
+        const MAX_ITEMS = 20;
+        const lines: string[] = [];
+        for (const { item, st } of ordered.slice(0, MAX_ITEMS)) {
+          const name = String(item.filename || item.download_id || "unknown");
+          const err = typeof item.error === "string" && item.error.trim() ? item.error.trim() : "";
+          const saveDir = typeof item.save_dir === "string" && item.save_dir.trim() ? item.save_dir.trim() : "";
+          const localModelId = item.local_model_id;
+          const extras: string[] = [];
+          if (err) extras.push(`error=${truncateHeadTail(err, 180)}`);
+          if (localModelId !== undefined) extras.push(`local_model_id=${localModelId}`);
+          if (saveDir) extras.push(`save_dir=${saveDir}`);
+          lines.push(`- ${name}: ${st}${extras.length > 0 ? ` (${extras.join(", ")})` : ""}`);
+        }
+        if (ordered.length > MAX_ITEMS) {
+          lines.push(`... (+${ordered.length - MAX_ITEMS} more)`);
+        }
+        return lines.length > 0 ? truncateHeadTail(lines.join("\n"), 1600) : undefined;
+      }
       const meta = rec.meta && typeof rec.meta === "object" ? (rec.meta as Record<string, unknown>) : undefined;
       const parts: string[] = [];
       if (typeof rec.filename === "string" && rec.filename) parts.push(`file=${rec.filename}`);

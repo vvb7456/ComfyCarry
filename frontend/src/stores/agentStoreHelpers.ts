@@ -29,6 +29,46 @@ export function makeLocalId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+export function isEmptyAssistantMessage(msg: AgentMessage): boolean {
+  return (
+    msg.role === 'assistant'
+    && msg.kind !== 'task_finish'
+    && !msg.text
+    && !(msg.thinking && msg.thinking.trim())
+    && !(msg.images && msg.images.length > 0)
+    && !(msg.tool_calls && msg.tool_calls.length > 0)
+    && !msg.error
+    && !msg.aborted
+  )
+}
+
+/**
+ * 按服务端真实落盘时序插入上下文压缩分割行：
+ * - 新消息发起前触发自动压缩时，后端先落盘 compaction 再落盘本轮 user 消息，
+ *   此时前端列表末尾是尚未收到 entry_id 的乐观 user 消息，应插在该 user 消息之前；
+ * - 其余场景（重试前、工具调用间、回复后、手动压缩）追加在当前列表末尾。
+ */
+export function insertCompactionMessage(
+  list: AgentMessage[],
+  compactionMsg: AgentMessage,
+  activeAssistantMsgId?: string | null,
+): void {
+  let insertIdx = list.length
+  if (activeAssistantMsgId) {
+    const activeIdx = list.findIndex(m => m.id === activeAssistantMsgId)
+    if (activeIdx >= 0 && isEmptyAssistantMessage(list[activeIdx]!)) {
+      insertIdx = activeIdx
+    }
+  }
+  if (insertIdx > 0) {
+    const prev = list[insertIdx - 1]
+    if (prev && prev.role === 'user' && !prev.entry_id) {
+      insertIdx -= 1
+    }
+  }
+  list.splice(insertIdx, 0, compactionMsg)
+}
+
 export function toTimestampMs(v: unknown): number {
   if (typeof v === 'number' && Number.isFinite(v)) return v
   if (typeof v === 'string' && v.trim()) {

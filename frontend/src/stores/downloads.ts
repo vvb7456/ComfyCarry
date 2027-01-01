@@ -48,6 +48,8 @@ export interface DownloadTask {
   error: string
   created_at: number
   completed_at: number
+  is_visible?: boolean
+  retry?: number
   meta: {
     source?: string
     model_id?: string

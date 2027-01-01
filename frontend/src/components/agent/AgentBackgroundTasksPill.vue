@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useRouter, type RouteLocationRaw } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { autoUpdate, flip, offset, shift, useFloating } from '@floating-ui/vue'
 import MsIcon from '@/components/ui/MsIcon.vue'
@@ -22,6 +23,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
+const router = useRouter()
 const agentStore = useAgentStore()
 const { toast } = useToast({ scope: 'agent' })
 
@@ -119,15 +121,19 @@ usePopoverDismiss({
   onDismiss: () => panel.closePanel(),
 })
 
-const KIND_ORDER: AgentBackgroundTaskKind[] = [
-  'shell',
-  'generation',
-  'interrogate',
-  'preprocess',
-  'download',
-  'plugin_queue',
-  'comfyui_ready',
-]
+type TaskDisplayGroup = 'shell' | 'generate' | 'download' | 'service'
+
+function taskGroup(kind: AgentBackgroundTaskKind): TaskDisplayGroup {
+  switch (kind) {
+    case 'shell': return 'shell'
+    case 'download': return 'download'
+    case 'generation':
+    case 'interrogate':
+    case 'preprocess': return 'generate'
+    case 'plugin_queue':
+    case 'comfyui_ready': return 'service'
+  }
+}
 
 function kindIcon(kind: AgentBackgroundTaskKind): IconName {
   switch (kind) {
@@ -142,42 +148,36 @@ function kindIcon(kind: AgentBackgroundTaskKind): IconName {
 }
 
 function kindShortLabel(kind: AgentBackgroundTaskKind): string {
-  return t(`agent.tasks.kind.${kind}`)
+  return t(`agent.tasks.kind.${taskGroup(kind)}`)
 }
 
-function formatGroupSegment(kind: AgentBackgroundTaskKind, count: number): string {
-  return count === 1
-    ? t(`agent.tasks.count_one.${kind}`)
-    : t(`agent.tasks.count_other.${kind}`, { count })
+function taskTargetRoute(kind: AgentBackgroundTaskKind): RouteLocationRaw | null {
+  switch (kind) {
+    case 'download': return { path: '/models', query: { panel: 'downloads' } }
+    case 'generation':
+    case 'interrogate':
+    case 'preprocess': return { path: '/generate', query: { panel: 'queue' } }
+    case 'plugin_queue': return { path: '/comfyui', query: { tab: 'plugins' } }
+    case 'comfyui_ready': return { path: '/comfyui', query: { tab: 'run' } }
+    case 'shell': return null
+  }
 }
 
-const summarySegments = computed<string[]>(() => {
-  const counts = new Map<AgentBackgroundTaskKind, number>()
+const summaryLabel = computed<string>(() => {
   const list = agentStore.activeBackgroundTasks
-  if (list.length > 0) {
-    for (const t of list) {
-      counts.set(t.kind, (counts.get(t.kind) ?? 0) + 1)
-    }
-  } else if (panel.activeDetailTask.value) {
-    counts.set(panel.activeDetailTask.value.kind, 1)
+  const items = list.length > 0
+    ? list
+    : (panel.activeDetailTask.value ? [panel.activeDetailTask.value] : [])
+  if (items.length === 0) return ''
+  const groups = new Set(items.map(item => taskGroup(item.kind)))
+  if (groups.size === 1) {
+    const group = items[0] ? taskGroup(items[0].kind) : 'shell'
+    return items.length === 1
+      ? t(`agent.tasks.count_one.${group}`)
+      : t(`agent.tasks.count_other.${group}`, { count: items.length })
   }
-  const out: string[] = []
-  for (const k of KIND_ORDER) {
-    const n = counts.get(k) ?? 0
-    if (n > 0) out.push(formatGroupSegment(k, n))
-  }
-  return out
+  return t('agent.tasks.count_total', { count: items.length })
 })
-
-const summaryPrefix = computed(() =>
-  summarySegments.value.length > 1
-    ? `${summarySegments.value.slice(0, -1).join(' · ')} · `
-    : '',
-)
-
-const summaryTail = computed(() =>
-  summarySegments.value[summarySegments.value.length - 1] ?? '',
-)
 
 function taskTitle(task: AgentBackgroundTask): string {
   if (task.kind === 'shell' && task.command) return task.command.trim()
@@ -197,111 +197,6 @@ const detailShellTail = computed(() => {
   const live = panel.liveStatus.value
   if (!live || live.kind !== 'shell') return ''
   return tailLines(live.output_tail || '', 14)
-})
-
-function formatSpeedValue(raw: unknown): string {
-  if (typeof raw === 'string' && raw.trim()) return raw.trim()
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    if (raw >= 1024 * 1024) return `${(raw / (1024 * 1024)).toFixed(1)} MB/s`
-    if (raw >= 1024) return `${(raw / 1024).toFixed(0)} KB/s`
-    return `${Math.round(raw)} B/s`
-  }
-  return ''
-}
-
-interface BatchDownloadRow {
-  id: string
-  filename: string
-  status: string
-  tone: 'active' | 'done' | 'error' | 'muted'
-  progress: number
-  speed: string
-  error: string
-}
-
-const detailDownloadItems = computed<BatchDownloadRow[]>(() => {
-  const live = panel.liveStatus.value
-  if (!live || live.kind !== 'download') return []
-  const sourceObj = (live.live && typeof live.live === 'object' ? live.live : live.result) as Record<string, unknown> | undefined
-  if (!sourceObj || !Array.isArray(sourceObj.items) || sourceObj.items.length === 0) return []
-  return sourceObj.items
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
-    .map((entry, idx) => {
-      const rawStatus = String(entry.status || 'queued').toLowerCase()
-      const status = rawStatus === 'completed' ? 'complete' : rawStatus === 'error' ? 'failed' : rawStatus
-      const tone: BatchDownloadRow['tone'] =
-        status === 'complete' || status === 'cleared'
-          ? 'done'
-          : status === 'failed'
-            ? 'error'
-            : status === 'active'
-              ? 'active'
-              : 'muted'
-      const rawPct = typeof entry.progress === 'number' && Number.isFinite(entry.progress)
-        ? Math.min(100, Math.max(0, Math.round(entry.progress)))
-        : (tone === 'done' ? 100 : 0)
-      return {
-        id: String(entry.download_id || entry.id || idx),
-        filename: String(entry.filename || entry.download_id || `#${idx + 1}`),
-        status,
-        tone,
-        progress: rawPct,
-        speed: formatSpeedValue(entry.speed),
-        error: typeof entry.error === 'string' ? entry.error.trim() : '',
-      }
-    })
-})
-
-function downloadItemStatusText(item: BatchDownloadRow): string {
-  if (item.status === 'active') {
-    return item.speed ? `${item.progress}% · ${item.speed}` : `${item.progress}%`
-  }
-  const key = `agent.tasks.dl_status.${item.status}`
-  const translated = t(key)
-  return translated === key ? item.status : translated
-}
-
-const detailProgressRows = computed<Array<{ label: string; value: string }>>(() => {
-  const live = panel.liveStatus.value
-  if (!live || live.kind === 'shell') return []
-  const rows: Array<{ label: string; value: string }> = []
-  const extra = (live.live && typeof live.live === 'object' ? live.live : undefined) as Record<string, unknown> | undefined
-  const isBatchDownload = live.kind === 'download' && Boolean(extra?.batch || detailDownloadItems.value.length > 0)
-
-  if (!isBatchDownload && live.summary) {
-    rows.push({ label: t('agent.tasks.field.status'), value: live.summary })
-  }
-  if (extra) {
-    if (isBatchDownload) {
-      const total = typeof extra.total === 'number' ? extra.total : detailDownloadItems.value.length
-      const done = typeof extra.done_count === 'number'
-        ? extra.done_count
-        : detailDownloadItems.value.filter(i => i.tone === 'done').length
-      const pct = typeof extra.progress === 'number' ? Math.round(extra.progress) : undefined
-      rows.push({
-        label: t('agent.tasks.field.files'),
-        value: pct !== undefined ? `${done} / ${total} (${pct}%)` : `${done} / ${total}`,
-      })
-    } else if (typeof extra.progress === 'number') {
-      rows.push({ label: t('agent.tasks.field.progress'), value: `${Math.round(extra.progress)}%` })
-    } else if (extra.progress && typeof extra.progress === 'object') {
-      const p = extra.progress as Record<string, unknown>
-      if (typeof p.percent === 'number') {
-        rows.push({ label: t('agent.tasks.field.progress'), value: `${Math.round(p.percent)}%` })
-      }
-    }
-    const speedVal = formatSpeedValue(extra.speed)
-    if (speedVal) {
-      rows.push({ label: t('agent.tasks.field.speed'), value: speedVal })
-    }
-    if (!isBatchDownload && typeof extra.done_count === 'number' && typeof extra.total_count === 'number') {
-      rows.push({ label: t('agent.tasks.field.queue'), value: `${extra.done_count} / ${extra.total_count}` })
-    }
-    if (typeof extra.class_type === 'string' && extra.class_type) {
-      rows.push({ label: t('agent.tasks.field.node'), value: extra.class_type })
-    }
-  }
-  return rows
 })
 
 const endedBadge = computed<{ text: string; tone: 'ok' | 'danger' | 'muted' } | null>(() => {
@@ -330,6 +225,22 @@ watch(detailShellTail, async () => {
   if (el) el.scrollTop = el.scrollHeight
 })
 
+function onTaskRowActivate(task: AgentBackgroundTask) {
+  if (task.kind === 'shell') {
+    panel.selectTask(task)
+    return
+  }
+  onOpenPanelClick(task)
+}
+
+function onOpenPanelClick(task: AgentBackgroundTask, event?: Event) {
+  event?.stopPropagation()
+  const target = taskTargetRoute(task.kind)
+  if (!target) return
+  panel.closePanel()
+  void router.push(target)
+}
+
 async function onStopClick(taskId: string, event?: Event) {
   event?.stopPropagation()
   const res = await panel.stopTask(taskId)
@@ -355,8 +266,7 @@ async function onStopClick(taskId: string, event?: Event) {
           <span class="bg-radar__core" />
         </span>
         <span class="bg-tasks-pill__text">
-          <span v-if="summaryPrefix" class="bg-tasks-pill__prefix">{{ summaryPrefix }}</span>
-          <span class="bg-tasks-pill__tail">{{ summaryTail }}</span>
+          <span class="bg-tasks-pill__tail">{{ summaryLabel }}</span>
         </span>
       </button>
     </div>
@@ -382,11 +292,11 @@ async function onStopClick(taskId: string, event?: Event) {
             :class="{ 'is-stopping': panel.isStopping(task.id) }"
             role="menuitem"
             tabindex="0"
-            @click="panel.selectTask(task)"
-            @keydown.enter.prevent="panel.selectTask(task)"
-            @keydown.space.prevent="panel.selectTask(task)"
-            @keydown.delete.prevent="onStopClick(task.id)"
-            @keydown.backspace.prevent="onStopClick(task.id)"
+            @click="onTaskRowActivate(task)"
+            @keydown.enter.prevent="onTaskRowActivate(task)"
+            @keydown.space.prevent="onTaskRowActivate(task)"
+            @keydown.delete.prevent="task.kind === 'shell' && onStopClick(task.id)"
+            @keydown.backspace.prevent="task.kind === 'shell' && onStopClick(task.id)"
           >
             <MsIcon :name="kindIcon(task.kind)" size="xxs" class="bg-task-row__icon" />
             <span class="bg-task-row__kind">{{ kindShortLabel(task.kind) }}</span>
@@ -401,8 +311,9 @@ async function onStopClick(taskId: string, event?: Event) {
             <div class="bg-task-row__end">
               <span class="bg-task-row__elapsed">{{ taskElapsed(task) }}</span>
               <button
+                v-if="task.kind === 'shell'"
                 type="button"
-                class="bg-task-row__stop"
+                class="bg-task-row__action bg-task-row__stop"
                 tabindex="-1"
                 :disabled="panel.isStopping(task.id)"
                 :aria-busy="panel.isStopping(task.id)"
@@ -418,12 +329,25 @@ async function onStopClick(taskId: string, event?: Event) {
                   :class="{ 'is-spin': panel.isStopping(task.id) }"
                 />
               </button>
+              <button
+                v-else
+                type="button"
+                class="bg-task-row__action bg-task-row__link"
+                tabindex="-1"
+                :title="t('agent.tasks.open_panel')"
+                :aria-label="t('agent.tasks.open_panel')"
+                @pointerdown.prevent.stop
+                @pointerup.stop
+                @click.stop="onOpenPanelClick(task, $event)"
+              >
+                <MsIcon name="open_in_new" size="xxs" />
+              </button>
             </div>
           </div>
         </div>
 
-        <!-- In-place Detail View -->
-        <div v-else-if="detailTask" class="bg-task-detail">
+        <!-- In-place Detail View (Shell output only) -->
+        <div v-else-if="detailTask && detailTask.kind === 'shell'" class="bg-task-detail">
           <div class="bg-task-detail__hdr">
             <button
               ref="backBtnRef"
@@ -437,8 +361,7 @@ async function onStopClick(taskId: string, event?: Event) {
             </button>
 
             <span
-              class="bg-task-detail__title"
-              :class="{ 'is-mono': detailTask.kind === 'shell' }"
+              class="bg-task-detail__title is-mono"
               :title="taskTitle(detailTask)"
             >
               {{ taskTitle(detailTask) }}
@@ -469,48 +392,15 @@ async function onStopClick(taskId: string, event?: Event) {
                 size="xxs"
                 :class="{ 'is-spin': panel.isStopping(detailTask.id) || panel.detailStage.value === 'ending' }"
               />
-              <span>{{ t('common.btn.stop') }}</span>
             </button>
           </div>
 
           <div
-            v-if="detailTask.kind === 'shell'"
             ref="shellOutputRef"
             class="bg-task-detail__terminal"
             data-scrollable
           >
             <pre><code>{{ detailShellTail || (panel.detailLoading.value ? t('agent.tasks.loading_output') : t('agent.tasks.no_output')) }}</code></pre>
-          </div>
-
-          <div v-else class="bg-task-detail__info" data-scrollable>
-            <div v-if="detailProgressRows.length === 0 && detailDownloadItems.length === 0" class="bg-task-detail__empty">
-              {{ detailTask.summary || t('agent.tasks.running_bg') }}
-            </div>
-            <div
-              v-for="(item, idx) in detailProgressRows"
-              :key="idx"
-              class="bg-task-detail__kv"
-            >
-              <span class="bg-task-detail__k">{{ item.label }}</span>
-              <span class="bg-task-detail__v">{{ item.value }}</span>
-            </div>
-            <div v-if="detailDownloadItems.length > 0" class="bg-dl-items">
-              <div
-                v-for="item in detailDownloadItems"
-                :key="item.id"
-                class="bg-dl-item"
-              >
-                <div class="bg-dl-item__row">
-                  <span class="bg-dl-item__dot" :class="`is-${item.tone}`" aria-hidden="true" />
-                  <span class="bg-dl-item__name" :title="item.filename">{{ item.filename }}</span>
-                  <span class="bg-dl-item__meta" :class="`is-${item.tone}`">{{ downloadItemStatusText(item) }}</span>
-                </div>
-                <div v-if="item.tone === 'active' || (item.tone === 'muted' && item.progress > 0)" class="bg-dl-item__bar">
-                  <span class="bg-dl-item__fill" :style="{ width: `${item.progress}%` }" />
-                </div>
-                <div v-if="item.error" class="bg-dl-item__err">{{ item.error }}</div>
-              </div>
-            </div>
           </div>
         </div>
       </div>
@@ -626,11 +516,6 @@ async function onStopClick(taskId: string, event?: Event) {
   white-space: nowrap;
 }
 
-.bg-tasks-pill__prefix {
-  flex-shrink: 0;
-  color: var(--t3);
-}
-
 .bg-tasks-pill__tail {
   min-width: 0;
   overflow: hidden;
@@ -743,7 +628,7 @@ async function onStopClick(taskId: string, event?: Event) {
 }
 
 .bg-task-row__elapsed,
-.bg-task-row__stop {
+.bg-task-row__action {
   grid-area: 1 / 1;
 }
 
@@ -755,7 +640,7 @@ async function onStopClick(taskId: string, event?: Event) {
   white-space: nowrap;
 }
 
-.bg-task-row__stop {
+.bg-task-row__action {
   width: 22px;
   height: 22px;
   display: inline-flex;
@@ -763,12 +648,20 @@ async function onStopClick(taskId: string, event?: Event) {
   justify-content: center;
   border: 0;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--red) 14%, transparent);
-  color: var(--red);
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.12s ease, background 0.12s ease;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.bg-task-row__stop {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
+}
+
+.bg-task-row__link {
+  background: color-mix(in srgb, var(--ac) 12%, transparent);
+  color: var(--t2);
 }
 
 .bg-task-row:hover .bg-task-row__elapsed,
@@ -777,9 +670,9 @@ async function onStopClick(taskId: string, event?: Event) {
   opacity: 0;
 }
 
-.bg-task-row:hover .bg-task-row__stop,
-.bg-task-row:focus-within .bg-task-row__stop,
-.bg-task-row.is-stopping .bg-task-row__stop {
+.bg-task-row:hover .bg-task-row__action,
+.bg-task-row:focus-within .bg-task-row__action,
+.bg-task-row.is-stopping .bg-task-row__action {
   opacity: 1;
   pointer-events: auto;
 }
@@ -787,6 +680,11 @@ async function onStopClick(taskId: string, event?: Event) {
 .bg-task-row__stop:hover:not(:disabled) {
   background: var(--red);
   color: var(--t-inv);
+}
+
+.bg-task-row__link:hover {
+  background: color-mix(in srgb, var(--ac) 22%, transparent);
+  color: var(--t1);
 }
 
 .bg-task-row__stop:disabled {
@@ -804,12 +702,12 @@ async function onStopClick(taskId: string, event?: Event) {
     gap: 6px;
   }
   .bg-task-row__elapsed,
-  .bg-task-row__stop {
+  .bg-task-row__action {
     grid-area: auto;
     opacity: 1;
     pointer-events: auto;
   }
-  .bg-task-row__stop {
+  .bg-task-row__action {
     width: 34px;
     height: 34px;
   }
@@ -879,18 +777,15 @@ async function onStopClick(taskId: string, event?: Event) {
 
 .bg-task-detail__stop {
   flex-shrink: 0;
+  width: 24px;
   height: 24px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--red) 12%, transparent);
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--red) 14%, transparent);
   color: var(--red);
-  font: inherit;
-  font-size: var(--text-xs);
-  font-weight: 500;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
 }
@@ -947,136 +842,6 @@ async function onStopClick(taskId: string, event?: Event) {
   color: var(--t1);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.bg-task-detail__info {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 220px;
-  overflow-y: auto;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--bd) 65%, transparent);
-  background: var(--bg-in);
-  padding: 8px 10px;
-  font-size: 12px;
-}
-
-.bg-task-detail__empty {
-  color: var(--t2);
-  line-height: 1.5;
-}
-
-.bg-task-detail__kv {
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
-  gap: 8px;
-  align-items: baseline;
-}
-
-.bg-task-detail__k {
-  color: var(--t3);
-  font-size: var(--text-xs);
-}
-
-.bg-task-detail__v {
-  color: var(--t1);
-  word-break: break-word;
-  line-height: 1.45;
-}
-
-.bg-dl-items {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 2px;
-  padding-top: 6px;
-  border-top: 1px solid color-mix(in srgb, var(--bd) 55%, transparent);
-}
-
-.bg-dl-item {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.bg-dl-item__row {
-  display: grid;
-  grid-template-columns: 6px minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 7px;
-}
-
-.bg-dl-item__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--t3);
-}
-
-.bg-dl-item__dot.is-active {
-  background: var(--ac2, var(--ac));
-}
-
-.bg-dl-item__dot.is-done {
-  background: var(--green);
-}
-
-.bg-dl-item__dot.is-error {
-  background: var(--red);
-}
-
-.bg-dl-item__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--t1);
-  font-size: 12px;
-}
-
-.bg-dl-item__meta {
-  font-family: var(--font-tabular);
-  font-variant-numeric: tabular-nums;
-  font-size: 11px;
-  color: var(--t3);
-  white-space: nowrap;
-}
-
-.bg-dl-item__meta.is-active {
-  color: var(--t2);
-}
-
-.bg-dl-item__meta.is-done {
-  color: var(--green);
-}
-
-.bg-dl-item__meta.is-error {
-  color: var(--red);
-}
-
-.bg-dl-item__bar {
-  height: 2px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--bd) 65%, transparent);
-  overflow: hidden;
-  margin-left: 13px;
-}
-
-.bg-dl-item__fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--ac2, var(--ac));
-  transition: width 0.25s ease;
-}
-
-.bg-dl-item__err {
-  margin-left: 13px;
-  color: var(--red);
-  font-size: 11px;
-  line-height: 1.35;
-  word-break: break-word;
 }
 
 @media (prefers-reduced-motion: reduce) {

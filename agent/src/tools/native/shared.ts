@@ -37,6 +37,7 @@ export async function runAndTrackAsyncJob(
   maxOutputChars: number,
   handlers: {
     buildExtra: (tracked: TrackAsyncJobResult) => Record<string, unknown>;
+    formatSummary?: (tracked: TrackAsyncJobResult) => string;
     isSuccess?: (tracked: TrackAsyncJobResult) => boolean;
   }
 ): Promise<ToolTextResult> {
@@ -47,16 +48,17 @@ export async function runAndTrackAsyncJob(
   const ok = handlers.isSuccess
     ? handlers.isSuccess(tracked)
     : tracked.background || (tracked.status !== "error" && tracked.status !== "cancelled");
+  const summary = handlers.formatSummary ? handlers.formatSummary(tracked) : tracked.summary;
   const payload: Record<string, unknown> = {
     ...handlers.buildExtra(tracked),
     background: tracked.background,
     ...(tracked.task_id ? { task_id: tracked.task_id } : {}),
     status: tracked.status,
-    summary: tracked.summary,
+    summary,
   };
   return ok
     ? toolOk({ ok: true, ...payload }, maxOutputChars)
-    : toolError({ error: tracked.summary, extra: payload }, maxOutputChars);
+    : toolError({ error: summary, extra: payload }, maxOutputChars);
 }
 
 export function wrapSafeExecute(tool: ToolDefinition, maxOutputChars: number): ToolDefinition {

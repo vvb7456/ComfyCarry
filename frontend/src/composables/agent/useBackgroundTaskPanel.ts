@@ -4,7 +4,6 @@ import type { AgentBackgroundTask, AgentLiveTaskStatus } from '@/types/agent'
 const STOP_TIMEOUT_MS = 10_000
 const ENDING_SETTLE_TIMEOUT_MS = 5_000
 const SHELL_POLL_MS = 1_000
-const JOB_POLL_MS = 1_500
 const MAX_LIVE_CACHE = 32
 
 // eslint-disable-next-line no-control-regex
@@ -225,15 +224,14 @@ export function useBackgroundTaskPanel(options: UseBackgroundTaskPanelOptions) {
       syncTicker()
       return
     }
-    const kind = liveStatus.value?.kind ?? activeDetailTask.value?.kind ?? 'shell'
-    const delay = kind === 'shell' ? SHELL_POLL_MS : JOB_POLL_MS
     clearPoll()
     pollTimer = setTimeout(() => {
       void pollDetailOnce(taskId, token, false)
-    }, delay)
+    }, SHELL_POLL_MS)
   }
 
   function selectTask(task: AgentBackgroundTask) {
+    if (task.kind !== 'shell') return
     clearPoll()
     clearEndingTimer()
     pollAttempt += 1

@@ -770,7 +770,7 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
     name: "download_tasks",
     label: "查询与控制下载任务",
     description:
-      "Query or control downloads: snapshot, check (searches subdirs with model_type+filename), pause/resume/cancel, retry (failed tasks only; returns a new download_id), or clear (completed/failed/cancelled). pause/resume/cancel/retry support batch download_ids.",
+      "Query or control downloads: snapshot, check (searches subdirs with model_type+filename), pause/resume/cancel, retry (failed tasks only; reuses download_id and increments retry count), or clear (completed/failed/cancelled). pause/resume/cancel/retry support batch download_ids.",
     parameters: Type.Object({
       action: Type.Optional(
         Type.Union([
@@ -1174,6 +1174,7 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
         }
         const alreadyComplete: Array<{ index: number; filename: string; status: string; data: Record<string, unknown> }> = [];
         const submitted: Array<{ index: number; download_id: string; filename: string; data: Record<string, unknown> }> = [];
+        const deduplicated: Array<{ index: number; download_id: string; filename: string; status: "deduplicated" }> = [];
         const seenDownloadIds = new Set<string>();
         const needsClassification: Array<{ index: number; label: string; detail: unknown }> = [];
         const failed: Array<{
@@ -1204,6 +1205,13 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
                 filename: res.label,
                 data: res.data,
               });
+            } else {
+              deduplicated.push({
+                index: i,
+                download_id: res.download_id,
+                filename: res.label,
+                status: "deduplicated",
+              });
             }
           } else if (res.outcome === "needs_classification") {
             needsClassification.push({ index: i, label: res.label, detail: res.detail });
@@ -1229,6 +1237,7 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
         const batchExtras: Record<string, unknown> = {
           total,
           submitted: submitted.length,
+          ...(deduplicated.length > 0 ? { deduplicated } : {}),
           ...(alreadyComplete.length > 0
             ? {
                 already_complete: alreadyComplete.map((a) => ({
@@ -1304,6 +1313,20 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
           filename: s.filename,
         }));
 
+        const unqueuedParts: string[] = [];
+        if (needsClassification.length > 0) {
+          unqueuedParts.push(`${needsClassification.length} need directory classification`);
+        }
+        if (failed.length > 0) {
+          unqueuedParts.push(`${failed.length} failed to submit`);
+        }
+        const unqueuedHint =
+          needsClassification.length > 0 && failed.length === 0
+            ? "Some items were not queued and require directory classification. Handle needs_classification[] now (re-submit with dir_keys based on detail.dir_options or ask the user) before waiting for the background task notification."
+            : unqueuedParts.length > 0
+              ? "Some items were not queued (see needs_classification[] / failed[]). Address or report them to the user now before waiting for the background task notification."
+              : undefined;
+
         if (taskCtx && trackedIds.length > 0) {
           const isMulti = trackedIds.length > 1;
           const intentLabel = params.intent?.trim();
@@ -1323,6 +1346,10 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
             },
             maxOutputChars,
             {
+              formatSummary: (tracked) =>
+                unqueuedParts.length > 0
+                  ? `${tracked.summary} (not queued: ${unqueuedParts.join(", ")})`
+                  : tracked.summary,
               buildExtra: (tracked) => {
                 const trackedObj =
                   !tracked.background && tracked.result && typeof tracked.result === "object"
@@ -1331,6 +1358,7 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
                 return {
                   ...batchExtras,
                   tasks: batchTasksSummary,
+                  ...(unqueuedHint ? { hint: unqueuedHint } : {}),
                   ...(trackedObj ? { data: trackedObj } : {}),
                 };
               },
@@ -1338,7 +1366,15 @@ export function createModelDownloadNativeTools(ctx: NativeToolContext): ToolDefi
           );
         }
 
-        return toolOk({ ok: true, ...batchExtras, tasks: batchTasksSummary }, maxOutputChars);
+        return toolOk(
+          {
+            ok: true,
+            ...batchExtras,
+            tasks: batchTasksSummary,
+            ...(unqueuedHint ? { hint: unqueuedHint } : {}),
+          },
+          maxOutputChars
+        );
       }
 
       const single = await submitSingleDownloadItem(params, signal);

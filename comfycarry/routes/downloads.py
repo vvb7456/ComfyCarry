@@ -75,6 +75,8 @@ def _persist_task(task) -> None:
             progress=task.progress,
             error=task.error,
             meta=meta,
+            is_visible=task.is_visible,
+            retry=task.retry,
             completed_at=task.completed_at if task.completed_at else None,
         )
     except Exception as e:
@@ -227,10 +229,30 @@ def api_downloads_submit():
     return jsonify(resp), 201 if task.status == DownloadStatus.ACTIVE else 200
 
 
+def _resolve_tasks_by_ids(engine, ids: list[str]) -> list[dict]:
+    """按 download_id 确定性查询：内存活跃态优先，缺失则回落数据库真实终态（含已隐藏项）。"""
+    found: dict[str, dict] = {}
+    missing_in_mem: list[str] = []
+    for did in ids:
+        task = engine.get_task(did)
+        if task is not None:
+            found[did] = task.to_dict()
+        else:
+            missing_in_mem.append(did)
+    if missing_in_mem:
+        from ..services import download_store as store
+        found.update(store.get_tasks_by_ids(missing_in_mem))
+    return [found[did] for did in ids if did in found]
+
+
 @bp.route("/api/downloads", methods=["GET"])
 def api_downloads_list():
     _wire_events()
     engine = get_engine()
+    raw_ids = (request.args.get("ids") or "").strip()
+    if raw_ids:
+        ids = list(dict.fromkeys(part.strip() for part in raw_ids.split(",") if part.strip()))
+        return jsonify({"tasks": _resolve_tasks_by_ids(engine, ids)})
     tasks = engine.list_tasks()
     return jsonify({"tasks": tasks})
 
@@ -238,10 +260,19 @@ def api_downloads_list():
 @bp.route("/api/downloads/<download_id>", methods=["GET"])
 def api_downloads_get(download_id: str):
     engine = get_engine()
-    task = engine.get_task(download_id)
-    if not task:
+    tasks = _resolve_tasks_by_ids(engine, [download_id])
+    if not tasks:
         return _err("dl_task_not_found", 404)
-    return jsonify(task.to_dict())
+    return jsonify(tasks[0])
+
+
+def _resolve_live_status_label(engine, download_id: str) -> str | None:
+    label = engine.get_live_status_label(download_id)
+    if label is not None:
+        return label
+    from ..services import download_store as store
+    row = store.get_task(download_id)
+    return row["status"] if row else None
 
 
 @bp.route("/api/downloads/<download_id>/cancel", methods=["POST"])
@@ -249,7 +280,7 @@ def api_downloads_cancel(download_id: str):
     engine = get_engine()
     ok = engine.cancel(download_id)
     if not ok:
-        status_label = engine.get_live_status_label(download_id)
+        status_label = _resolve_live_status_label(engine, download_id)
         if status_label is None:
             return _err("dl_task_not_found", 404)
         return _err("dl_cannot_cancel", 409, status=status_label)
@@ -261,7 +292,7 @@ def api_downloads_pause(download_id: str):
     engine = get_engine()
     ok = engine.pause(download_id)
     if not ok:
-        status_label = engine.get_live_status_label(download_id)
+        status_label = _resolve_live_status_label(engine, download_id)
         if status_label is None:
             return _err("dl_task_not_found", 404)
         return _err("dl_cannot_pause", 409, status=status_label)
@@ -273,7 +304,7 @@ def api_downloads_resume(download_id: str):
     engine = get_engine()
     ok = engine.resume(download_id)
     if not ok:
-        status_label = engine.get_live_status_label(download_id)
+        status_label = _resolve_live_status_label(engine, download_id)
         if status_label is None:
             return _err("dl_task_not_found", 404)
         return _err("dl_cannot_resume", 409, status=status_label)
@@ -285,7 +316,33 @@ def api_downloads_retry(download_id: str):
     engine = get_engine()
     old_task = engine.get_task(download_id)
     if not old_task:
-        return _err("dl_task_not_found", 404)
+        from ..services import download_store as store
+        from ..services.download_engine import DownloadTask
+        row = store.get_task(download_id)
+        if not row:
+            return _err("dl_task_not_found", 404)
+        if row["status"] != DownloadStatus.FAILED.value:
+            return _err("dl_no_retry_needed", 409, status=row["status"])
+        meta = row.get("meta") or {}
+        old_task = engine.attach_task(
+            DownloadTask(
+                download_id=row["task_id"],
+                url=row["url"],
+                save_dir=row["save_dir"],
+                filename=row["filename"],
+                status=DownloadStatus(row["status"]),
+                total_bytes=row["total_bytes"],
+                completed_bytes=row["completed_bytes"],
+                progress=row["progress"],
+                error=row["error"],
+                created_at=row["created_at"],
+                completed_at=row["completed_at"] or 0.0,
+                meta=meta,
+                is_visible=bool(row.get("is_visible", True)),
+                retry=int(row.get("retry", 0)),
+                on_complete=register_task_file if meta.get("source") in ("civitai", "whitelist") else None,
+            )
+        )
     if old_task.status != DownloadStatus.FAILED:
         return _err("dl_no_retry_needed", 409, status=old_task.status.value)
 
@@ -305,34 +362,29 @@ def api_downloads_retry(download_id: str):
             sep = "&" if "?" in url and url.split("?")[1] else "?"
             url += f"{sep}token={api_key}"
 
-    engine.clear_task(download_id)
-    try:
-        from ..services import download_store as store
-        store.delete_task(download_id)
-    except Exception:
-        pass
-
     _wire_events()
-    new_task = engine.submit(
-        url=url,
-        save_dir=old_task.save_dir,
-        filename=old_task.filename,
-        meta=old_task.meta,
-        on_complete=old_task.on_complete,
-    )
+    retried = engine.retry(download_id, url=url)
+    if retried is None:
+        status_label = _resolve_live_status_label(engine, download_id)
+        if status_label is None:
+            return _err("dl_task_not_found", 404)
+        return _err("dl_no_retry_needed", 409, status=status_label)
 
-    _publish_task(new_task)
+    # 若命中同路径活跃任务去重，旧失败任务已被隐藏，同步落盘 is_visible=False 保留其真实失败记录
+    if retried.download_id != download_id:
+        _persist_task(old_task)
+    _publish_task(retried)
 
-    if new_task.status == DownloadStatus.FAILED:
+    if retried.status == DownloadStatus.FAILED:
         return jsonify({
-            **new_task.to_dict(),
+            **retried.to_dict(),
             "error_key": "models.err.dl_retry_failed",
             # aria2 原文进 {detail} —— 之前只回通用文案, 用户看不到真实原因
-            "error_params": {"detail": new_task.error or ""},
+            "error_params": {"detail": retried.error or ""},
         }), 502
 
-    status = 201 if new_task.status == DownloadStatus.ACTIVE else 200
-    return jsonify({**new_task.to_dict(), "message_key": "models.msg.dl_resubmitted"}), status
+    status = 201 if retried.status == DownloadStatus.ACTIVE else 200
+    return jsonify({**retried.to_dict(), "message_key": "models.msg.dl_resubmitted"}), status
 
 
 @bp.route("/api/downloads/clear", methods=["POST"])
@@ -341,9 +393,10 @@ def api_downloads_clear():
     count = engine.clear_completed()
     try:
         from ..services import download_store as store
-        store.clear_terminal_tasks(max_age_seconds=0)
+        hidden = store.hide_terminal_tasks()
+        count = max(count, hidden)
     except Exception as e:
-        logger.debug(f"[downloads] DB clear failed: {e}")
+        logger.debug(f"[downloads] DB hide failed: {e}")
     return jsonify({"ok": True, "cleared": count})
 
 

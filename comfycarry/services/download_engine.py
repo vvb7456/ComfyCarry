@@ -61,6 +61,8 @@ class DownloadTask:
     created_at: float = field(default_factory=time.time)
     completed_at: float = 0.0
     meta: dict = field(default_factory=dict)
+    is_visible: bool = True
+    retry: int = 0
     # 在完成工作线程中调用, 签名: callback(task)
     on_complete: Callable | None = field(default=None, repr=False)
     # 下载文件已完成、业务登记尚未提交时锁定用户状态操作。
@@ -257,6 +259,29 @@ class DownloadEngine:
             raise RuntimeError(f"aria2 RPC error: {data['error']}")
         return data.get("result", {})
 
+    def _ensure_aria2_running(self):
+        if self._aria2_proc is None or self._aria2_proc.poll() is not None:
+            with self._lifecycle_lock:
+                if self._aria2_proc is None or self._aria2_proc.poll() is not None:
+                    self._start_aria2_daemon()
+
+    def _build_aria2_options(
+        self, save_dir: str, filename: str, headers: dict | None = None,
+    ) -> dict:
+        options = {
+            "dir": save_dir,
+            "out": filename,
+            "max-connection-per-server": str(_ARIA2_CONNECTIONS),
+            "split": str(_ARIA2_SPLIT),
+            "min-split-size": "4M",
+            "file-allocation": "none",
+            "auto-file-renaming": "false",
+            "allow-overwrite": "false",
+        }
+        if headers:
+            options["header"] = [f"{k}: {v}" for k, v in headers.items()]
+        return options
+
     def submit(
         self,
         url: str,
@@ -287,11 +312,7 @@ class DownloadEngine:
         download_id = f"dl-{uuid.uuid4().hex[:12]}"
 
         os.makedirs(save_dir, exist_ok=True)
-
-        if self._aria2_proc is None or self._aria2_proc.poll() is not None:
-            with self._lifecycle_lock:
-                if self._aria2_proc is None or self._aria2_proc.poll() is not None:
-                    self._start_aria2_daemon()
+        self._ensure_aria2_running()
 
         with self._lock:
             # 去重：同 filename+save_dir 的活跃/排队/暂停任务
@@ -344,20 +365,7 @@ class DownloadEngine:
                     except OSError:
                         pass
 
-                # aria2c addUri 参数
-                options = {
-                    "dir": save_dir,
-                    "out": filename,
-                    "max-connection-per-server": str(_ARIA2_CONNECTIONS),
-                    "split": str(_ARIA2_SPLIT),
-                    "min-split-size": "4M",
-                    "file-allocation": "none",
-                    "auto-file-renaming": "false",
-                    "allow-overwrite": "false",
-                }
-                if headers:
-                    header_list = [f"{k}: {v}" for k, v in headers.items()]
-                    options["header"] = header_list
+                options = self._build_aria2_options(save_dir, filename, headers)
 
                 task = DownloadTask(
                     download_id=download_id,
@@ -375,6 +383,7 @@ class DownloadEngine:
                 except Exception as e:
                     task.status = DownloadStatus.FAILED
                     task.error = str(e)
+                    task.completed_at = time.time()
                     logger.error(f"[download_engine] 提交下载失败: {e}")
 
                 self._tasks[download_id] = task
@@ -392,6 +401,102 @@ class DownloadEngine:
                 f"{filename} → {save_dir}"
             )
         return return_task
+
+    def retry(
+        self,
+        download_id: str,
+        *,
+        url: str | None = None,
+        headers: dict | None = None,
+    ) -> DownloadTask | None:
+        """原地重试失败任务：复用原 download_id 并递增 retry 计数。"""
+        self._ensure_aria2_running()
+
+        fire_existed = False
+        with self._lock:
+            task = self._tasks.get(download_id)
+            if not task or task.status != DownloadStatus.FAILED:
+                return None
+
+            # 去重：若同路径已有其他活跃/排队/暂停任务，隐藏并移出当前旧失败任务，直接复用活跃任务
+            for existing in self._tasks.values():
+                if (existing.download_id != download_id
+                        and existing.filename == task.filename
+                        and existing.save_dir == task.save_dir
+                        and existing.status in (
+                            DownloadStatus.ACTIVE,
+                            DownloadStatus.QUEUED,
+                            DownloadStatus.PAUSED,
+                        )):
+                    task.is_visible = False
+                    self._tasks.pop(download_id, None)
+                    self._completion_futures.pop(download_id, None)
+                    logger.info(
+                        f"[download_engine] 重试 {download_id} 跳过重复下载: "
+                        f"{task.filename} (隐藏旧失败任务，复用活跃任务 {existing.download_id})"
+                    )
+                    return existing
+
+            os.makedirs(task.save_dir, exist_ok=True)
+            target_url = url if url is not None else task.url
+            dest = os.path.join(task.save_dir, task.filename)
+            aria2_ctrl = dest + ".aria2"
+
+            task.url = target_url
+            task.retry += 1
+            task.is_visible = True
+            task.gid = ""
+            task.error = ""
+            task.speed = 0
+            task.progress = 0.0
+            task.completed_bytes = 0
+            task.total_bytes = 0
+            task.completed_at = 0.0
+            task.meta.pop("existed", None)
+
+            if (os.path.isfile(dest)
+                    and os.path.getsize(dest) > 0
+                    and not os.path.isfile(aria2_ctrl)):
+                task.meta["existed"] = True
+                # 完成回调执行完毕前保持 ACTIVE + completion_in_progress，避免外部轮询提前观测到 COMPLETE
+                task.status = DownloadStatus.ACTIVE
+                task.progress = 100.0
+                task.total_bytes = os.path.getsize(dest)
+                task.completed_bytes = task.total_bytes
+                task.completion_in_progress = True
+                fire_existed = True
+            else:
+                if os.path.isfile(dest) and os.path.getsize(dest) == 0:
+                    try:
+                        os.remove(dest)
+                    except OSError:
+                        pass
+
+                options = self._build_aria2_options(task.save_dir, task.filename, headers)
+                try:
+                    gid = self._rpc_call("aria2.addUri", [[target_url], options])
+                    task.gid = gid
+                    task.status = DownloadStatus.ACTIVE
+                except Exception as e:
+                    task.status = DownloadStatus.FAILED
+                    task.error = str(e)
+                    task.completed_at = time.time()
+                    logger.error(f"[download_engine] 重试下载失败 {download_id}: {e}")
+
+        if fire_existed:
+            try:
+                self._fire_on_complete(task)
+            finally:
+                with self._lock:
+                    if task.status != DownloadStatus.FAILED:
+                        task.status = DownloadStatus.COMPLETE
+                        task.completed_at = time.time()
+                    task.completion_in_progress = False
+        logger.info(
+            f"[download_engine] 重试下载 {download_id} (retry={task.retry}): "
+            f"{task.filename} → {task.save_dir}"
+        )
+        return task
 
     def cancel(self, download_id: str) -> bool:
         """取消下载任务 (支持 active / queued / paused 状态)"""
@@ -539,7 +644,15 @@ class DownloadEngine:
 
     def list_tasks(self) -> list[dict]:
         with self._lock:
-            return [t.to_dict() for t in self._tasks.values()]
+            return [t.to_dict() for t in self._tasks.values() if t.is_visible]
+
+    def attach_task(self, task: DownloadTask) -> DownloadTask:
+        with self._lock:
+            existing = self._tasks.get(task.download_id)
+            if existing is not None:
+                return existing
+            self._tasks[task.download_id] = task
+            return task
 
     def hydrate_from_db(self) -> int:
         from . import download_store
@@ -555,6 +668,8 @@ class DownloadEngine:
                     total_bytes=row["total_bytes"], completed_bytes=row["completed_bytes"],
                     progress=row["progress"], error=row["error"], created_at=row["created_at"],
                     completed_at=row["completed_at"] or 0, meta=meta,
+                    is_visible=bool(row.get("is_visible", True)),
+                    retry=int(row.get("retry", 0)),
                     on_complete=register_task_file if meta.get("source") in ("civitai", "whitelist") else None,
                 )
                 self._tasks[task.download_id] = task
@@ -639,7 +754,7 @@ class DownloadEngine:
         ]
 
     def clear_completed(self):
-        """清除已完成/失败/已取消的任务"""
+        """从内存活跃队列移除已结束任务（数据库记录由调用方软隐藏保留）。"""
         with self._lock:
             to_remove = [
                 did for did, t in self._tasks.items()
@@ -650,6 +765,7 @@ class DownloadEngine:
                 )
             ]
             for did in to_remove:
+                self._tasks[did].is_visible = False
                 del self._tasks[did]
                 self._completion_futures.pop(did, None)
         return len(to_remove)

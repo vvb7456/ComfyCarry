@@ -63,6 +63,8 @@ def create_schema(conn):
             progress        REAL NOT NULL DEFAULT 0,
             error           TEXT NOT NULL DEFAULT '',
             meta_json       TEXT NOT NULL DEFAULT '{}',
+            is_visible      INTEGER NOT NULL DEFAULT 1,
+            retry           INTEGER NOT NULL DEFAULT 0,
             created_at      REAL NOT NULL,
             updated_at      REAL NOT NULL,
             completed_at    REAL

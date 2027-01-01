@@ -68,6 +68,8 @@ import {
 } from '@/types/agent'
 import {
   extractTreeInfo,
+  insertCompactionMessage,
+  isEmptyAssistantMessage,
   makeLocalId,
   normalizeAgentMessages,
   normalizeContextUsage,
@@ -892,19 +894,6 @@ export const useAgentStore = defineStore('agent', () => {
     return msg
   }
 
-  function isEmptyAssistantMessage(msg: AgentMessage): boolean {
-    return (
-      msg.role === 'assistant'
-      && msg.kind !== 'task_finish'
-      && !msg.text
-      && !(msg.thinking && msg.thinking.trim())
-      && !(msg.images && msg.images.length > 0)
-      && !(msg.tool_calls && msg.tool_calls.length > 0)
-      && !msg.error
-      && !msg.aborted
-    )
-  }
-
   function clearStaleStreamingFlags(sessionId: string) {
     const list = messagesBySession.value[sessionId]
     if (!list) return
@@ -1516,6 +1505,10 @@ export const useAgentStore = defineStore('agent', () => {
           msg = candidate
           break
         }
+      }
+      // 模型尚未吐出任何内容就被用户中止时，按需补一条带 aborted 标记的记录，保持“已中断 / 重试”反馈。
+      if (!msg) {
+        msg = ensureStreamingAssistantMessage(sessionId)
       }
     }
     if (msg) {
@@ -2244,7 +2237,6 @@ export const useAgentStore = defineStore('agent', () => {
         runErrorNotifiedBySession.delete(sessionId)
         markSessionRunning(sessionId, true)
         lastError.value = ''
-        ensureStreamingAssistantMessage(sessionId)
         break
       }
 
@@ -2610,15 +2602,28 @@ export const useAgentStore = defineStore('agent', () => {
               ? Math.round(data.tokens_before)
               : undefined
           const list = getSessionMessages(sessionId)
-          list.push({
-            id: makeLocalId('cmp'),
-            role: 'system',
-            kind: 'compaction',
-            text: summary,
-            ...(tokensBefore !== undefined ? { tokens_before: tokensBefore } : {}),
-            timestamp: Date.now(),
-            streaming: false,
-          })
+          const activeId = activeAssistantMsgIdBySession.value[sessionId]
+          const activeMsg = activeId ? list.find(m => m.id === activeId) : undefined
+          insertCompactionMessage(
+            list,
+            {
+              id: makeLocalId('cmp'),
+              role: 'system',
+              kind: 'compaction',
+              text: summary,
+              ...(tokensBefore !== undefined ? { tokens_before: tokensBefore } : {}),
+              timestamp: Date.now(),
+              streaming: false,
+            },
+            activeId,
+          )
+          // 压缩发生在已有非空助手消息之后（如工具调用间或回复后压缩），结束旧气泡复用，确保后续输出落在分割线下方。
+          if (activeMsg && !isEmptyAssistantMessage(activeMsg)) {
+            activeMsg.streaming = false
+            closeThinkingOnMessage(activeMsg)
+            setActiveAssistantMsgId(sessionId, null)
+            pendingTurnSplitBySession.delete(sessionId)
+          }
         }
         if (data.reason === 'manual') {
           if (errMsg && !data.aborted) {

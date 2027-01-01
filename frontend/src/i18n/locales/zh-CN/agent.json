@@ -436,53 +436,28 @@
     "title": "后台任务",
     "stop_task": "停止任务",
     "stop_failed": "停止后台任务失败",
+    "open_panel": "前往查看",
     "back_to_list": "返回列表",
     "loading_output": "正在获取输出…",
     "no_output": "（暂无输出）",
-    "running_bg": "正在后台运行中…",
+    "count_total": "{count} 个后台任务",
     "kind": {
       "shell": "终端",
-      "generation": "生图",
-      "interrogate": "反推",
-      "preprocess": "预处理",
+      "generate": "生成",
       "download": "下载",
-      "plugin_queue": "插件",
-      "comfyui_ready": "重启"
+      "service": "服务"
     },
     "count_one": {
       "shell": "1 个终端",
-      "generation": "1 个生图",
-      "interrogate": "1 个反推",
-      "preprocess": "1 个预处理",
+      "generate": "1 个生成",
       "download": "1 个下载",
-      "plugin_queue": "1 个插件",
-      "comfyui_ready": "1 个重启"
+      "service": "1 个服务"
     },
     "count_other": {
       "shell": "{count} 个终端",
-      "generation": "{count} 个生图",
-      "interrogate": "{count} 个反推",
-      "preprocess": "{count} 个预处理",
+      "generate": "{count} 个生成",
       "download": "{count} 个下载",
-      "plugin_queue": "{count} 个插件",
-      "comfyui_ready": "{count} 个重启"
-    },
-    "field": {
-      "status": "状态",
-      "progress": "进度",
-      "speed": "速度",
-      "queue": "队列",
-      "files": "文件",
-      "node": "当前节点"
-    },
-    "dl_status": {
-      "active": "下载中",
-      "queued": "排队中",
-      "paused": "已暂停",
-      "complete": "已完成",
-      "cleared": "已完成",
-      "failed": "失败",
-      "cancelled": "已取消"
+      "service": "{count} 个服务"
     },
     "status": {
       "done": "已完成",
