@@ -487,7 +487,7 @@ export function isTakeoverTool(toolName: string): boolean {
 
 export function describeToolAction(toolName: string, args: Record<string, unknown>): string {
   const intent = typeof args.intent === "string" ? args.intent.trim() : "";
-  if (intent && toolName !== "bash") {
+  if (intent && toolName !== "bash" && !requiresConfirmation(toolName, args)) {
     return intent;
   }
   const custom = getToolSpec(toolName)?.describeAction;

@@ -98,8 +98,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true'
     concurrency:
-      group: docker-${{ github.ref }}-${{ matrix.arch }}
-      cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+      group: docker-${{ needs.prepare.outputs.channel }}-${{ github.ref }}-${{ matrix.arch }}
+      cancel-in-progress: ${{ needs.prepare.outputs.channel == 'dev' }}
     strategy:
       matrix:
         include:

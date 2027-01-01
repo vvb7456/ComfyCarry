@@ -1095,6 +1095,7 @@ onBeforeUnmount(() => {
 
               <div v-if="!isUnconfigured" ref="chatDockRef" class="agent-chat-dock">
                 <AgentBackgroundTasksPill
+                  :mobile="shellMobile"
                   @auto-closed="activeDockMode === 'composer' && inputBarRef?.focusInput()"
                 />
                 <AgentConfirmDock v-if="activeDockMode === 'confirm'" ref="confirmDockRef" :mobile="shellMobile" />

@@ -1003,6 +1003,21 @@ export function projectTimeline(input: TimelineProjectionInput): TimelineProject
       }
     }
 
+    // 位于回合末尾的压缩分割线（如手动压缩或下一轮开始前的自动压缩）应落在本轮
+    // diff 汇总与复制/时间戳操作栏之后，避免把上一轮回复与其底栏隔断。
+    type CompactionStreamItem = Extract<TurnStreamItem, { kind: 'compaction' }>
+    let trailingCompactions: CompactionStreamItem[] = []
+    if (liveTailThoughts.length === 0 && prefixItems.length > 0) {
+      let lastNonCompaction = prefixItems.length - 1
+      while (lastNonCompaction >= 0 && prefixItems[lastNonCompaction]!.kind === 'compaction') {
+        lastNonCompaction -= 1
+      }
+      if (lastNonCompaction < prefixItems.length - 1) {
+        trailingCompactions = prefixItems.slice(lastNonCompaction + 1) as CompactionStreamItem[]
+        prefixItems = prefixItems.slice(0, lastNonCompaction + 1)
+      }
+    }
+
     for (const item of prefixItems) {
       if (item.kind === 'thought' || item.kind === 'tool' || item.kind === 'finish') {
         activityBuffer.push(item)
@@ -1162,6 +1177,19 @@ export function projectTimeline(input: TimelineProjectionInput): TimelineProject
         userMessageId: bucket.userMessage?.id,
         lastAssistantMessageId: lastAssistantMessage?.id,
         timestamp: lastAssistantMessage?.timestamp ?? bucket.userMessage?.timestamp ?? 0,
+      })
+    }
+
+    // 8. Turn-boundary compaction dividers sit cleanly between this turn's footer and the next turn
+    for (const item of trailingCompactions) {
+      rows.push({
+        kind: 'compaction',
+        key: `compaction:${item.messageId}`,
+        disclosureKey: `compaction:${item.messageId}`,
+        turnId: bucket.turnId,
+        messageId: item.messageId,
+        summary: item.summary,
+        ...(item.tokensBefore !== undefined ? { tokensBefore: item.tokensBefore } : {}),
       })
     }
 

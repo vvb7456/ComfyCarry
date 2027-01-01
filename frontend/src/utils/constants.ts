@@ -57,6 +57,7 @@ export const MODEL_CATEGORY_COLORS: Record<string, string> = {
   model_patches: '#fb923c',
   vae: '#22c55e',
   upscale_models: '#a855f7',
+  latent_upscale_models: '#a855f7',
   // ── 本地索引实际出现的功能件目录 (此前无色 → 灰 badge 误读为"状态未知") ──
   text_encoders: '#34d399',
   clip: '#34d399',
@@ -125,6 +126,7 @@ export const MODEL_CATEGORY_LABELS: Record<string, string> = {
   model_patches: 'Model Patch',
   vae: 'VAE',
   upscale_models: 'Upscaler',
+  latent_upscale_models: 'Latent Upscaler',
   text_encoders: 'Text Encoder',
   clip: 'Text Encoder',
   clip_vision: 'CLIP Vision',

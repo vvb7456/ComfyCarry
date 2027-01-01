@@ -18,6 +18,10 @@ import type { AgentBackgroundTask, AgentBackgroundTaskKind } from '@/types/agent
 
 defineOptions({ name: 'AgentBackgroundTasksPill' })
 
+const props = defineProps<{
+  mobile?: boolean
+}>()
+
 const emit = defineEmits<{
   autoClosed: []
 }>()
@@ -238,6 +242,9 @@ function onOpenPanelClick(task: AgentBackgroundTask, event?: Event) {
   const target = taskTargetRoute(task.kind)
   if (!target) return
   panel.closePanel()
+  if (props.mobile) {
+    agentStore.setOpen(false)
+  }
   void router.push(target)
 }
 
